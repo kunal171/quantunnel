@@ -236,13 +236,57 @@ fn check_names_the_invalid_key() {
 
     assert!(fail(&["check", text(&client)]).starts_with("error: interface.address:"));
 
+    fs::write(&client, format!("{original}\n[client]\nmtu = 1400\n")).unwrap();
+
+    assert!(fail(&["check", text(&client)]).contains("unknown field `mtu`"));
+
     fs::write(
         &client,
         format!("{original}\n[client]\nkill_switch = true\n"),
     )
     .unwrap();
 
-    assert!(fail(&["check", text(&client)]).contains("unknown field `kill_switch`"));
+    assert!(fail(&["check", text(&client)]).starts_with("error: client.kill_switch:"));
+}
+
+#[test]
+fn check_reports_the_firewall_settings() {
+    let directory = TempDir::new();
+    let (client, _) = provision(&directory);
+    let original = fs::read_to_string(&client).unwrap();
+
+    assert!(
+        succeed(&["check", text(&client)]).contains("firewall   kill switch off, IPv6 unchanged")
+    );
+
+    fs::write(
+        &client,
+        format!("{original}\n[client]\nfull_tunnel = true\n"),
+    )
+    .unwrap();
+
+    assert!(
+        succeed(&["check", text(&client)]).contains("firewall   kill switch off, IPv6 blocked")
+    );
+
+    fs::write(
+        &client,
+        format!("{original}\n[client]\nfull_tunnel = true\nkill_switch = true\nallow_lan = true\n"),
+    )
+    .unwrap();
+
+    assert!(
+        succeed(&["check", text(&client)])
+            .contains("firewall   kill switch on (private networks allowed), IPv6 blocked")
+    );
+}
+
+#[test]
+fn kill_switch_off_is_a_command() {
+    let help = succeed(&["kill-switch", "--help"]);
+
+    assert!(help.contains("off"), "{help}");
+    assert_eq!(quantunnel(&["kill-switch"]).status.code(), Some(2));
 }
 
 #[test]

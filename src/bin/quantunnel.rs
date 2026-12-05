@@ -11,6 +11,7 @@ use clap::{Parser, Subcommand};
 use log::{Level, LevelFilter, Log, Metadata, Record};
 use quantunnel::config::{Config, RoleConfig};
 use quantunnel::crypto::identity::PrivateIdentity;
+use quantunnel::platform::linux::firewall::remove_kill_switch;
 use quantunnel::runtime::key_files::{load_public_identity, write_identity};
 use quantunnel::runtime::{self, RunError, shutdown};
 
@@ -56,6 +57,17 @@ enum Command {
         /// The configuration file.
         config: PathBuf,
     },
+    /// Manage a kill switch left behind by a client that did not stop cleanly.
+    KillSwitch {
+        #[command(subcommand)]
+        action: KillSwitchAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum KillSwitchAction {
+    /// Remove the kill switch, so traffic may leave outside the tunnel again.
+    Off,
 }
 
 /// Writes one line per record to standard error.
@@ -155,6 +167,19 @@ fn check(path: &Path) -> Result<(), RunError> {
                 dns.join(", ")
             }
         );
+        println!(
+            "firewall   kill switch {}, IPv6 {}",
+            match (client.kill_switch, client.allow_lan) {
+                (false, _) => "off",
+                (true, false) => "on",
+                (true, true) => "on (private networks allowed)",
+            },
+            if client.block_ipv6 {
+                "blocked"
+            } else {
+                "unchanged"
+            }
+        );
     }
 
     Ok(())
@@ -170,6 +195,16 @@ fn up(path: &Path) -> Result<(), RunError> {
         .block_on(async { runtime::run(&config, shutdown::signal_received()?).await })
 }
 
+fn kill_switch_off() -> Result<(), RunError> {
+    if remove_kill_switch()? {
+        println!("kill switch removed");
+    } else {
+        println!("no kill switch is installed");
+    }
+
+    Ok(())
+}
+
 fn execute(cli: &Cli) -> Result<(), RunError> {
     log::set_logger(&LOGGER)?;
     log::set_max_level(cli.log_level);
@@ -182,6 +217,9 @@ fn execute(cli: &Cli) -> Result<(), RunError> {
         Command::Id { public_key } => id(public_key),
         Command::Check { config } => check(config),
         Command::Up { config } => up(config),
+        Command::KillSwitch {
+            action: KillSwitchAction::Off,
+        } => kill_switch_off(),
     }
 }
 

@@ -168,7 +168,7 @@ fn syntax_errors_report_the_position() {
 fn unknown_keys_are_rejected_everywhere() {
     for text in [
         CLIENT.replace("[peer]", "mtu = 1400\n[peer]"),
-        format!("{CLIENT}\n[client]\nkill_switch = true\n"),
+        format!("{CLIENT}\n[client]\nkillswitch = true\n"),
         format!("{CLIENT}\n[server]\nx = 1\n"),
     ] {
         let Err(ConfigError::Syntax(message)) = parse(&text) else {
@@ -338,6 +338,57 @@ fn dns_requires_full_tunnel() {
 }
 
 #[test]
+fn ipv6_is_blocked_by_default_in_a_full_tunnel_only() {
+    assert!(!client(&parse(CLIENT).unwrap()).block_ipv6);
+
+    let full = format!("{CLIENT}\n[client]\nfull_tunnel = true\n");
+
+    assert!(client(&parse(&full).unwrap()).block_ipv6);
+    assert!(!client(&parse(&format!("{full}block_ipv6 = false\n")).unwrap()).block_ipv6);
+
+    let (key, reason) = invalid(&format!("{CLIENT}\n[client]\nblock_ipv6 = true\n"));
+
+    assert_eq!(key, "client.block_ipv6");
+    assert!(reason.contains("full_tunnel"));
+}
+
+#[test]
+fn kill_switch_requires_a_full_tunnel_that_blocks_ipv6() {
+    let config = parse(CLIENT).unwrap();
+
+    assert!(!client(&config).kill_switch);
+    assert!(!client(&config).allow_lan);
+
+    let (key, reason) = invalid(&format!("{CLIENT}\n[client]\nkill_switch = true\n"));
+
+    assert_eq!(key, "client.kill_switch");
+    assert!(reason.contains("full_tunnel"));
+
+    let full = format!("{CLIENT}\n[client]\nfull_tunnel = true\nkill_switch = true\n");
+    let accepted = parse(&full).unwrap();
+
+    assert!(client(&accepted).kill_switch);
+    assert!(client(&accepted).block_ipv6);
+    assert_eq!(
+        invalid_key(&format!("{full}block_ipv6 = false\n")),
+        "client.block_ipv6"
+    );
+}
+
+#[test]
+fn allow_lan_requires_the_kill_switch() {
+    let full = format!("{CLIENT}\n[client]\nfull_tunnel = true\n");
+    let (key, reason) = invalid(&format!("{full}allow_lan = true\n"));
+
+    assert_eq!(key, "client.allow_lan");
+    assert!(reason.contains("kill_switch"));
+
+    let accepted = parse(&format!("{full}kill_switch = true\nallow_lan = true\n")).unwrap();
+
+    assert!(client(&accepted).allow_lan);
+}
+
+#[test]
 fn full_tunnel_requires_an_ipv4_server() {
     let text = format!(
         "{}\n[client]\nfull_tunnel = true\n",
@@ -490,6 +541,9 @@ fn a_configuration_built_in_code_is_validated_the_same_way() {
             },
             full_tunnel: false,
             dns: vec![Ipv4Addr::new(10, 210, 0, 1)],
+            block_ipv6: false,
+            kill_switch: false,
+            allow_lan: false,
         }),
     };
 

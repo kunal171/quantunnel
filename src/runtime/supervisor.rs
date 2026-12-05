@@ -16,6 +16,7 @@ use crate::crypto::identity::{PrivateIdentity, PublicIdentity};
 use crate::net::cidr::Ipv4Cidr;
 use crate::net::full_tunnel::FullTunnelPlan;
 use crate::platform::linux::dns::InstalledDnsConfiguration;
+use crate::platform::linux::firewall::{InstalledIpv6Block, InstalledKillSwitch, KillSwitch};
 use crate::platform::linux::route_discovery::discover_physical_route;
 use crate::platform::linux::routes::InstalledFullTunnelRoutes;
 use crate::platform::linux::tun::TunDevice;
@@ -116,10 +117,15 @@ fn create_device(interface: &InterfaceConfig) -> Result<TunDevice, RunError> {
 ///
 /// Every system change is made before the first handshake and stays in place
 /// while the tunnel reconnects: the TUN interface, and for a client the
-/// full-tunnel routes and the DNS policy. Traffic is therefore dropped
-/// instead of leaving by the physical interface. The changes are undone
-/// before this function returns, whether it returns normally or with an
-/// error.
+/// full-tunnel routes, the DNS policy, and the IPv6 block or the kill
+/// switch. Traffic is therefore dropped instead of leaving by the physical
+/// interface. The changes are undone before this function returns, whether
+/// it returns normally or with an error, with one exception: the kill switch
+/// is removed only when `shutdown` completes. If the tunnel stops because of
+/// an error the kill switch stays, so the host does not fall back to the
+/// open network; the next start replaces it, and
+/// [`remove_kill_switch`](crate::platform::linux::firewall::remove_kill_switch)
+/// clears it.
 ///
 /// Must be called from inside a `tokio` runtime, and needs `CAP_NET_ADMIN`.
 pub async fn run(config: &Config, shutdown: impl Future<Output = ()>) -> Result<(), RunError> {
@@ -223,6 +229,43 @@ async fn run_client(
         Some(dns)
     };
 
+    // The firewall comes last, when everything it would otherwise block
+    // from being set up is in place. The kill switch covers IPv6 itself.
+    let mut ipv6_block = if client.block_ipv6 && !client.kill_switch {
+        let block = InstalledIpv6Block::install()?;
+
+        log::info!("blocking IPv6 outside the tunnel");
+
+        Some(block)
+    } else {
+        None
+    };
+
+    let mut kill_switch = if client.kill_switch {
+        let rules = KillSwitch::new(name, endpoint, client.allow_lan)?;
+        let kill_switch = InstalledKillSwitch::install(&rules)?;
+
+        log::info!(
+            "kill switch on: only {name} and UDP to {endpoint} may leave this host{}",
+            if client.allow_lan {
+                ", plus private networks"
+            } else {
+                ""
+            }
+        );
+
+        if client.dns.is_empty() {
+            log::warn!(
+                "kill switch without client.dns: a resolver on the local network will not \
+                 be reachable"
+            );
+        }
+
+        Some(kill_switch)
+    } else {
+        None
+    };
+
     let mut tunnel = ClientTunnel::new(
         identity,
         Arc::new(server.identity),
@@ -233,6 +276,25 @@ async fn run_client(
     let outcome = drive(&mut tunnel, &socket, &mut device, shutdown, |_| {}).await;
 
     log::info!("stopping");
+
+    // A requested stop opens the host again. A failure does not: that is
+    // the case a kill switch exists for.
+    if let Some(kill_switch) = kill_switch.as_mut() {
+        if outcome.is_ok() {
+            kill_switch.remove()?;
+            log::info!("kill switch off");
+        } else {
+            log::warn!(
+                "the tunnel failed, so the kill switch stays on; \
+                 run `quantunnel kill-switch off` to remove it"
+            );
+        }
+    }
+
+    if let Some(ipv6_block) = ipv6_block.as_mut() {
+        ipv6_block.remove()?;
+        log::info!("IPv6 block removed");
+    }
 
     if let Some(dns) = dns.as_mut() {
         dns.remove()?;

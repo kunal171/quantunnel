@@ -6,7 +6,7 @@ work is in [v2-roadmap.md](v2-roadmap.md).
 
 ## Where the code is today
 
-After phase 20 the tunnel runs protocol v2 on one `tokio` task per endpoint, is configured by a
+After phase 21 the tunnel runs protocol v2 on one `tokio` task per endpoint, is configured by a
 TOML file through the `quantunnel` binary, and a server carries any number of peers:
 
 ```text
@@ -18,7 +18,7 @@ src/
   handshake/     initiator, responder, cookie
   net/           ipv4, cidr, routing, full_tunnel
   tunnel/        client, server, link, sessions, rate_limit, timers, liveness, lifecycle
-  platform/linux/  tun, route_discovery, routes, dns
+  platform/linux/  tun, route_discovery, routes, dns, firewall
   runtime/       device, event_loop, shutdown, supervisor, key_files
   learning/      modular, diffie_hellman
   bin/           quantunnel
@@ -27,7 +27,6 @@ examples/        tun_reader, config/
 
 What is still to come:
 
-- There is no kill switch, and IPv6 is not blocked in full-tunnel mode.
 - There is no systemd unit or readiness notification.
 
 ## Target module layout
@@ -259,6 +258,13 @@ dies does not protect against the client dying. Recovery is `quantunnel kill-swi
 
 The rule builder is pure and the executor is injected, matching `route_manager` and
 `dns_manager`, so ordering, rollback, and stale-table replacement are unit-tested without root.
+
+As built in phase 21: the chain ends in a `reject` so programs fail at once instead of timing
+out, DHCP is always allowed because losing the lease would take the tunnel down, `allow_lan`
+opens the private IPv4 ranges instead of one discovered subnet, and a `forward` chain applies the
+same rules to traffic the host routes for containers. A full tunnel without a kill switch still
+gets a small table that rejects IPv6. See
+[phase21-kill-switch.md](phase21-kill-switch.md).
 
 ## Daemon mode
 

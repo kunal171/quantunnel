@@ -44,6 +44,13 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      # Real TUN interfaces, routes, and nftables in throwaway namespaces.
+      - name: End-to-end
+        run: |
+          sudo apt-get install -y --no-install-recommends nftables iproute2 iputils-ping
+          cargo build --locked
+          sudo scripts/e2e.sh target/debug/quantunnel
+
       - name: Documentation
         run: cargo doc --no-deps --locked
         env:
