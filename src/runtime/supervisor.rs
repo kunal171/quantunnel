@@ -116,7 +116,7 @@ pub async fn run(
     // policy before the routes that carry DNS through the tunnel disappear.
     let mut dns = match config.options.dns_server {
         Some(server) => {
-            let dns = InstalledDnsConfiguration::install(TUN_NAME, server)?;
+            let dns = InstalledDnsConfiguration::install(TUN_NAME, &[server])?;
 
             log::info!("routing DNS through {server} on {TUN_NAME}");
 

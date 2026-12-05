@@ -25,6 +25,9 @@ pub enum DnsManagerError {
 
     /// The supplied network-interface name was empty or contained whitespace.
     InvalidInterface,
+
+    /// No resolver address was supplied.
+    NoServers,
 }
 
 impl fmt::Display for DnsManagerError {
@@ -39,6 +42,7 @@ impl fmt::Display for DnsManagerError {
             Self::InvalidInterface => {
                 formatter.write_str("DNS interface name must not be empty or contain whitespace")
             }
+            Self::NoServers => formatter.write_str("at least one DNS server is required"),
         }
     }
 }
@@ -60,18 +64,28 @@ impl From<io::Error> for DnsManagerError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ResolvedCommand {
-    SetDns { interface: String, server: Ipv4Addr },
-    SetDomain { interface: String },
-    SetDefaultRoute { interface: String },
-    Revert { interface: String },
+    SetDns {
+        interface: String,
+        servers: Vec<Ipv4Addr>,
+    },
+    SetDomain {
+        interface: String,
+    },
+    SetDefaultRoute {
+        interface: String,
+    },
+    Revert {
+        interface: String,
+    },
 }
 
 impl ResolvedCommand {
     fn arguments(&self) -> Vec<String> {
         match self {
-            Self::SetDns { interface, server } => {
-                vec!["dns".to_owned(), interface.clone(), server.to_string()]
-            }
+            Self::SetDns { interface, servers } => ["dns".to_owned(), interface.clone()]
+                .into_iter()
+                .chain(servers.iter().map(ToString::to_string))
+                .collect(),
             Self::SetDomain { interface } => {
                 vec!["domain".to_owned(), interface.clone(), "~.".to_owned()]
             }
@@ -114,16 +128,24 @@ fn revert_command(interface: &str) -> ResolvedCommand {
     }
 }
 
-fn apply_with<F>(interface: &str, server: Ipv4Addr, mut execute: F) -> Result<(), DnsManagerError>
+fn apply_with<F>(
+    interface: &str,
+    servers: &[Ipv4Addr],
+    mut execute: F,
+) -> Result<(), DnsManagerError>
 where
     F: FnMut(&ResolvedCommand) -> Result<(), DnsManagerError>,
 {
     validate_interface(interface)?;
 
+    if servers.is_empty() {
+        return Err(DnsManagerError::NoServers);
+    }
+
     let commands = [
         ResolvedCommand::SetDns {
             interface: interface.to_owned(),
-            server,
+            servers: servers.to_vec(),
         },
         ResolvedCommand::SetDomain {
             interface: interface.to_owned(),
@@ -164,9 +186,9 @@ pub struct InstalledDnsConfiguration {
 }
 
 impl InstalledDnsConfiguration {
-    /// Routes every DNS name to `server` through `interface`.
-    pub fn install(interface: &str, server: Ipv4Addr) -> Result<Self, DnsManagerError> {
-        apply_with(interface, server, run_resolvectl)?;
+    /// Routes every DNS name to `servers` through `interface`.
+    pub fn install(interface: &str, servers: &[Ipv4Addr]) -> Result<Self, DnsManagerError> {
+        apply_with(interface, servers, run_resolvectl)?;
 
         Ok(Self {
             interface: interface.to_owned(),
@@ -206,10 +228,13 @@ mod tests {
     fn builds_the_expected_resolvectl_arguments() {
         let command = ResolvedCommand::SetDns {
             interface: "rvpn0".to_owned(),
-            server: DNS_SERVER,
+            servers: vec![DNS_SERVER, Ipv4Addr::new(10, 210, 0, 54)],
         };
 
-        assert_eq!(command.arguments(), ["dns", "rvpn0", "10.210.0.53"]);
+        assert_eq!(
+            command.arguments(),
+            ["dns", "rvpn0", "10.210.0.53", "10.210.0.54"]
+        );
 
         let domain = ResolvedCommand::SetDomain {
             interface: "rvpn0".to_owned(),
@@ -222,7 +247,7 @@ mod tests {
     fn applies_dns_domain_and_default_route_in_order() {
         let mut calls = Vec::new();
 
-        apply_with("rvpn0", DNS_SERVER, |command| {
+        apply_with("rvpn0", &[DNS_SERVER], |command| {
             calls.push(command.clone());
             Ok(())
         })
@@ -237,7 +262,7 @@ mod tests {
     fn reverts_after_partial_configuration_failure() {
         let mut calls = Vec::new();
 
-        let result = apply_with("rvpn0", DNS_SERVER, |command| {
+        let result = apply_with("rvpn0", &[DNS_SERVER], |command| {
             calls.push(command.clone());
 
             if matches!(command, ResolvedCommand::SetDomain { .. }) {
@@ -255,7 +280,7 @@ mod tests {
 
     #[test]
     fn reports_when_apply_and_rollback_both_fail() {
-        let result = apply_with("rvpn0", DNS_SERVER, |command| match command {
+        let result = apply_with("rvpn0", &[DNS_SERVER], |command| match command {
             ResolvedCommand::SetDns { .. } => Err(DnsManagerError::CommandFailed(
                 "simulated apply failure".to_owned(),
             )),
@@ -269,6 +294,18 @@ mod tests {
             result,
             Err(DnsManagerError::RollbackFailed { .. })
         ));
+    }
+
+    #[test]
+    fn refuses_an_empty_server_list_before_running_anything() {
+        let mut calls = 0;
+        let result = apply_with("rvpn0", &[], |_| {
+            calls += 1;
+            Ok(())
+        });
+
+        assert!(matches!(result, Err(DnsManagerError::NoServers)));
+        assert_eq!(calls, 0);
     }
 
     #[test]
