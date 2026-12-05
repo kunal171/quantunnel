@@ -2,16 +2,16 @@
 
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
-use std::future::Future;
+use std::future::{Future, pending};
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::net::UdpSocket;
 
 use super::event_loop::{drive, serve};
 use super::key_files::{load_private_identity, load_public_identity};
-use super::notify::{NOTIFY_SOCKET, Notifier};
+use super::notify::{NOTIFY_SOCKET, Notifier, watchdog_interval};
 use crate::config::{ClientConfig, Config, InterfaceConfig, RoleConfig};
 use crate::crypto::identity::{PrivateIdentity, PublicIdentity};
 use crate::net::cidr::Ipv4Cidr;
@@ -33,24 +33,56 @@ pub type RunError = Box<dyn Error + Send + Sync>;
 
 /// Reports to the service manager when there is one, and never fails: a
 /// manager that has gone away is logged, not a reason to stop the tunnel.
-struct Reporter(Option<Notifier>);
+struct Reporter {
+    notifier: Option<Notifier>,
+    /// How often the manager wants to hear that the process is alive.
+    watchdog: Option<Duration>,
+}
 
 impl Reporter {
     fn from_environment() -> Self {
-        match Notifier::from_environment() {
-            Ok(notifier) => Self(notifier),
+        let notifier = match Notifier::from_environment() {
+            Ok(notifier) => notifier,
             Err(error) => {
                 log::warn!("ignoring {NOTIFY_SOCKET}: {error}");
-                Self(None)
+                None
             }
+        };
+        let watchdog = watchdog_interval().filter(|_| notifier.is_some());
+
+        if let Some(interval) = watchdog {
+            log::info!(
+                "the service manager expects a sign of life every {} s",
+                interval.as_secs_f64()
+            );
         }
+
+        Self { notifier, watchdog }
     }
 
     fn send(&self, what: &str, send: impl FnOnce(&Notifier) -> std::io::Result<()>) {
-        if let Some(notifier) = &self.0
+        if let Some(notifier) = &self.notifier
             && let Err(error) = send(notifier)
         {
             log::debug!("could not report {what} to the service manager: {error}");
+        }
+    }
+
+    /// Pets the watchdog at half its interval for as long as it is polled,
+    /// which is as long as the event loop beside it runs. It is this task
+    /// that proves the process alive: if the loop stalls, so does this.
+    async fn keep_alive(&self) {
+        let Some(interval) = self.watchdog else {
+            return pending().await;
+        };
+        let mut ticks = tokio::time::interval(interval / 2);
+
+        // The first tick is immediate; the loop has not proven anything yet.
+        ticks.tick().await;
+
+        loop {
+            ticks.tick().await;
+            self.send("liveness", Notifier::watchdog);
         }
     }
 
@@ -333,7 +365,7 @@ async fn run_client(
 
     reporter.status(&format!("connecting to {endpoint}"));
 
-    let outcome = drive(
+    let tunnel = drive(
         &mut tunnel,
         &socket,
         &mut device,
@@ -355,8 +387,11 @@ async fn run_client(
             }
             Event::Rekeyed | Event::Roamed { .. } => {}
         },
-    )
-    .await;
+    );
+    let outcome = tokio::select! {
+        outcome = tunnel => outcome,
+        () = reporter.keep_alive() => unreachable!("the watchdog loop never ends"),
+    };
 
     reporter.stopping();
     log::info!("stopping");
@@ -436,7 +471,7 @@ async fn run_server(
     reporter.ready();
     reporter.status(&format!("0 of {peer_count} peers connected"));
 
-    let outcome = serve(
+    let tunnel = serve(
         &mut tunnel,
         &socket,
         &mut device,
@@ -465,8 +500,11 @@ async fn run_server(
                 ));
             }
         },
-    )
-    .await;
+    );
+    let outcome = tokio::select! {
+        outcome = tunnel => outcome,
+        () = reporter.keep_alive() => unreachable!("the watchdog loop never ends"),
+    };
 
     reporter.stopping();
     log::info!("stopping");
