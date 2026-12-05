@@ -73,6 +73,15 @@ When the tunnel fails on its own, the kill switch stays in place, as described i
 service, and the new process replaces the stale table. Between the failure and the restart the
 host stays closed.
 
+## Watchdog
+
+The unit sets `WatchdogSec=30`. The tunnel tells `systemd` that it is alive every 15 seconds
+from the same task that runs the tunnel, so a process whose event loop has stopped, however
+that happened, is killed and restarted. A tunnel that is merely *reconnecting* is alive and
+keeps reporting; only a hang triggers the watchdog.
+
+Without `WatchdogSec=`, or outside `systemd`, nothing is sent.
+
 ## Boot order
 
 The unit starts after `network-online.target`, so a client has a route to its server, and after
@@ -104,8 +113,9 @@ Both `ExecStartPre` and `ExecStart` then run with the capability.
 ## Without systemd
 
 The notifications are the plain `sd_notify` protocol: one datagram with `READY=1`,
-`STATUS=…`, or `STOPPING=1` to the Unix socket named by `NOTIFY_SOCKET`. Any supervisor that
-understands it works. Without the variable the tunnel sends nothing and runs as before.
+`STATUS=…`, `WATCHDOG=1`, or `STOPPING=1` to the Unix socket named by `NOTIFY_SOCKET`; the
+watchdog interval comes from `WATCHDOG_USEC`. Any supervisor that understands it works. Without
+the variables the tunnel sends nothing and runs as before.
 
 Logs go to standard error, one line per event, so any supervisor that captures it has them.
 `QUANTUNNEL_LOG` or `--log-level` selects the level.

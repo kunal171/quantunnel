@@ -44,8 +44,9 @@ order, and returns `Ok(())`.
 When the process was started with `NOTIFY_SOCKET` set, `run` speaks the `sd_notify` protocol on
 it: `READY=1` once the tunnel can carry traffic, which for a client is the first completed
 handshake and for a server is the moment it listens; `STATUS=` lines such as
-`connected to 203.0.113.10:51820` or `3 of 5 peers connected`; and `STOPPING=1` when the
-shutdown future completes. Without the variable it sends nothing.
+`connected to 203.0.113.10:51820` or `3 of 5 peers connected`; `WATCHDOG=1` at half the
+interval in `WATCHDOG_USEC`; and `STOPPING=1` when the shutdown future completes. Without the
+variables it sends nothing.
 
 A program that drives its own event loop with `runtime::drive` or `runtime::serve` can report
 the same way with `runtime::Notifier`:
