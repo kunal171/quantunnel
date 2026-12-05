@@ -34,11 +34,14 @@ PORT=51820
 WORK="$(mktemp -d)"
 SERVER_PID=
 CLIENT_PID=
+NOTIFY_PID=
+NOTIFY_SOCK=
 CHECKS=0
 
 cleanup() {
     [ -z "$CLIENT_PID" ] || kill -KILL "$CLIENT_PID" 2>/dev/null || true
     [ -z "$SERVER_PID" ] || kill -KILL "$SERVER_PID" 2>/dev/null || true
+    [ -z "$NOTIFY_PID" ] || kill -KILL "$NOTIFY_PID" 2>/dev/null || true
     rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -102,6 +105,19 @@ wait_for_exit() {
 
 has_table() { client nft list table inet "$1" >/dev/null 2>&1; }
 
+# wait_for_notification <line> <description>: the service manager stand-in
+# must have received exactly this sd_notify line.
+wait_for_notification() {
+    for _ in $(seq 1 40); do
+        if grep -qx "$1" "$WORK/notify.log"; then
+            pass "$2"
+            return
+        fi
+        sleep 0.25
+    done
+    fail "$2: $1 was not received"
+}
+
 write_client_config() {
     cat >"$WORK/client.toml" <<EOF
 [interface]
@@ -122,8 +138,10 @@ EOF
 
 start_client() {
     # Not through client(): a function in the background runs in a subshell,
-    # and the signal must reach the tunnel process itself.
-    nsenter --net="/run/netns/$CLIENT_NS" "$BINARY" up "$WORK/client.toml" \
+    # and the signal must reach the tunnel process itself. An empty
+    # NOTIFY_SOCKET is the same as none.
+    nsenter --net="/run/netns/$CLIENT_NS" \
+        env NOTIFY_SOCKET="$NOTIFY_SOCK" "$BINARY" up "$WORK/client.toml" \
         >>"$WORK/client.log" 2>&1 &
     CLIENT_PID=$!
 }
@@ -256,5 +274,43 @@ start_client
 wait_for_tunnel "the tunnel comes up with block_ipv6 = false"
 reaches "block_ipv6 = false leaves IPv6 alone" "$SERVER_OUTER6"
 stop_client TERM
+
+# --- readiness notification -------------------------------------------------
+
+if command -v python3 >/dev/null; then
+    NOTIFY_SOCK="$WORK/notify.sock"
+    : >"$WORK/notify.log"
+
+    # A stand-in for systemd: receives sd_notify datagrams and writes them down.
+    python3 - "$NOTIFY_SOCK" "$WORK/notify.log" <<'PY' &
+import socket, sys
+listener = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+listener.bind(sys.argv[1])
+with open(sys.argv[2], "a", buffering=1) as log:
+    while True:
+        log.write(listener.recv(4096).decode(errors="replace"))
+PY
+    NOTIFY_PID=$!
+    for _ in $(seq 1 40); do
+        [ -S "$NOTIFY_SOCK" ] && break
+        sleep 0.05
+    done
+    [ -S "$NOTIFY_SOCK" ] || fail "the notification listener did not start"
+
+    write_client_config ""
+    start_client
+    wait_for_tunnel "the tunnel comes up with a notification socket"
+    wait_for_notification "READY=1" "the client reports READY=1 once it has a session"
+    wait_for_notification "STATUS=connected to $SERVER_OUTER:$PORT" \
+        "the client reports whom it is connected to"
+    stop_client TERM
+    wait_for_notification "STOPPING=1" "the client reports STOPPING=1 on a clean stop"
+
+    kill "$NOTIFY_PID"
+    NOTIFY_PID=
+    NOTIFY_SOCK=
+else
+    echo "skip readiness notification: python3 is not installed"
+fi
 
 echo "all $CHECKS checks passed"
