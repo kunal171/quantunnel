@@ -79,7 +79,9 @@ where
     let mut installed = Vec::new();
 
     for route in routes {
-        if let Err(error) = execute("add", &route) {
+        // `replace` rather than `add`: a client that was killed leaves its
+        // peer bypass behind, and the next start must not fail on it.
+        if let Err(error) = execute("replace", &route) {
             for installed_route in installed.iter().rev() {
                 let _ = execute("del", installed_route);
             }
@@ -183,7 +185,7 @@ mod tests {
         let result = apply_with(routes, |action, route| {
             calls.push((action.to_owned(), route.destination.clone()));
 
-            if action == "add" {
+            if action == "replace" {
                 additions += 1;
 
                 if additions == 3 {
@@ -200,9 +202,9 @@ mod tests {
         assert_eq!(
             calls,
             vec![
-                ("add".to_owned(), "203.0.113.10/32".to_owned()),
-                ("add".to_owned(), "0.0.0.0/1".to_owned()),
-                ("add".to_owned(), "128.0.0.0/1".to_owned()),
+                ("replace".to_owned(), "203.0.113.10/32".to_owned()),
+                ("replace".to_owned(), "0.0.0.0/1".to_owned()),
+                ("replace".to_owned(), "128.0.0.0/1".to_owned()),
                 ("del".to_owned(), "0.0.0.0/1".to_owned()),
                 ("del".to_owned(), "203.0.113.10/32".to_owned()),
             ],
