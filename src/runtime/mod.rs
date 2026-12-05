@@ -2,14 +2,14 @@
 //!
 //! There are two levels:
 //!
-//! - [`drive`] connects any [`crate::tunnel::Endpoint`] to a UDP socket and a
-//!   [`PacketDevice`]. It makes no system changes, so a program embedding the
+//! - `drive` connects any `crate::tunnel::Endpoint` to a UDP socket and a
+//!   `PacketDevice`. It makes no system changes, so a program embedding the
 //!   tunnel can supply its own socket and device.
-//! - [`run`] is the complete Linux tunnel: it loads key files, creates the
-//!   TUN interface, installs routes and DNS policy, calls [`drive`], and
+//! - `run` is the complete Linux tunnel: it loads key files, creates the
+//!   TUN interface, installs routes and DNS policy, calls `drive`, and
 //!   cleans up.
 //!
-//! All tunnel state is owned by the one task that calls [`drive`]; there are
+//! All tunnel state is owned by the one task that calls `drive`; there are
 //! no worker threads, locks, or shared counters.
 
 /// The network device abstraction the event loop reads and writes.

@@ -3,7 +3,7 @@
 //! `ClientTunnel` and `ServerTunnel` are complete tunnel endpoints written as
 //! state machines. The caller owns the UDP socket, the network device, and
 //! the clock: it passes in datagrams, inner packets, and the current time,
-//! and carries out the [`Action`]s that come back. That makes every decision
+//! and carries out the `Action`s that come back. That makes every decision
 //! deterministic and testable, and lets the same logic run on any I/O
 //! system. `crate::runtime` drives them with `tokio`.
 
