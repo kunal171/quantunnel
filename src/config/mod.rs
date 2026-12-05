@@ -121,6 +121,15 @@ pub struct ClientConfig {
     pub full_tunnel: bool,
     /// Resolvers that receive every DNS query through the tunnel.
     pub dns: Vec<Ipv4Addr>,
+    /// Reject IPv6 leaving the host while the tunnel is up. A full tunnel
+    /// carries only IPv4, so without this IPv6 goes around it.
+    pub block_ipv6: bool,
+    /// Let nothing leave the host except through the tunnel, and keep it
+    /// that way if the tunnel process dies.
+    pub kill_switch: bool,
+    /// With the kill switch on, keep private IPv4 networks reachable
+    /// outside the tunnel.
+    pub allow_lan: bool,
 }
 
 /// The server as a client sees it.
@@ -276,6 +285,38 @@ impl ClientConfig {
             return Err(ConfigError::invalid(
                 "client.dns",
                 format!("{resolver} is not a resolver address"),
+            ));
+        }
+
+        if self.block_ipv6 && !self.full_tunnel {
+            return Err(ConfigError::invalid(
+                "client.block_ipv6",
+                "requires client.full_tunnel = true; without it IPv4 is not sent through \
+                 the tunnel either",
+            ));
+        }
+
+        if self.kill_switch && !self.full_tunnel {
+            return Err(ConfigError::invalid(
+                "client.kill_switch",
+                "requires client.full_tunnel = true, otherwise it would block everything \
+                 that is not addressed to the tunnel network",
+            ));
+        }
+
+        if self.kill_switch && !self.block_ipv6 {
+            return Err(ConfigError::invalid(
+                "client.block_ipv6",
+                "cannot be false with client.kill_switch = true; the kill switch blocks \
+                 IPv6 as well",
+            ));
+        }
+
+        if self.allow_lan && !self.kill_switch {
+            return Err(ConfigError::invalid(
+                "client.allow_lan",
+                "requires client.kill_switch = true; without a kill switch nothing is \
+                 blocked",
             ));
         }
 

@@ -51,6 +51,12 @@ struct RawClient {
     full_tunnel: bool,
     #[serde(default)]
     dns: Vec<String>,
+    /// Absent means "whatever `full_tunnel` is".
+    block_ipv6: Option<bool>,
+    #[serde(default)]
+    kill_switch: bool,
+    #[serde(default)]
+    allow_lan: bool,
 }
 
 /// Parses one textual value, naming its key on failure.
@@ -154,6 +160,9 @@ fn client_role(
     let client = client.unwrap_or(RawClient {
         full_tunnel: false,
         dns: Vec::new(),
+        block_ipv6: None,
+        kill_switch: false,
+        allow_lan: false,
     });
     let dns = client
         .dns
@@ -169,6 +178,9 @@ fn client_role(
         },
         full_tunnel: client.full_tunnel,
         dns,
+        block_ipv6: client.block_ipv6.unwrap_or(client.full_tunnel),
+        kill_switch: client.kill_switch,
+        allow_lan: client.allow_lan,
     }))
 }
 
