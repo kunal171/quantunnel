@@ -7,8 +7,8 @@ use std::net::UdpSocket;
 use std::time::Duration;
 
 use rust_vpn::{
-    protocol::{Frame, MessageType},
-    transport::RECEIVE_BUFFER_SIZE,
+    net::transport::RECEIVE_BUFFER_SIZE,
+    wire::frame::{Frame, MessageType},
 };
 
 const SESSION_ID: u32 = 42;

@@ -8,7 +8,7 @@
 //! This is a Phase 5 diagnostic binary. It does not yet forward, encrypt, or
 //! transport packets over UDP. It runs until interrupted, and the interface
 //! disappears when the process exits.
-use rust_vpn::ipv4::{decode_ipv4_header, icmp_echo_reply};
+use rust_vpn::net::ipv4::{decode_ipv4_header, icmp_echo_reply};
 use std::io::{Read, Write};
 use tun::{Configuration, Layer};
 

@@ -3,7 +3,7 @@
 //! This module only describes routes. Applying or removing privileged Linux
 //! routes belongs to a separate runtime layer.
 
-use crate::cidr::Ipv4Cidr;
+use crate::net::cidr::Ipv4Cidr;
 use std::{
     error::Error,
     fmt,

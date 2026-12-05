@@ -1,4 +1,4 @@
-//! Authenticated packet encryption for the cryptography learning phase.
+//! Authenticated packet encryption for tunnel frames.
 //!
 //! The frame header remains visible so a receiver can route and parse a packet,
 //! but it is supplied as associated data and therefore cannot be modified
@@ -14,7 +14,7 @@ use chacha20poly1305::{
 };
 
 use super::replay_window::{ReplayError, ReplayWindow};
-use crate::protocol::{Frame, MAX_PAYLOAD_SIZE, ProtocolError, encode_frame_header};
+use crate::wire::frame::{Frame, MAX_PAYLOAD_SIZE, ProtocolError, encode_frame_header};
 
 /// Nonce size required by ChaCha20-Poly1305.
 pub const NONCE_LENGTH: usize = 12;
@@ -228,8 +228,8 @@ mod tests {
         AUTHENTICATION_TAG_LENGTH, MAX_PLAINTEXT_SIZE, PacketCryptoError, decrypt_packet,
         encrypt_packet, nonce_from_counter, protect_frame, unprotect_frame, unprotect_frame_once,
     };
-    use crate::protocol::{Frame, MAX_PAYLOAD_SIZE, MessageType};
-    use crate::toy_crypto::replay_window::{ReplayError, ReplayWindow};
+    use crate::crypto::replay_window::{ReplayError, ReplayWindow};
+    use crate::wire::frame::{Frame, MAX_PAYLOAD_SIZE, MessageType};
 
     #[test]
     fn counter_is_stored_in_network_byte_order() {

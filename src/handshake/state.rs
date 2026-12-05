@@ -9,10 +9,12 @@ use std::{error::Error, fmt};
 use hkdf::InvalidLength;
 
 use crate::{
-    handshake::{ClientAuth, ClientHello, HandshakeTranscript, ServerHello},
-    identity::{IDENTITY_PUBLIC_KEY_LENGTH, IdentityError, IdentityKeyPair, verify_signature},
-    key_exchange::{EphemeralKeyExchange, KeyExchangeError, PUBLIC_KEY_LENGTH},
-    toy_crypto::key_derivation::{SessionKeys, derive_session_keys},
+    crypto::identity::{
+        IDENTITY_PUBLIC_KEY_LENGTH, IdentityError, IdentityKeyPair, verify_signature,
+    },
+    crypto::key_derivation::{SessionKeys, derive_session_keys},
+    crypto::key_exchange::{EphemeralKeyExchange, KeyExchangeError, PUBLIC_KEY_LENGTH},
+    handshake::messages::{ClientAuth, ClientHello, HandshakeTranscript, ServerHello},
 };
 
 /// Authenticated session information produced independently by each peer.
@@ -210,9 +212,9 @@ impl From<InvalidLength> for AuthenticatedHandshakeError {
 mod tests {
     use super::{AuthenticatedHandshakeError, ClientHandshake, ServerHandshake};
     use crate::{
-        handshake::{ClientAuth, ClientHello, ServerHello},
-        identity::{IDENTITY_SIGNATURE_LENGTH, IdentityError, IdentityKeyPair},
-        key_exchange::{KeyExchangeError, PUBLIC_KEY_LENGTH},
+        crypto::identity::{IDENTITY_SIGNATURE_LENGTH, IdentityError, IdentityKeyPair},
+        crypto::key_exchange::{KeyExchangeError, PUBLIC_KEY_LENGTH},
+        handshake::messages::{ClientAuth, ClientHello, ServerHello},
     };
 
     const SESSION_ID: u32 = 0x0102_0304;

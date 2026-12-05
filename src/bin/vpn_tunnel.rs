@@ -3,26 +3,28 @@
 //! writing Data packets to TUN or handling control messages. The main thread
 //! also owns lifecycle transitions and installs fresh sessions after timeout.
 
-use rust_vpn::cidr::{CidrError, Ipv4Cidr};
-use rust_vpn::dns_manager::InstalledDnsConfiguration;
-use rust_vpn::full_tunnel::FullTunnelPlan;
-use rust_vpn::identity::{IDENTITY_PUBLIC_KEY_LENGTH, IDENTITY_SECRET_KEY_LENGTH, IdentityKeyPair};
-use rust_vpn::ipv4::decode_ipv4_header;
-use rust_vpn::keepalive::{KeepaliveAction, classify_authenticated_keepalive};
-use rust_vpn::linux_route::{PhysicalRoute, discover_physical_route};
-use rust_vpn::liveness::{LivenessAction, LivenessTracker};
-use rust_vpn::outbound::OutboundMessage;
-use rust_vpn::protocol::{Frame, MessageType};
-use rust_vpn::route_manager::InstalledFullTunnelRoutes;
-use rust_vpn::toy_crypto::{
+use rust_vpn::crypto::identity::{
+    IDENTITY_PUBLIC_KEY_LENGTH, IDENTITY_SECRET_KEY_LENGTH, IdentityKeyPair,
+};
+use rust_vpn::crypto::{
     key_derivation::SessionRole,
     session::{CryptoReceiver, CryptoSender, CryptoSession},
 };
-use rust_vpn::transport::RECEIVE_BUFFER_SIZE;
-use rust_vpn::tunnel_lifecycle::{TunnelEvent, TunnelState};
-use rust_vpn::udp_handshake::{
+use rust_vpn::handshake::udp::{
     ServerConfirmationCache, UdpHandshakeError, perform_client_handshake, perform_server_handshake,
 };
+use rust_vpn::net::cidr::{CidrError, Ipv4Cidr};
+use rust_vpn::net::full_tunnel::FullTunnelPlan;
+use rust_vpn::net::ipv4::decode_ipv4_header;
+use rust_vpn::net::transport::RECEIVE_BUFFER_SIZE;
+use rust_vpn::platform::linux::dns::InstalledDnsConfiguration;
+use rust_vpn::platform::linux::route_discovery::{PhysicalRoute, discover_physical_route};
+use rust_vpn::platform::linux::routes::InstalledFullTunnelRoutes;
+use rust_vpn::tunnel::keepalive::{KeepaliveAction, classify_authenticated_keepalive};
+use rust_vpn::tunnel::lifecycle::{TunnelEvent, TunnelState};
+use rust_vpn::tunnel::liveness::{LivenessAction, LivenessTracker};
+use rust_vpn::tunnel::outbound::OutboundMessage;
+use rust_vpn::wire::frame::{Frame, MessageType};
 use std::env;
 use std::error::Error;
 use std::fs::File;
@@ -748,11 +750,11 @@ mod tests {
     use super::{
         SharedCryptoSender, TunnelOptions, parse_role, parse_tunnel_options, set_outbound_session,
     };
-    use rust_vpn::protocol::MessageType;
-    use rust_vpn::toy_crypto::{
+    use rust_vpn::crypto::{
         key_derivation::{SessionRole, derive_session_keys},
         session::CryptoSession,
     };
+    use rust_vpn::wire::frame::MessageType;
     use std::{
         net::Ipv4Addr,
         sync::{Arc, Mutex},

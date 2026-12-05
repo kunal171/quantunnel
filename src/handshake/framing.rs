@@ -7,8 +7,8 @@
 use std::{error::Error, fmt};
 
 use crate::{
-    handshake::{ClientAuth, ClientHello, HandshakeError, ServerHello},
-    protocol::{Frame, MessageType, ProtocolError},
+    handshake::messages::{ClientAuth, ClientHello, HandshakeError, ServerHello},
+    wire::frame::{Frame, MessageType, ProtocolError},
 };
 
 /// Reserved counter used by every unprotected handshake frame.
@@ -227,13 +227,13 @@ mod tests {
         encode_server_hello,
     };
     use crate::{
-        handshake::{
+        crypto::identity::IDENTITY_SIGNATURE_LENGTH,
+        crypto::key_exchange::PUBLIC_KEY_LENGTH,
+        handshake::messages::{
             CLIENT_AUTH_LENGTH, CLIENT_HELLO_LENGTH, ClientAuth, ClientHello, HandshakeError,
             SERVER_HELLO_LENGTH, ServerHello,
         },
-        identity::IDENTITY_SIGNATURE_LENGTH,
-        key_exchange::PUBLIC_KEY_LENGTH,
-        protocol::{Frame, HEADER_SIZE, MessageType, ProtocolError},
+        wire::frame::{Frame, HEADER_SIZE, MessageType, ProtocolError},
     };
 
     const SESSION_ID: u32 = 0x0102_0304;

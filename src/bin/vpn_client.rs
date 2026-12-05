@@ -6,8 +6,8 @@
 
 use rust_vpn::{
     AppRole,
-    protocol::{Frame, MessageType},
-    transport::{CLIENT_READ_TIMEOUT, DEFAULT_CLIENT_BIND_ADDRESS, DEFAULT_SERVER_ADDRESS},
+    net::transport::{CLIENT_READ_TIMEOUT, DEFAULT_CLIENT_BIND_ADDRESS, DEFAULT_SERVER_ADDRESS},
+    wire::frame::{Frame, MessageType},
 };
 use std::io;
 use std::net::UdpSocket;

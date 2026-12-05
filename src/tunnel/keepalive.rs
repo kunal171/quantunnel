@@ -4,7 +4,7 @@
 
 use std::{error::Error, fmt};
 
-use crate::protocol::{Frame, MessageType};
+use crate::wire::frame::{Frame, MessageType};
 
 /// Tells the tunnel how to handle one authenticated keepalive control frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +87,7 @@ pub fn classify_authenticated_keepalive(frame: &Frame) -> Result<KeepaliveAction
 #[cfg(test)]
 mod tests {
     use super::{KeepaliveAction, KeepaliveError, classify_authenticated_keepalive};
-    use crate::protocol::{Frame, MessageType};
+    use crate::wire::frame::{Frame, MessageType};
 
     #[test]
     fn keepalive_requests_a_response() {

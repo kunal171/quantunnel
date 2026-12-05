@@ -6,8 +6,8 @@
 
 use rust_vpn::{
     AppRole,
-    protocol::Frame,
-    transport::{DEFAULT_SERVER_ADDRESS, RECEIVE_BUFFER_SIZE},
+    net::transport::{DEFAULT_SERVER_ADDRESS, RECEIVE_BUFFER_SIZE},
+    wire::frame::Frame,
 };
 use std::io;
 use std::net::UdpSocket;

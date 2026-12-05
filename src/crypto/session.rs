@@ -14,7 +14,7 @@ use super::{
     replay_window::ReplayWindow,
     send_counter::{SendCounter, SendCounterError},
 };
-use crate::protocol::{Frame, MessageType, ProtocolError};
+use crate::wire::frame::{Frame, MessageType, ProtocolError};
 use std::{error::Error, fmt, sync::Arc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,10 +204,10 @@ impl CryptoReceiver {
 #[cfg(test)]
 mod tests {
     use super::{CryptoSession, CryptoSessionError};
-    use crate::toy_crypto::{packet_crypto::PacketCryptoError, replay_window::ReplayError};
+    use crate::crypto::{packet_crypto::PacketCryptoError, replay_window::ReplayError};
     use crate::{
-        protocol::MessageType,
-        toy_crypto::key_derivation::{SessionRole, derive_session_keys},
+        crypto::key_derivation::{SessionRole, derive_session_keys},
+        wire::frame::MessageType,
     };
 
     #[test]

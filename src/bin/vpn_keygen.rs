@@ -1,6 +1,6 @@
 //! Provisions one long-term Ed25519 identity for the educational VPN.
 
-use rust_vpn::identity::IdentityKeyPair;
+use rust_vpn::crypto::identity::IdentityKeyPair;
 use std::{
     env,
     error::Error,
