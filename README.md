@@ -68,7 +68,9 @@ sudo quantunnel up laptop.toml       # on the client
 ```
 
 Full tunnel, DNS, the kill switch, and every configuration key are in the
-[user guide](https://kunal171.github.io/quantunnel/guide/quick-start.html).
+[user guide](https://kunal171.github.io/quantunnel/guide/quick-start.html). To start the tunnel
+at boot, [run it as a systemd service](https://kunal171.github.io/quantunnel/guide/systemd.html)
+with the unit in [`packaging/systemd/`](packaging/systemd/).
 
 ## Use it as a library
 

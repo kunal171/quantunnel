@@ -6,7 +6,7 @@ work is in [v2-roadmap.md](v2-roadmap.md).
 
 ## Where the code is today
 
-After phase 21 the tunnel runs protocol v2 on one `tokio` task per endpoint, is configured by a
+After phase 22 the tunnel runs protocol v2 on one `tokio` task per endpoint, is configured by a
 TOML file through the `quantunnel` binary, and a server carries any number of peers:
 
 ```text
@@ -19,15 +19,15 @@ src/
   net/           ipv4, cidr, routing, full_tunnel
   tunnel/        client, server, link, sessions, rate_limit, timers, liveness, lifecycle
   platform/linux/  tun, route_discovery, routes, dns, firewall
-  runtime/       device, event_loop, shutdown, supervisor, key_files
+  runtime/       device, event_loop, shutdown, supervisor, key_files, notify
   learning/      modular, diffie_hellman
   bin/           quantunnel
-examples/        tun_reader, config/
+examples/        tun_reader, config/, SDK examples
+packaging/       systemd unit template
 ```
 
-What is still to come:
-
-- There is no systemd unit or readiness notification.
+Every phase of the v2 plan is built. What remains is listed under "Out of scope" in
+[v2-roadmap.md](v2-roadmap.md).
 
 ## Target module layout
 
@@ -281,6 +281,13 @@ gets a small table that rejects IPv6. See
 
 A local status socket for a future GUI is not part of this work; the event loop is structured so
 adding one is another branch of the `select!`.
+
+As built in phase 22: the unit runs as root with a reduced capability bounding set rather than
+as an unprivileged user, because `systemd-resolved` accepts DNS changes only from root or an
+interactive session; a client is ready after its first handshake and a server as soon as it
+listens; `sd_notify` is implemented in `runtime/notify.rs` without a dependency; and the unit
+checks the configuration in `ExecStartPre` so a bad file fails before anything is changed. See
+[phase22-daemon-mode.md](phase22-daemon-mode.md).
 
 ## New dependencies
 

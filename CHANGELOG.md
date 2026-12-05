@@ -4,6 +4,17 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## Unreleased
+
+### Added
+
+- A `systemd` unit template, `quantunnel@<name>.service`, that runs `/etc/quantunnel/<name>.toml`
+  as a `Type=notify` service with a reduced capability set. Released tarballs include it.
+- Readiness and status notifications: with `NOTIFY_SOCKET` set, `quantunnel up` reports
+  `READY=1` once the tunnel can carry traffic, a status line such as
+  `connected to 203.0.113.10:51820`, and `STOPPING=1` on a clean stop.
+- `runtime::Notifier` for programs that embed the runtime and run under a service manager.
+
 ## 0.2.0
 
 The first tagged release.

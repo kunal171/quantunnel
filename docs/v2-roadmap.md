@@ -19,7 +19,7 @@ do while the codebase is small.
 | 19 | Configuration (done): TOML file, validation, key-file permission check, and the single `quantunnel` binary with subcommands | no |
 | 20 | Multi-peer server (done): unconnected socket, peer and session tables, allowed-IP routing, cookies, per-address rate limit, roaming | no |
 | 21 | Kill switch and IPv6 blocking (done): `nftables` kill switch that survives a crash, `allow_lan`, IPv6 block for every full tunnel, `quantunnel kill-switch off`, namespace end-to-end script | no |
-| 22 | Daemon mode: systemd unit, readiness notification, capabilities | no |
+| 22 | Daemon mode (done): `Type=notify` unit template, `sd_notify` readiness and status without a dependency, reduced capability set, end-to-end check of the notifications | no |
 
 Each phase keeps the existing workflow: a `phase/N-name` branch, a closing document in `docs/`,
 and all four quality checks passing before merge.
