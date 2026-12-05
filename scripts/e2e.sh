@@ -234,6 +234,11 @@ status_says client.toml "^peer       server .*, established at $SERVER_OUTER:$PO
 status_says server.toml "^peer       client .*, established at $CLIENT_OUTER:" \
     "the server reports the peer and the address it heard it from"
 status_says server.toml "^handshakes 0 pending$" "the server reports no pending handshakes"
+# wait_for_tunnel pinged through the tunnel, so both ends have carried packets.
+status_says client.toml "^           sent [1-9][0-9]* packets* (.*), received [1-9][0-9]* packets* (.*), 0 rekeys, handshake .* ago, heard .* ago$" \
+    "the client reports the packets it carried"
+status_says server.toml "^           sent [1-9][0-9]* packets* (.*), received [1-9][0-9]* packets* (.*), 0 rekeys" \
+    "the server reports the packets it carried for the peer"
 "$BINARY" status --json "$WORK/server.toml" | grep -q '"pending_handshakes": 0' ||
     fail "status --json should print the report as JSON"
 pass "quantunnel status --json prints JSON"
