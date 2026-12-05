@@ -359,7 +359,12 @@ async fn server_drops_a_vanished_client_and_accepts_it_again() {
     let mut server = spawn_server(&identities, server_socket, fast_timers());
     let mut client = spawn_client(&identities, client_socket, fast_timers());
 
+    // The server accepts the session first; the client sends data only once
+    // the server has answered under the new keys, so wait for both.
     server
+        .wait_for(|event| matches!(event, Event::Established { .. }))
+        .await;
+    client
         .wait_for(|event| matches!(event, Event::Established { .. }))
         .await;
     assert_traffic_flows(&mut client, &mut server, b"before").await;

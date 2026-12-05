@@ -1,0 +1,280 @@
+//! Reads a [`Config`] from TOML.
+//!
+//! Every value is read as text first and parsed here, so that an error can
+//! name the key it came from. Unknown keys are errors: a misspelt option
+//! must never be silently ignored in a security tool.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::{fmt::Display, fs};
+
+use serde::Deserialize;
+
+use super::{
+    ClientConfig, Config, ConfigError, DEFAULT_INTERFACE_NAME, InterfaceConfig, PeerConfig,
+    RemoteServer, RoleConfig, ServerConfig,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFile {
+    interface: RawInterface,
+    /// One `[peer]` table or any number of `[[peer]]` tables.
+    peer: Option<toml::Value>,
+    client: Option<RawClient>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInterface {
+    role: String,
+    name: Option<String>,
+    address: String,
+    private_key: PathBuf,
+    listen: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPeer {
+    name: Option<String>,
+    public_key: PathBuf,
+    endpoint: Option<String>,
+    allowed_ips: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawClient {
+    #[serde(default)]
+    full_tunnel: bool,
+    #[serde(default)]
+    dns: Vec<String>,
+}
+
+/// Parses one textual value, naming its key on failure.
+fn parse<T>(key: &str, text: &str, expected: &str) -> Result<T, ConfigError>
+where
+    T: FromStr,
+    T::Err: Display,
+{
+    text.parse()
+        .map_err(|error| ConfigError::invalid(key, format!("{text:?} is not {expected}: {error}")))
+}
+
+/// Makes a path from the file relative to the file's own directory.
+fn resolve(base: &Path, path: PathBuf) -> PathBuf {
+    if path.as_os_str().is_empty() || path.is_absolute() {
+        path
+    } else {
+        base.join(path)
+    }
+}
+
+/// Accepts both `[peer]` and `[[peer]]` and returns the peers in order.
+fn raw_peers(value: Option<toml::Value>) -> Result<Vec<RawPeer>, ConfigError> {
+    let tables = match value {
+        None => Vec::new(),
+        Some(toml::Value::Array(tables)) => tables,
+        Some(table @ toml::Value::Table(_)) => vec![table],
+        Some(_) => {
+            return Err(ConfigError::invalid(
+                "peer",
+                "must be a [peer] table or [[peer]] tables",
+            ));
+        }
+    };
+
+    tables
+        .into_iter()
+        .enumerate()
+        .map(|(index, table)| {
+            table
+                .try_into::<RawPeer>()
+                .map_err(|error| ConfigError::invalid(format!("peer[{index}]"), error.message()))
+        })
+        .collect()
+}
+
+struct ParsedPeer {
+    name: Option<String>,
+    public_key: PathBuf,
+    endpoint: Option<SocketAddr>,
+    allowed_ips: Vec<crate::net::cidr::Ipv4Cidr>,
+}
+
+fn parse_peer(prefix: &str, raw: RawPeer, base: &Path) -> Result<ParsedPeer, ConfigError> {
+    let endpoint = raw
+        .endpoint
+        .map(|text| {
+            parse(
+                &format!("{prefix}.endpoint"),
+                &text,
+                "an address and port such as 203.0.113.10:51820",
+            )
+        })
+        .transpose()?;
+    let allowed_ips = raw
+        .allowed_ips
+        .iter()
+        .map(|text| {
+            parse(
+                &format!("{prefix}.allowed_ips"),
+                text,
+                "an IPv4 network such as 10.210.0.2/32",
+            )
+        })
+        .collect::<Result<_, _>>()?;
+
+    Ok(ParsedPeer {
+        name: raw.name,
+        public_key: resolve(base, raw.public_key),
+        endpoint,
+        allowed_ips,
+    })
+}
+
+fn client_role(
+    peers: Vec<RawPeer>,
+    client: Option<RawClient>,
+    base: &Path,
+) -> Result<RoleConfig, ConfigError> {
+    let mut peers = peers.into_iter();
+    let (Some(raw), None) = (peers.next(), peers.next()) else {
+        return Err(ConfigError::invalid(
+            "peer",
+            "a client needs exactly one [peer], the server it connects to",
+        ));
+    };
+    let peer = parse_peer("peer", raw, base)?;
+    let endpoint = peer
+        .endpoint
+        .ok_or_else(|| ConfigError::invalid("peer.endpoint", "is required for a client"))?;
+    let client = client.unwrap_or(RawClient {
+        full_tunnel: false,
+        dns: Vec::new(),
+    });
+    let dns = client
+        .dns
+        .iter()
+        .map(|text| parse::<Ipv4Addr>("client.dns", text, "an IPv4 address"))
+        .collect::<Result<_, _>>()?;
+
+    Ok(RoleConfig::Client(ClientConfig {
+        server: RemoteServer {
+            public_key: peer.public_key,
+            endpoint,
+            allowed_ips: peer.allowed_ips,
+        },
+        full_tunnel: client.full_tunnel,
+        dns,
+    }))
+}
+
+fn server_role(
+    peers: Vec<RawPeer>,
+    client: Option<RawClient>,
+    base: &Path,
+) -> Result<RoleConfig, ConfigError> {
+    if client.is_some() {
+        return Err(ConfigError::invalid(
+            "client",
+            "this section is only valid when interface.role is \"client\"",
+        ));
+    }
+
+    let peers = peers
+        .into_iter()
+        .enumerate()
+        .map(|(index, raw)| {
+            let prefix = format!("peer[{index}]");
+            let peer = parse_peer(&prefix, raw, base)?;
+            let name = peer.name.ok_or_else(|| {
+                ConfigError::invalid(format!("{prefix}.name"), "is required for a server's peer")
+            })?;
+
+            Ok(PeerConfig {
+                name,
+                public_key: peer.public_key,
+                allowed_ips: peer.allowed_ips,
+                endpoint: peer.endpoint,
+            })
+        })
+        .collect::<Result<_, ConfigError>>()?;
+
+    Ok(RoleConfig::Server(ServerConfig { peers }))
+}
+
+impl Config {
+    /// Parses and validates TOML text.
+    ///
+    /// Relative key-file paths in the text are resolved against `base`,
+    /// normally the directory that holds the configuration file.
+    pub fn from_toml(text: &str, base: &Path) -> Result<Self, ConfigError> {
+        let raw: RawFile =
+            toml::from_str(text).map_err(|error| ConfigError::Syntax(error.to_string()))?;
+        let peers = raw_peers(raw.peer)?;
+        let role = match raw.interface.role.as_str() {
+            "client" => client_role(peers, raw.client, base)?,
+            "server" => server_role(peers, raw.client, base)?,
+            other => {
+                return Err(ConfigError::invalid(
+                    "interface.role",
+                    format!("{other:?} is not \"client\" or \"server\""),
+                ));
+            }
+        };
+        let listen = match (raw.interface.listen, &role) {
+            (Some(text), _) => parse(
+                "interface.listen",
+                &text,
+                "an address and port such as 0.0.0.0:51820",
+            )?,
+            // A client can let the system pick a port, on the address family
+            // of the server it is going to reach.
+            (None, RoleConfig::Client(client)) if client.server.endpoint.is_ipv6() => {
+                SocketAddr::from(([0_u16; 8], 0))
+            }
+            (None, RoleConfig::Client(_)) => SocketAddr::from(([0_u8; 4], 0)),
+            (None, RoleConfig::Server(_)) => {
+                return Err(ConfigError::invalid(
+                    "interface.listen",
+                    "is required for a server",
+                ));
+            }
+        };
+        let config = Self {
+            interface: InterfaceConfig {
+                name: raw
+                    .interface
+                    .name
+                    .unwrap_or_else(|| DEFAULT_INTERFACE_NAME.to_owned()),
+                address: parse(
+                    "interface.address",
+                    &raw.interface.address,
+                    "an address with a prefix such as 10.210.0.2/24",
+                )?,
+                private_key: resolve(base, raw.interface.private_key),
+                listen,
+            },
+            role,
+        };
+
+        config.validate()?;
+
+        Ok(config)
+    }
+
+    /// Reads, parses, and validates a configuration file.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let text = fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+        // A bare file name has an empty parent, which already means "here".
+        let base = path.parent().unwrap_or_else(|| Path::new(""));
+
+        Self::from_toml(&text, base)
+    }
+}

@@ -1,0 +1,21 @@
+# A client that sends all IPv4 traffic and DNS through the tunnel.
+#
+# Create the keys with:
+#   rvpn keygen client.key client.pub
+# and give client.pub to the server's administrator.
+
+[interface]
+role        = "client"
+name        = "rvpn0"            # optional; rvpn0 is the default
+address     = "10.210.0.2/24"    # this host inside the tunnel
+private_key = "client.key"       # relative paths start at this file's directory
+# listen    = "0.0.0.0:0"        # optional; the system picks a port by default
+
+[peer]
+public_key  = "server.pub"
+endpoint    = "203.0.113.10:51820"
+allowed_ips = ["0.0.0.0/0"]      # inner source addresses the server may use
+
+[client]
+full_tunnel = true               # route every IPv4 destination through the tunnel
+dns         = ["10.210.0.1"]     # requires full_tunnel

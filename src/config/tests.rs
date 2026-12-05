@@ -1,0 +1,488 @@
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+
+use super::{
+    ClientConfig, Config, ConfigError, InterfaceConfig, PeerConfig, RemoteServer, RoleConfig,
+    ServerConfig,
+};
+
+const CLIENT_EXAMPLE: &str = include_str!("../../examples/config/client.toml");
+const SERVER_EXAMPLE: &str = include_str!("../../examples/config/server.toml");
+
+const CLIENT: &str = r#"
+[interface]
+role = "client"
+address = "10.210.0.2/24"
+private_key = "client.key"
+
+[peer]
+public_key = "server.pub"
+endpoint = "203.0.113.10:51820"
+allowed_ips = ["10.210.0.1/32"]
+"#;
+
+const SERVER: &str = r#"
+[interface]
+role = "server"
+address = "10.210.0.1/24"
+private_key = "server.key"
+listen = "0.0.0.0:51820"
+
+[[peer]]
+name = "laptop"
+public_key = "laptop.pub"
+allowed_ips = ["10.210.0.2/32"]
+endpoint = "198.51.100.7:40000"
+"#;
+
+fn parse(text: &str) -> Result<Config, ConfigError> {
+    Config::from_toml(text, Path::new("/etc/rvpn"))
+}
+
+/// Returns the key and reason of an `Invalid` error.
+fn invalid(text: &str) -> (String, String) {
+    match parse(text) {
+        Err(ConfigError::Invalid { key, reason }) => (key, reason),
+        Err(other) => panic!("expected an invalid-value error, got: {other}"),
+        Ok(_) => panic!("configuration was accepted"),
+    }
+}
+
+fn invalid_key(text: &str) -> String {
+    invalid(text).0
+}
+
+fn client(config: &Config) -> &ClientConfig {
+    match &config.role {
+        RoleConfig::Client(client) => client,
+        RoleConfig::Server(_) => panic!("expected a client"),
+    }
+}
+
+fn server(config: &Config) -> &ServerConfig {
+    match &config.role {
+        RoleConfig::Server(server) => server,
+        RoleConfig::Client(_) => panic!("expected a server"),
+    }
+}
+
+fn address(text: &str) -> SocketAddr {
+    text.parse().unwrap()
+}
+
+#[test]
+fn example_files_are_valid() {
+    let client_config = parse(CLIENT_EXAMPLE).unwrap();
+    let server_config = parse(SERVER_EXAMPLE).unwrap();
+
+    assert!(client(&client_config).full_tunnel);
+    assert_eq!(client(&client_config).dns, [Ipv4Addr::new(10, 210, 0, 1)]);
+    assert_eq!(server(&server_config).peers[0].name, "laptop");
+    assert_eq!(server_config.interface.name, "rvpn0");
+}
+
+#[test]
+fn minimal_client_gets_defaults() {
+    let config = parse(CLIENT).unwrap();
+
+    assert_eq!(config.role.label(), "client");
+    assert_eq!(config.interface.name, "rvpn0");
+    assert_eq!(config.interface.address.to_string(), "10.210.0.2/24");
+    assert_eq!(config.interface.listen, address("0.0.0.0:0"));
+    assert_eq!(
+        client(&config).server.endpoint,
+        address("203.0.113.10:51820")
+    );
+    assert_eq!(client(&config).server.allowed_ips.len(), 1);
+    assert!(!client(&config).full_tunnel);
+    assert!(client(&config).dns.is_empty());
+}
+
+#[test]
+fn client_listens_on_ipv6_by_default_when_the_server_is_ipv6() {
+    let config = parse(&CLIENT.replace("203.0.113.10:51820", "[2001:db8::1]:51820")).unwrap();
+
+    assert_eq!(config.interface.listen, address("[::]:0"));
+}
+
+#[test]
+fn server_is_parsed() {
+    let config = parse(SERVER).unwrap();
+    let peers = &server(&config).peers;
+
+    assert_eq!(config.role.label(), "server");
+    assert_eq!(config.interface.listen, address("0.0.0.0:51820"));
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].name, "laptop");
+    assert_eq!(peers[0].endpoint, Some(address("198.51.100.7:40000")));
+}
+
+#[test]
+fn relative_paths_start_at_the_configuration_directory() {
+    let config = parse(CLIENT).unwrap();
+
+    assert_eq!(
+        config.interface.private_key,
+        PathBuf::from("/etc/rvpn/client.key")
+    );
+    assert_eq!(
+        client(&config).server.public_key,
+        PathBuf::from("/etc/rvpn/server.pub")
+    );
+}
+
+#[test]
+fn absolute_paths_are_kept() {
+    let config = parse(&CLIENT.replace("\"client.key\"", "\"/var/lib/rvpn/client.key\"")).unwrap();
+
+    assert_eq!(
+        config.interface.private_key,
+        PathBuf::from("/var/lib/rvpn/client.key")
+    );
+}
+
+#[test]
+fn a_bare_file_name_resolves_paths_in_the_current_directory() {
+    let config = Config::from_toml(CLIENT, Path::new("")).unwrap();
+
+    assert_eq!(config.interface.private_key, PathBuf::from("client.key"));
+}
+
+#[test]
+fn a_client_may_write_its_one_peer_as_an_array() {
+    let config = parse(&CLIENT.replace("[peer]", "[[peer]]")).unwrap();
+
+    assert_eq!(client(&config).server.endpoint.port(), 51820);
+}
+
+#[test]
+fn syntax_errors_report_the_position() {
+    let Err(ConfigError::Syntax(message)) = parse("[interface\nrole = \"client\"") else {
+        panic!("expected a syntax error");
+    };
+
+    assert!(message.contains("line 1"), "{message}");
+}
+
+#[test]
+fn unknown_keys_are_rejected_everywhere() {
+    for text in [
+        CLIENT.replace("[peer]", "mtu = 1400\n[peer]"),
+        format!("{CLIENT}\n[client]\nkill_switch = true\n"),
+        format!("{CLIENT}\n[server]\nx = 1\n"),
+    ] {
+        let Err(ConfigError::Syntax(message)) = parse(&text) else {
+            panic!("an unknown key was accepted");
+        };
+
+        assert!(message.contains("unknown field"), "{message}");
+    }
+
+    let (key, reason) = invalid(&CLIENT.replace("endpoint =", "keepalive = 5\nendpoint ="));
+
+    assert_eq!(key, "peer[0]");
+    assert!(reason.contains("unknown field `keepalive`"), "{reason}");
+}
+
+#[test]
+fn missing_required_keys_are_reported() {
+    let Err(ConfigError::Syntax(message)) =
+        parse(&CLIENT.replace("address = \"10.210.0.2/24\"", ""))
+    else {
+        panic!("a missing address was accepted");
+    };
+
+    assert!(message.contains("missing field `address`"), "{message}");
+    assert_eq!(
+        invalid_key(&CLIENT.replace("endpoint = \"203.0.113.10:51820\"", "")),
+        "peer.endpoint"
+    );
+    assert_eq!(
+        invalid_key(&SERVER.replace("listen = \"0.0.0.0:51820\"", "")),
+        "interface.listen"
+    );
+    assert_eq!(
+        invalid_key(&SERVER.replace("name = \"laptop\"", "")),
+        "peer[0].name"
+    );
+}
+
+#[test]
+fn malformed_values_name_their_key() {
+    let cases = [
+        (CLIENT.replace("\"client\"", "\"peer\""), "interface.role"),
+        (
+            CLIENT.replace("10.210.0.2/24", "10.210.0.2"),
+            "interface.address",
+        ),
+        (
+            CLIENT.replace("10.210.0.2/24", "10.210.0.2/33"),
+            "interface.address",
+        ),
+        (
+            CLIENT.replace("203.0.113.10:51820", "203.0.113.10"),
+            "peer.endpoint",
+        ),
+        (
+            CLIENT.replace("203.0.113.10:51820", "vpn.example.com:51820"),
+            "peer.endpoint",
+        ),
+        (
+            CLIENT.replace("10.210.0.1/32", "10.210.0.1"),
+            "peer.allowed_ips",
+        ),
+        (
+            CLIENT.replace("10.210.0.1/32", "10.210.0.1/24"),
+            "peer.allowed_ips",
+        ),
+        (SERVER.replace("0.0.0.0:51820", "51820"), "interface.listen"),
+        (
+            SERVER.replace("10.210.0.2/32", "everything"),
+            "peer[0].allowed_ips",
+        ),
+        (
+            format!("{CLIENT}\n[client]\nfull_tunnel = true\ndns = [\"resolver\"]\n"),
+            "client.dns",
+        ),
+    ];
+
+    for (text, expected) in cases {
+        assert_eq!(invalid_key(&text), expected, "for:\n{text}");
+    }
+}
+
+#[test]
+fn interface_name_must_be_one_linux_accepts() {
+    for name in ["", "sixteen-chars-xx", "rvpn 0", "rvpn/0", "..", "ünï"] {
+        let text = CLIENT.replace(
+            "role = \"client\"",
+            &format!("role = \"client\"\nname = {name:?}"),
+        );
+
+        assert_eq!(invalid_key(&text), "interface.name", "for {name:?}");
+    }
+
+    let text = CLIENT.replace(
+        "role = \"client\"",
+        "role = \"client\"\nname = \"corp-vpn_1.0\"",
+    );
+
+    assert_eq!(parse(&text).unwrap().interface.name, "corp-vpn_1.0");
+}
+
+#[test]
+fn interface_address_must_be_a_usable_host() {
+    for address in ["10.210.0.0/24", "10.210.0.255/24", "10.210.0.2/0"] {
+        assert_eq!(
+            invalid_key(&CLIENT.replace("10.210.0.2/24", address)),
+            "interface.address",
+            "for {address}"
+        );
+    }
+}
+
+#[test]
+fn endpoints_must_be_reachable_destinations() {
+    assert_eq!(
+        invalid_key(&CLIENT.replace("203.0.113.10:51820", "203.0.113.10:0")),
+        "peer.endpoint"
+    );
+    assert_eq!(
+        invalid_key(&CLIENT.replace("203.0.113.10:51820", "0.0.0.0:51820")),
+        "peer.endpoint"
+    );
+    assert_eq!(
+        invalid_key(&SERVER.replace("198.51.100.7:40000", "198.51.100.7:0")),
+        "peer[0].endpoint"
+    );
+}
+
+#[test]
+fn listen_and_endpoint_must_share_an_address_family() {
+    let text = CLIENT.replace(
+        "private_key = \"client.key\"",
+        "private_key = \"client.key\"\nlisten = \"[::]:0\"",
+    );
+
+    assert_eq!(invalid_key(&text), "peer.endpoint");
+    assert_eq!(
+        invalid_key(&SERVER.replace("198.51.100.7:40000", "[2001:db8::7]:40000")),
+        "peer[0].endpoint"
+    );
+}
+
+#[test]
+fn allowed_ips_must_not_be_empty() {
+    assert_eq!(
+        invalid_key(&CLIENT.replace("[\"10.210.0.1/32\"]", "[]")),
+        "peer.allowed_ips"
+    );
+    assert_eq!(
+        invalid_key(&SERVER.replace("[\"10.210.0.2/32\"]", "[]")),
+        "peer[0].allowed_ips"
+    );
+}
+
+#[test]
+fn dns_requires_full_tunnel() {
+    let (key, reason) = invalid(&format!("{CLIENT}\n[client]\ndns = [\"10.210.0.1\"]\n"));
+
+    assert_eq!(key, "client.dns");
+    assert!(reason.contains("full_tunnel"));
+
+    let accepted = parse(&format!(
+        "{CLIENT}\n[client]\nfull_tunnel = true\ndns = [\"10.210.0.1\", \"10.210.0.53\"]\n"
+    ))
+    .unwrap();
+
+    assert_eq!(client(&accepted).dns.len(), 2);
+}
+
+#[test]
+fn full_tunnel_requires_an_ipv4_server() {
+    let text = format!(
+        "{}\n[client]\nfull_tunnel = true\n",
+        CLIENT.replace("203.0.113.10:51820", "[2001:db8::1]:51820")
+    );
+
+    assert_eq!(invalid_key(&text), "client.full_tunnel");
+}
+
+#[test]
+fn a_client_needs_exactly_one_peer() {
+    let without = CLIENT.split("[peer]").next().unwrap();
+    let two = format!(
+        "{}\n[[peer]]\npublic_key = \"b.pub\"\nendpoint = \"203.0.113.11:1\"\nallowed_ips = [\"10.0.0.0/8\"]\n",
+        CLIENT.replace("[peer]", "[[peer]]")
+    );
+
+    assert_eq!(invalid_key(without), "peer");
+    assert_eq!(invalid_key(&two), "peer");
+}
+
+#[test]
+fn a_server_rejects_the_client_section() {
+    assert_eq!(
+        invalid_key(&format!("{SERVER}\n[client]\nfull_tunnel = true\n")),
+        "client"
+    );
+}
+
+#[test]
+fn a_server_needs_a_fixed_port_and_a_peer() {
+    assert_eq!(
+        invalid_key(&SERVER.replace("0.0.0.0:51820", "0.0.0.0:0")),
+        "interface.listen"
+    );
+    assert_eq!(
+        invalid_key(SERVER.split("[[peer]]").next().unwrap()),
+        "peer"
+    );
+}
+
+fn second_peer(name: &str, allowed_ips: &str) -> String {
+    format!(
+        "{SERVER}\n[[peer]]\nname = {name:?}\npublic_key = \"other.pub\"\n\
+         allowed_ips = [{allowed_ips:?}]\nendpoint = \"198.51.100.8:40000\"\n"
+    )
+}
+
+#[test]
+fn peers_must_have_distinct_names() {
+    let (key, reason) = invalid(&second_peer("laptop", "10.210.0.3/32"));
+
+    assert_eq!(key, "peer[1].name");
+    assert!(reason.contains("peer[0]"));
+}
+
+#[test]
+fn peers_must_not_share_inner_addresses() {
+    for allowed_ips in ["10.210.0.2/32", "10.210.0.0/24", "0.0.0.0/0"] {
+        let (key, reason) = invalid(&second_peer("phone", allowed_ips));
+
+        assert_eq!(key, "peer[1].allowed_ips", "for {allowed_ips}");
+        assert!(reason.contains("laptop"), "{reason}");
+    }
+}
+
+#[test]
+fn this_version_serves_one_peer_with_a_fixed_endpoint() {
+    assert_eq!(
+        invalid_key(&second_peer("phone", "10.210.0.3/32")),
+        "peer[1]"
+    );
+    assert_eq!(
+        invalid_key(&SERVER.replace("endpoint = \"198.51.100.7:40000\"", "")),
+        "peer[0].endpoint"
+    );
+}
+
+#[test]
+fn a_configuration_built_in_code_is_validated_the_same_way() {
+    let mut config = Config {
+        interface: InterfaceConfig {
+            name: "rvpn0".to_owned(),
+            address: "10.210.0.1/24".parse().unwrap(),
+            private_key: PathBuf::from("server.key"),
+            listen: address("0.0.0.0:51820"),
+        },
+        role: RoleConfig::Server(ServerConfig {
+            peers: vec![PeerConfig {
+                name: "laptop".to_owned(),
+                public_key: PathBuf::from("laptop.pub"),
+                allowed_ips: vec!["10.210.0.2/32".parse().unwrap()],
+                endpoint: Some(address("198.51.100.7:40000")),
+            }],
+        }),
+    };
+
+    assert!(config.validate().is_ok());
+
+    config.interface.name = "not a name".to_owned();
+
+    assert!(matches!(
+        config.validate(),
+        Err(ConfigError::Invalid { key, .. }) if key == "interface.name"
+    ));
+
+    let client = Config {
+        interface: InterfaceConfig {
+            name: "rvpn0".to_owned(),
+            address: "10.210.0.2/24".parse().unwrap(),
+            private_key: PathBuf::from("client.key"),
+            listen: address("0.0.0.0:0"),
+        },
+        role: RoleConfig::Client(ClientConfig {
+            server: RemoteServer {
+                public_key: PathBuf::from("server.pub"),
+                endpoint: address("203.0.113.10:51820"),
+                allowed_ips: vec!["0.0.0.0/0".parse().unwrap()],
+            },
+            full_tunnel: false,
+            dns: vec![Ipv4Addr::new(10, 210, 0, 1)],
+        }),
+    };
+
+    assert!(matches!(
+        client.validate(),
+        Err(ConfigError::Invalid { key, .. }) if key == "client.dns"
+    ));
+}
+
+#[test]
+fn loading_a_missing_file_names_the_file() {
+    let error = Config::load(Path::new("/nonexistent/rvpn/tunnel.toml")).unwrap_err();
+
+    assert!(matches!(error, ConfigError::Read { .. }));
+    assert!(error.to_string().contains("/nonexistent/rvpn/tunnel.toml"));
+}
+
+#[test]
+fn errors_read_as_key_then_reason() {
+    let error = parse(&CLIENT.replace("10.210.0.2/24", "10.210.0.0/24")).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "interface.address: 10.210.0.0 is the network or broadcast address of 10.210.0.0/24"
+    );
+}

@@ -5,6 +5,7 @@
 //! any program and tested in memory; [`runtime`] and [`platform`] connect it
 //! to `tokio`, UDP, and Linux.
 //!
+//! - [`config`] describes what one tunnel process should do.
 //! - [`wire`] defines the bytes exchanged between peers.
 //! - [`crypto`] holds identities, the key schedule, and traffic protection.
 //! - [`handshake`] authenticates a peer and produces a session.
@@ -18,6 +19,8 @@
 
 #![warn(missing_docs)]
 
+/// The configuration of one tunnel process, as a value or from a TOML file.
+pub mod config;
 /// Identities, key agreement, the key schedule, and traffic protection.
 pub mod crypto;
 /// The hybrid post-quantum handshake as two I/O-free state machines.

@@ -39,25 +39,70 @@ Each peer has one identity: a private file (96 bytes, mode 0600) and a public fi
 that is given to the other side.
 
 ```bash
-mkdir -p keys
-cargo run --bin vpn_keygen -- keys/client.key keys/client.pub
-cargo run --bin vpn_keygen -- keys/server.key keys/server.pub
+cargo build --release          # produces target/release/rvpn
+rvpn keygen client.key client.pub
+rvpn keygen server.key server.pub
 ```
 
-`vpn_keygen` prints the identity ID, a 64-character fingerprint that two people can compare to
-check they hold the same public key.
+`rvpn keygen` prints the identity ID, a 64-character fingerprint. `rvpn id <public-key-file>`
+prints it again, so two people can compare it and know they hold the same public key.
 
-```text
-vpn_tunnel <client|server> <tun-address> <bind-address> <peer-address> \
-  <allowed-ips> <private-key> <peer-public-key> [--full-tunnel] [--dns <IPv4-address>]
+A tunnel is described by one TOML file. Client:
+
+```toml
+[interface]
+role        = "client"
+address     = "10.210.0.2/24"
+private_key = "client.key"
+
+[peer]
+public_key  = "server.pub"
+endpoint    = "203.0.113.10:51820"
+allowed_ips = ["0.0.0.0/0"]
+
+[client]
+full_tunnel = true
+dns         = ["10.210.0.1"]
 ```
 
-`--full-tunnel` is client-only. `--dns` requires it and routes all DNS names through `rvpn0`.
-Server forwarding and NAT remain separate requirements.
+Server:
 
-The tunnel logs to standard error. `RVPN_LOG` selects the level: `error`, `warn`, `info` (the
-default), `debug`, or `trace`. Both `SIGINT` and `SIGTERM` stop it cleanly and remove the routes
-and DNS policy it installed.
+```toml
+[interface]
+role        = "server"
+address     = "10.210.0.1/24"
+private_key = "server.key"
+listen      = "0.0.0.0:51820"
+
+[[peer]]
+name        = "laptop"
+public_key  = "client.pub"
+allowed_ips = ["10.210.0.2/32"]
+endpoint    = "198.51.100.7:51820"
+```
+
+Commented versions are in [`examples/config/`](examples/config/). Relative paths start at the
+configuration file's directory. Endpoints are IP addresses, not host names. Unknown keys are
+errors.
+
+```bash
+rvpn check client.toml         # validate the file and its keys; needs no privileges
+sudo rvpn up client.toml       # run until Ctrl+C or SIGTERM
+```
+
+`rvpn check` reports the first problem with the key that caused it, for example
+`interface.address: 10.210.0.0 is the network or broadcast address of 10.210.0.0/24`. A private
+key that other users can read is refused.
+
+`full_tunnel` routes every IPv4 destination through the tunnel and `dns` sends every DNS name to
+the listed resolvers through it; both stay in place while the tunnel reconnects. Server
+forwarding and NAT remain separate host configuration.
+
+For now a server serves one peer and needs that peer's `endpoint`. Both limits go away with the
+multi-peer server.
+
+The tunnel logs to standard error. `--log-level` or `RVPN_LOG` selects `error`, `warn`, `info`
+(the default), `debug`, or `trace`.
 
 ## Using it as a library
 
@@ -83,8 +128,10 @@ let mut client = ClientTunnel::new(
 drive(&mut client, &socket, &mut device, shutdown, |event| println!("{event}")).await?;
 ```
 
-`runtime::run` is the complete Linux tunnel built on the same call: key files, the TUN
-interface, routes, and DNS. A program that wants neither `tokio` nor Linux can call the
+`runtime::run` is the complete Linux tunnel built on the same call: it takes a `config::Config`,
+which can be built in code or loaded from TOML, and handles key files, the TUN interface, routes,
+and DNS. The `rvpn` program is a thin wrapper around it; a dependency with
+`default-features = false` leaves out the argument parser. A program that wants neither `tokio` nor Linux can call the
 `Endpoint` methods directly.
 
 ## Layout
@@ -96,11 +143,12 @@ src/
   handshake/   client and server handshake state machines
   net/         inner IPv4 packets, CIDR networks, full-tunnel route plan
   tunnel/      client and server endpoints: sessions, rekeying, keepalives, lifecycle
-  runtime/     tokio event loop, packet device trait, command-line options, Linux supervisor
+  config/      configuration model, validation, TOML loader
+  runtime/     tokio event loop, packet device trait, key files, Linux supervisor
   platform/    Linux TUN interface, routes, and systemd-resolved DNS policy
   learning/    teaching-only modular arithmetic and toy Diffie-Hellman
-  bin/         vpn_tunnel and vpn_keygen
-examples/      tun_reader, a TUN diagnostic
+  bin/         rvpn
+examples/      tun_reader (a TUN diagnostic) and sample configuration files
 ```
 
 `wire/`, `crypto/`, `handshake/`, `net/`, and `tunnel/` do no I/O. Only `runtime/` owns sockets

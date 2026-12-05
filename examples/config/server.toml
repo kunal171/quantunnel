@@ -1,0 +1,17 @@
+# A server for one client.
+#
+# Create the keys with:
+#   rvpn keygen server.key server.pub
+# and give server.pub to the client.
+
+[interface]
+role        = "server"
+address     = "10.210.0.1/24"
+private_key = "server.key"
+listen      = "0.0.0.0:51820"
+
+[[peer]]
+name        = "laptop"
+public_key  = "peers/laptop.pub"
+allowed_ips = ["10.210.0.2/32"]  # the only inner addresses this peer may use
+endpoint    = "198.51.100.7:51820"   # required in this version; see the README

@@ -5,7 +5,7 @@
 //! - `drive` connects any `crate::tunnel::Endpoint` to a UDP socket and a
 //!   `PacketDevice`. It makes no system changes, so a program embedding the
 //!   tunnel can supply its own socket and device.
-//! - `run` is the complete Linux tunnel: it loads key files, creates the
+//! - `run` is the complete Linux tunnel: it takes a `Config`, loads key files, creates the
 //!   TUN interface, installs routes and DNS policy, calls `drive`, and
 //!   cleans up.
 //!
@@ -16,10 +16,8 @@
 pub mod device;
 /// The event loop itself.
 pub mod event_loop;
-/// Exact-size key-file loading.
+/// Reading and writing identity key files.
 pub mod key_files;
-/// Command-line configuration for one tunnel process.
-pub mod options;
 /// Shutdown signals.
 pub mod shutdown;
 /// Linux startup, the running tunnel, and orderly cleanup.
@@ -27,5 +25,4 @@ pub mod supervisor;
 
 pub use device::PacketDevice;
 pub use event_loop::drive;
-pub use options::{TunnelConfig, TunnelOptions};
-pub use supervisor::{RunError, run};
+pub use supervisor::{LoadedKeys, LoadedPeer, RunError, load_keys, run};
