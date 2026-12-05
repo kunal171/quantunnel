@@ -25,3 +25,5 @@ pub mod schedule;
 pub mod send_counter;
 /// Combines keys, send counters, and replay state into a session API.
 pub mod session;
+/// Sending and receiving halves of an established v2 session.
+pub mod traffic;
