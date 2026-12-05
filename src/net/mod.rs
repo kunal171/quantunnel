@@ -6,3 +6,5 @@ pub mod cidr;
 pub mod full_tunnel;
 /// IPv4 header decoding, the Internet checksum, and ICMP echo replies.
 pub mod ipv4;
+/// Longest-prefix lookup from an inner address to the peer that owns it.
+pub mod routing;
