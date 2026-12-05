@@ -19,6 +19,8 @@ pub mod key_exchange;
 pub mod packet_crypto;
 /// Detects duplicate and excessively old authenticated packets.
 pub mod replay_window;
+/// Transcript and chained key schedule for the v2 hybrid handshake.
+pub mod schedule;
 /// Allocates unique packet counters for one sending key.
 pub mod send_counter;
 /// Combines keys, send counters, and replay state into a session API.

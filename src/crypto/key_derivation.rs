@@ -37,6 +37,17 @@ pub struct SessionKeys {
 }
 
 impl SessionKeys {
+    /// Wraps two keys that a key schedule has already derived and separated.
+    pub(crate) const fn from_directional_keys(
+        client_to_server: [u8; SESSION_KEY_LENGTH],
+        server_to_client: [u8; SESSION_KEY_LENGTH],
+    ) -> Self {
+        Self {
+            client_to_server,
+            server_to_client,
+        }
+    }
+
     /// Returns the key used for packets travelling from client to server.
     pub fn client_to_server(&self) -> &[u8; SESSION_KEY_LENGTH] {
         &self.client_to_server
