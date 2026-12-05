@@ -39,6 +39,34 @@ let tunnel = quantunnel::runtime::run(&config, async { let _ = stopped.await; })
 When it completes, `run` removes the kill switch, the DNS policy, and the routes, in that
 order, and returns `Ok(())`.
 
+## Service managers
+
+When the process was started with `NOTIFY_SOCKET` set, `run` speaks the `sd_notify` protocol on
+it: `READY=1` once the tunnel can carry traffic, which for a client is the first completed
+handshake and for a server is the moment it listens; `STATUS=` lines such as
+`connected to 203.0.113.10:51820` or `3 of 5 peers connected`; and `STOPPING=1` when the
+shutdown future completes. Without the variable it sends nothing.
+
+A program that drives its own event loop with `runtime::drive` or `runtime::serve` can report
+the same way with `runtime::Notifier`:
+
+```rust,ignore
+use quantunnel::runtime::Notifier;
+use quantunnel::tunnel::Event;
+
+let notifier = Notifier::from_environment()?;   // None outside a service manager
+
+drive(&mut client, &socket, &mut device, shutdown, |event| {
+    if let (Some(notifier), Event::Established { .. }) = (&notifier, event) {
+        let _ = notifier.ready();
+    }
+})
+.await?;
+```
+
+Every method sends one datagram and returns an `io::Error` if the manager is gone. Treat that as
+something to log; the tunnel does not depend on it.
+
 ## Requirements
 
 - Call it inside a `tokio` runtime. One thread is enough; the tunnel is a single task.

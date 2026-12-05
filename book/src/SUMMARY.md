@@ -9,6 +9,7 @@
 - [Configuration reference](guide/configuration.md)
 - [Full tunnel, DNS, and the kill switch](guide/full-tunnel.md)
 - [Running a server](guide/server.md)
+- [Running as a service](guide/systemd.md)
 - [Command line](guide/cli.md)
 
 # Building with the SDK

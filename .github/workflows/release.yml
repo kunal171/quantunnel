@@ -45,6 +45,7 @@ jobs:
           mkdir "${name}"
           cp target/release/quantunnel README.md CHANGELOG.md "${name}/"
           cp -r examples/config "${name}/examples"
+          cp -r packaging/systemd "${name}/systemd"
           tar -czf "${name}.tar.gz" "${name}"
           sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256"
 

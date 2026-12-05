@@ -1,0 +1,58 @@
+# Runs the tunnel described by /etc/quantunnel/<name>.toml as a service.
+#
+#   sudo install -m 0644 quantunnel@.service /etc/systemd/system/
+#   sudo systemctl enable --now quantunnel@office      # /etc/quantunnel/office.toml
+#   systemctl status quantunnel@office
+#
+# The unit is "started" only once the tunnel can carry traffic: a client
+# after its first handshake, a server as soon as it listens. Units that need
+# the tunnel can therefore say After=quantunnel@office.service.
+#
+# The guide: https://kunal171.github.io/quantunnel/guide/systemd.html
+
+[Unit]
+Description=Quantunnel tunnel %i
+Documentation=https://kunal171.github.io/quantunnel/
+# A client needs a route to its server, and the kill switch and DNS policy
+# need their daemons. None of these are required: the tunnel also runs
+# without systemd-resolved or an nftables service.
+After=network-online.target systemd-resolved.service nftables.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+# Fails fast with a message that names the bad key, before anything is changed.
+ExecStartPre=/usr/local/bin/quantunnel check /etc/quantunnel/%i.toml
+ExecStart=/usr/local/bin/quantunnel up /etc/quantunnel/%i.toml
+Environment=QUANTUNNEL_LOG=info
+# SIGTERM is the clean stop: routes, DNS, and the kill switch are removed.
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=20
+# A failed tunnel keeps its kill switch; the next start replaces it.
+Restart=on-failure
+RestartSec=5
+
+# The process runs as root because systemd-resolved accepts DNS changes only
+# from root or an interactive session, but it keeps only the capabilities it
+# uses: CAP_NET_ADMIN for the TUN interface, routes, and nftables.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

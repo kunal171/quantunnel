@@ -76,4 +76,5 @@ working. The local network can then see that traffic.
 - Use `dns` together with the kill switch. A resolver on the local network is otherwise
   blocked, unless `allow_lan` is set.
 - The kill switch starts when the tunnel starts. It does not cover traffic sent before
-  `quantunnel up`.
+  `quantunnel up`. [Running as a service](systemd.md) installs it during boot, before anyone
+  logs in.
