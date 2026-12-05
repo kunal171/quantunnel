@@ -142,19 +142,18 @@ pub struct ServerConfig {
 }
 
 /// One client as a server sees it.
+///
+/// There is no address here. A server learns where a peer is from the
+/// datagrams the peer sends, and follows it when it moves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerConfig {
     /// A label for logs; unique among the server's peers.
     pub name: String,
     /// File holding the peer's pinned public identity.
     pub public_key: PathBuf,
-    /// Inner source networks this peer may send from.
+    /// Inner networks that belong to this peer: it may send from them, and
+    /// packets addressed to them are sent to it.
     pub allowed_ips: Vec<Ipv4Cidr>,
-    /// UDP address the peer connects from.
-    ///
-    /// Required for now: until the multi-peer server arrives, a server talks
-    /// to one fixed address.
-    pub endpoint: Option<SocketAddr>,
 }
 
 /// Rejects an endpoint nobody could send a datagram to.
@@ -313,11 +312,6 @@ impl ServerConfig {
 
             validate_allowed_ips(&key("allowed_ips"), &peer.allowed_ips)?;
 
-            if let Some(endpoint) = peer.endpoint {
-                validate_endpoint(&key("endpoint"), endpoint)?;
-                validate_same_family(&key("endpoint"), interface.listen, endpoint)?;
-            }
-
             for (earlier_index, earlier) in self.peers[..index].iter().enumerate() {
                 if earlier.name == peer.name {
                     return Err(ConfigError::invalid(
@@ -345,21 +339,6 @@ impl ServerConfig {
                     ));
                 }
             }
-        }
-
-        // Lifted when the server tracks many peers and learns their addresses.
-        if self.peers.len() > 1 {
-            return Err(ConfigError::invalid(
-                "peer[1]",
-                "this version serves one peer; remove the others",
-            ));
-        }
-
-        if self.peers[0].endpoint.is_none() {
-            return Err(ConfigError::invalid(
-                "peer[0].endpoint",
-                "is required in this version: the server talks to one fixed client address",
-            ));
         }
 
         Ok(())
