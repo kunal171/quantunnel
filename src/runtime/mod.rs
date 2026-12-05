@@ -20,6 +20,8 @@ pub mod device;
 pub mod event_loop;
 /// Reading and writing identity key files.
 pub mod key_files;
+/// Readiness and status notifications for a service manager such as `systemd`.
+pub mod notify;
 /// Shutdown signals.
 pub mod shutdown;
 /// Linux startup, the running tunnel, and orderly cleanup.
@@ -27,4 +29,5 @@ pub mod supervisor;
 
 pub use device::PacketDevice;
 pub use event_loop::{drive, serve};
+pub use notify::Notifier;
 pub use supervisor::{LoadedKeys, LoadedPeer, RunError, load_keys, run};
