@@ -31,11 +31,14 @@ pub mod server;
 mod sessions;
 /// Durations and limits that shape a tunnel's behaviour over time.
 pub mod timers;
+/// Lifetime traffic counts for one peer.
+pub mod traffic;
 
 pub use client::ClientTunnel;
 pub use lifecycle::TunnelState;
 pub use server::{Limits, PeerError, PeerStatus, ServerAction, ServerPeer, ServerTunnel};
 pub use timers::Timers;
+pub use traffic::Traffic;
 
 /// Something that happened to a tunnel, for logs and status displays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -8,6 +8,7 @@ use super::Action;
 use super::liveness::{LivenessAction, LivenessTracker};
 use super::sessions::{Opened, SessionSlots};
 use super::timers::Timers;
+use super::traffic::Traffic;
 use crate::handshake::EstablishedSession;
 use crate::net::cidr::Ipv4Cidr;
 use crate::net::ipv4::decode_ipv4_header;
@@ -44,6 +45,7 @@ pub(crate) struct Link {
     next_probe: Option<Instant>,
     allowed_ips: Vec<Ipv4Cidr>,
     timers: Timers,
+    traffic: Traffic,
 }
 
 impl Link {
@@ -54,6 +56,7 @@ impl Link {
             next_probe: None,
             allowed_ips,
             timers,
+            traffic: Traffic::default(),
         }
     }
 
@@ -62,9 +65,20 @@ impl Link {
     pub(crate) fn install(&mut self, session: EstablishedSession, now: Instant) -> bool {
         let replaced = self.slots.install(session, now);
 
+        self.traffic.last_handshake = Some(now);
+
+        if replaced {
+            self.traffic.rekeys += 1;
+        }
+
         self.record_activity(now);
 
         replaced
+    }
+
+    /// What this link has carried so far.
+    pub(crate) const fn traffic(&self) -> Traffic {
+        self.traffic
     }
 
     pub(crate) fn has_session(&mut self, now: Instant) -> bool {
@@ -103,6 +117,7 @@ impl Link {
                     header.message_type(),
                     header.counter()
                 );
+                self.traffic.frames_rejected += 1;
                 Received::Rejected
             }
             Opened::Plaintext { plaintext, newest } => {
@@ -127,6 +142,7 @@ impl Link {
         actions: &mut Vec<Action>,
     ) {
         self.record_activity(now);
+        self.traffic.last_received = Some(now);
 
         match message_type {
             MessageType::Data => self.deliver(plaintext, actions),
@@ -139,7 +155,7 @@ impl Link {
     }
 
     /// Passes an inner packet on only if it is IPv4 from an allowed address.
-    fn deliver(&self, packet: Vec<u8>, actions: &mut Vec<Action>) {
+    fn deliver(&mut self, packet: Vec<u8>, actions: &mut Vec<Action>) {
         let source = match decode_ipv4_header(&packet) {
             Ok(header) => header.source(),
             Err(error) => {
@@ -157,20 +173,32 @@ impl Link {
             return;
         }
 
+        self.traffic.packets_received += 1;
+        self.traffic.bytes_received += packet.len() as u64;
         actions.push(Action::DeliverPacket(packet));
     }
 
+    /// Protects and queues one message. Returns whether it was sent.
     fn send(
         &mut self,
         message_type: MessageType,
         plaintext: &[u8],
         now: Instant,
         actions: &mut Vec<Action>,
-    ) {
+    ) -> bool {
         match self.slots.seal(message_type, plaintext, now) {
-            Some(Ok(datagram)) => actions.push(Action::SendDatagram(datagram)),
-            Some(Err(error)) => log::debug!("could not send {message_type:?}: {error}"),
-            None => log::trace!("dropped outbound {message_type:?}: no session"),
+            Some(Ok(datagram)) => {
+                actions.push(Action::SendDatagram(datagram));
+                true
+            }
+            Some(Err(error)) => {
+                log::debug!("could not send {message_type:?}: {error}");
+                false
+            }
+            None => {
+                log::trace!("dropped outbound {message_type:?}: no session");
+                false
+            }
         }
     }
 
@@ -187,7 +215,10 @@ impl Link {
             return;
         }
 
-        self.send(MessageType::Data, packet, now, actions);
+        if self.send(MessageType::Data, packet, now, actions) {
+            self.traffic.packets_sent += 1;
+            self.traffic.bytes_sent += packet.len() as u64;
+        }
     }
 
     /// Expires sessions and probes a quiet peer. Reports the loss of the

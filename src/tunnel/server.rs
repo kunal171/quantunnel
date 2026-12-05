@@ -10,6 +10,7 @@ use super::lifecycle::{TunnelEvent, TunnelState};
 use super::link::{Link, LinkLoss, Received};
 use super::rate_limit::HelloLimiter;
 use super::timers::Timers;
+use super::traffic::Traffic;
 use super::{Action, Event};
 use crate::crypto::identity::{IdentityId, PrivateIdentity, PublicIdentity};
 use crate::handshake::cookie::cookie_reply;
@@ -104,6 +105,8 @@ pub struct PeerStatus {
     pub endpoint: Option<SocketAddr>,
     /// Where the peer is in the tunnel lifecycle.
     pub state: TunnelState,
+    /// What the server has carried for the peer since it was added.
+    pub traffic: Traffic,
 }
 
 /// One thing the caller must do on behalf of a [`ServerTunnel`].
@@ -344,6 +347,7 @@ impl ServerTunnel {
             identity: *identity,
             endpoint: peer.endpoint,
             state: peer.state,
+            traffic: peer.link.traffic(),
         })
     }
 
@@ -353,6 +357,7 @@ impl ServerTunnel {
             identity: *identity,
             endpoint: peer.endpoint,
             state: peer.state,
+            traffic: peer.link.traffic(),
         })
     }
 
