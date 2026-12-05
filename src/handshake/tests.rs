@@ -432,7 +432,12 @@ fn retransmit_follows_the_handshake() {
     let (mut responder, server_hello) = peers.accept(&client_hello);
     let client_auth = client_sends(initiator.handle_datagram(&server_hello));
 
-    assert_eq!(initiator.retransmit(), vec![client_auth.clone()]);
+    // The hello is still repeated: a server that dropped the handshake
+    // would otherwise never hear of it again.
+    assert_eq!(
+        initiator.retransmit(),
+        vec![client_hello.clone(), client_auth.clone()]
+    );
 
     let server_auth = server_sends(peers.respond(&mut responder, &client_auth));
 
@@ -850,7 +855,8 @@ fn forged_server_hellos_are_bounded_and_do_not_block_the_real_server() {
 
     let client_auth = client_sends(initiator.handle_datagram(&server_hello));
 
-    assert_eq!(initiator.retransmit().len(), MAX_SERVER_HELLOS);
+    // The hello and one ClientAuth per answered ServerHello.
+    assert_eq!(initiator.retransmit().len(), 1 + MAX_SERVER_HELLOS);
     assert_eq!(
         client_ignores(initiator.handle_datagram(&forged_hello(&initiator, 99))),
         IgnoreReason::TooManyServerHellos
@@ -1005,4 +1011,36 @@ fn responder_treats_a_hello_with_a_cookie_as_the_same_hello() {
         server_ignores(peers.respond(&mut responder, &other)),
         IgnoreReason::DifferentHandshake
     );
+}
+
+#[test]
+fn client_recovers_when_the_server_lost_the_handshake_after_its_hello() {
+    // The server answers the hello and then forgets the handshake, as after
+    // a restart. The retransmitted hello starts a second one and the client,
+    // which answers a new ServerHello while it waits, completes it.
+    let peers = Peers::generate();
+    let (mut initiator, client_hello) = peers.start();
+    let (lost, server_hello) = peers.accept(&client_hello);
+    let stale_auth = client_sends(initiator.handle_datagram(&server_hello));
+
+    drop(lost);
+
+    let resent = initiator.retransmit();
+
+    assert_eq!(resent, vec![client_hello.clone(), stale_auth.clone()]);
+
+    let (mut responder, second_hello) = peers.accept(&resent[0]);
+
+    // The ClientAuth for the forgotten handshake means nothing to the new one.
+    assert_eq!(
+        server_ignores(peers.respond(&mut responder, &stale_auth)),
+        IgnoreReason::WrongReceiver
+    );
+
+    let client_auth = client_sends(initiator.handle_datagram(&second_hello));
+    let server_auth = server_sends(peers.respond(&mut responder, &client_auth));
+    let (mut client, confirmation) = client_establishes(initiator.handle_datagram(&server_auth));
+    let (mut server, _, _) = server_establishes(peers.respond(&mut responder, &confirmation));
+
+    assert_sessions_interoperate(&mut client, &mut server);
 }

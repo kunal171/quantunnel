@@ -131,20 +131,27 @@ impl Initiator {
 
     /// Returns the datagrams to send again when no progress was made.
     ///
-    /// Before any ServerHello this is the ClientHello, with the cookie if the
-    /// server asked for one; afterwards it is every ClientAuth sent so far. A
-    /// finished handshake has nothing to resend.
+    /// This is the ClientHello, with the cookie if the server asked for one,
+    /// followed by every ClientAuth sent so far. A finished handshake has
+    /// nothing to resend.
+    ///
+    /// The hello is repeated even after a ServerHello was answered. A server
+    /// that still holds the handshake answers the repeat from its cache, and
+    /// one that has dropped it, because it restarted or the handshake took
+    /// too long, starts over at once instead of leaving the client to send a
+    /// ClientAuth nobody is waiting for until the attempt times out.
     pub fn retransmit(&self) -> Vec<Vec<u8>> {
         if self.finished {
-            Vec::new()
-        } else if self.attempts.is_empty() {
-            vec![self.client_hello.clone()]
-        } else {
-            self.attempts
-                .iter()
-                .map(|attempt| attempt.client_auth.clone())
-                .collect()
+            return Vec::new();
         }
+
+        std::iter::once(self.client_hello.clone())
+            .chain(
+                self.attempts
+                    .iter()
+                    .map(|attempt| attempt.client_auth.clone()),
+            )
+            .collect()
     }
 
     /// Processes one datagram received from the network.
