@@ -21,26 +21,36 @@ sudo quantunnel status /etc/quantunnel/office.toml
 role       client
 interface  qtun0, UDP 0.0.0.0:43210
 identity   9bff07d4…
-uptime     2h 14m 3s (version 0.4.0)
+uptime     2h 14m 3s (version 0.5.0)
 peer       server 097ba05a…, established at 203.0.113.10:51820
+           sent 8421 packets (12.3 MB), received 71002 packets (98.1 MB), 67 rekeys, handshake 42s ago, heard 1s ago
 ```
 
-On a server, every peer gets a line, with the address it was last heard from, and the number of
-handshakes waiting for a client to continue:
+On a server, every peer gets its lines, with the address it was last heard from, and the number
+of handshakes waiting for a client to continue:
 
 ```text
 role       server
 interface  qtun0, UDP 0.0.0.0:51820
 identity   097ba05a…
-uptime     3d 1h 0m 12s (version 0.4.0)
+uptime     3d 1h 0m 12s (version 0.5.0)
 handshakes 0 pending
 peer       laptop 9bff07d4…, established at 198.51.100.7:40123
+           sent 71002 packets (98.1 MB), received 8421 packets (12.3 MB), 67 rekeys, handshake 42s ago, heard 1s ago
 peer       phone  4c1e9a30…, handshaking
+           sent 0 packets (0 B), received 0 packets (0 B), 0 rekeys, no handshake yet
 ```
 
 A peer is `handshaking` until its first session, `established` while it has one, and
 `reconnecting` after its sessions were dropped. A server peer that has never connected has no
 address.
+
+The second line of each peer is what has been carried for it since the tunnel started, across
+rekeys and reconnects: inner packets and bytes each way, the number of rekeys, and how long ago
+the last handshake completed and the last authenticated frame arrived. Frames that failed to
+authenticate are counted too and shown as `N frames rejected` when there are any. `heard` moves
+with every authenticated frame, keepalives included, so an idle but healthy peer was heard within
+the last keepalive interval.
 
 ## JSON
 
@@ -59,14 +69,25 @@ quantunnel status --json /etc/quantunnel/office.toml
   "listen": "0.0.0.0:51820",
   "uptime_seconds": 262812,
   "peers": [
-    { "name": "laptop", "identity": "9bff07d4…", "state": "established", "endpoint": "198.51.100.7:40123" },
-    { "name": "phone", "identity": "4c1e9a30…", "state": "handshaking" }
+    {
+      "name": "laptop", "identity": "9bff07d4…", "state": "established", "endpoint": "198.51.100.7:40123",
+      "traffic": {
+        "packets_sent": 71002, "bytes_sent": 98100000, "packets_received": 8421, "bytes_received": 12300000,
+        "frames_rejected": 0, "rekeys": 67, "seconds_since_handshake": 42, "seconds_since_received": 1
+      }
+    },
+    {
+      "name": "phone", "identity": "4c1e9a30…", "state": "handshaking",
+      "traffic": { "packets_sent": 0, "bytes_sent": 0, "packets_received": 0, "bytes_received": 0, "frames_rejected": 0, "rekeys": 0 }
+    }
   ],
   "server": { "pending_handshakes": 0, "under_load": false }
 }
 ```
 
-`endpoint` is left out while unknown, and `server` is only present for a server.
+`endpoint` is left out while unknown, the two `seconds_since_…` fields are left out before the
+first handshake and the first frame, and `server` is only present for a server. Byte counts are
+of inner IP packets, what the applications sent, not of the encrypted datagrams.
 
 ## The protocol
 
