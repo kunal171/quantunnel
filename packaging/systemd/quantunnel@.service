@@ -33,6 +33,9 @@ TimeoutStopSec=20
 # A failed tunnel keeps its kill switch; the next start replaces it.
 Restart=on-failure
 RestartSec=5
+# The tunnel reports that it is alive twice per interval; a hung process
+# is killed and restarted.
+WatchdogSec=30
 
 # The process runs as root because systemd-resolved accepts DNS changes only
 # from root or an interactive session, but it keeps only the capabilities it

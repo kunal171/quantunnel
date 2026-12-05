@@ -36,6 +36,7 @@ SERVER_PID=
 CLIENT_PID=
 NOTIFY_PID=
 NOTIFY_SOCK=
+WATCHDOG_USEC_E2E=
 CHECKS=0
 
 cleanup() {
@@ -139,9 +140,10 @@ EOF
 start_client() {
     # Not through client(): a function in the background runs in a subshell,
     # and the signal must reach the tunnel process itself. An empty
-    # NOTIFY_SOCKET is the same as none.
+    # NOTIFY_SOCKET or WATCHDOG_USEC is the same as none.
     nsenter --net="/run/netns/$CLIENT_NS" \
-        env NOTIFY_SOCKET="$NOTIFY_SOCK" "$BINARY" up "$WORK/client.toml" \
+        env NOTIFY_SOCKET="$NOTIFY_SOCK" WATCHDOG_USEC="$WATCHDOG_USEC_E2E" \
+        "$BINARY" up "$WORK/client.toml" \
         >>"$WORK/client.log" 2>&1 &
     CLIENT_PID=$!
 }
@@ -298,17 +300,20 @@ PY
     [ -S "$NOTIFY_SOCK" ] || fail "the notification listener did not start"
 
     write_client_config ""
+    WATCHDOG_USEC_E2E=1000000
     start_client
     wait_for_tunnel "the tunnel comes up with a notification socket"
     wait_for_notification "READY=1" "the client reports READY=1 once it has a session"
     wait_for_notification "STATUS=connected to $SERVER_OUTER:$PORT" \
         "the client reports whom it is connected to"
+    wait_for_notification "WATCHDOG=1" "the client feeds a one-second watchdog"
     stop_client TERM
     wait_for_notification "STOPPING=1" "the client reports STOPPING=1 on a clean stop"
 
     kill "$NOTIFY_PID"
     NOTIFY_PID=
     NOTIFY_SOCK=
+    WATCHDOG_USEC_E2E=
 else
     echo "skip readiness notification: python3 is not installed"
 fi
