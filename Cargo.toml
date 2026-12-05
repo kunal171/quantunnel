@@ -3,8 +3,20 @@ name = "rust_vpn"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["cli"]
+# The `rvpn` command-line program. A program that only embeds the library can
+# turn this off to avoid the argument parser.
+cli = ["dep:clap"]
+
+[[bin]]
+name = "rvpn"
+path = "src/bin/rvpn.rs"
+required-features = ["cli"]
+
 [dependencies]
 chacha20poly1305 = "0.11.0"
+clap = { version = "4.6.10", features = ["derive", "env"], optional = true }
 getrandom = "0.4.3"
 hkdf = "0.13.0"
 log = { version = "0.4", features = ["std"] }
