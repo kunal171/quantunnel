@@ -68,4 +68,6 @@ device. Everything else is pure logic with unit tests.
 
 See [`docs/`](docs/) for protocol, cryptography, routing, lifecycle, and verification details.
 The planned post-quantum protocol and multi-peer server are described in
-[`docs/v2-roadmap.md`](docs/v2-roadmap.md).
+[`docs/v2-roadmap.md`](docs/v2-roadmap.md). Its wire format, cryptography, and
+handshake state machines already exist beside v1 under `wire/v2/`, `crypto/`, and `handshake/v2/`;
+the tunnel binary still runs v1.

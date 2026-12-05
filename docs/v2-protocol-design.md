@@ -248,6 +248,14 @@ dropped without changing state.
 | `AwaitConfirmation` | any traffic frame for `I_c` | install session | Keepalive (new counter each time) |
 | `Established` | traffic frames | — | — |
 
+ServerHello is not authenticated, so a forged or corrupted one can reach the client before the
+real one. While waiting for ServerAuth the client therefore still answers a ServerHello it has not
+seen, up to four distinct ones per handshake, and keeps one pending key schedule for each. An
+identical ServerHello gets the cached ClientAuth again. The ServerAuth that opens under one of the
+pending schedules selects the authenticated one, and the rest are discarded. A client that has
+used all four and still has no ServerAuth abandons the attempt and starts again with new ephemeral
+keys.
+
 ### Server (per pending handshake)
 
 | State | Accepts | On accept | Retransmits |
