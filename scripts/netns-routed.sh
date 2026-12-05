@@ -84,11 +84,11 @@ up() {
 }
 
 # Routes the client's LAN traffic through the tunnel and back.
-# Run it after vpn_tunnel is running in both rvpnr-client and rvpnr-server.
+# Run it after rvpn up is running in both rvpnr-client and rvpnr-server.
 route() {
-    # The client route attaches to rvpn0, which exists only while vpn_tunnel runs.
+    # The client route attaches to rvpn0, which exists only while rvpn up runs.
     if ! ip -n "${CLIENT_NS}" link show rvpn0 >/dev/null 2>&1; then
-        echo "rvpn0 does not exist in ${CLIENT_NS}; start vpn_tunnel there first." >&2
+        echo "rvpn0 does not exist in ${CLIENT_NS}; start rvpn up there first." >&2
         exit 1
     fi
 

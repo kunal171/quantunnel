@@ -6,10 +6,12 @@ work is in [v2-roadmap.md](v2-roadmap.md).
 
 ## Where the code is today
 
-After phase 18 the tunnel runs protocol v2 on one `tokio` task per endpoint and v1 is gone:
+After phase 19 the tunnel runs protocol v2 on one `tokio` task per endpoint and is configured by
+a TOML file through the `rvpn` binary:
 
 ```text
 src/
+  config/        model and validation, TOML loader
   wire/          header, messages
   crypto/        identity, kem, schedule, session_keys, packet_crypto, traffic,
                  replay_window, send_counter
@@ -17,17 +19,17 @@ src/
   net/           ipv4, cidr, full_tunnel
   tunnel/        client, server, link, sessions, timers, liveness, lifecycle
   platform/linux/  tun, route_discovery, routes, dns
-  runtime/       device, event_loop, shutdown, supervisor, options, key_files
+  runtime/       device, event_loop, shutdown, supervisor, key_files
   learning/      modular, diffie_hellman
-  bin/           vpn_tunnel, vpn_keygen
-examples/        tun_reader
+  bin/           rvpn
+examples/        tun_reader, config/
 ```
 
 What is still to come:
 
-- Configuration is seven positional arguments and two flags (`runtime/options.rs`).
-- The server accepts one configured peer and uses a connected UDP socket.
+- The server accepts one configured peer at a fixed endpoint and uses a connected UDP socket.
 - There is no kill switch, and IPv6 is not blocked in full-tunnel mode.
+- There is no systemd unit or readiness notification.
 
 ## Target module layout
 
@@ -157,6 +159,12 @@ are all errors that name the offending key.
 
 Tunnel addresses are assigned statically in this file. Dynamic assignment belongs to the later
 backend work.
+
+As built in phase 19: the configuration lives in `config/` rather than `runtime/config.rs`,
+because it is a plain value that embedding programs construct without any runtime. `kill_switch`
+and `allow_lan` are not accepted until the kill switch exists, since unknown keys are errors and
+a key that is accepted but not enforced would be worse than a rejected one. Until the multi-peer
+server, a server takes exactly one `[[peer]]` and that peer needs an `endpoint`.
 
 ## Command line
 
