@@ -29,7 +29,7 @@ pub const UNASSIGNED_RECEIVER_ID: u32 = 0;
 
 /// Says how the receiver should interpret a datagram's payload.
 ///
-/// Values 2 (v1 Acknowledgment) and the v1 meaning of 6 are retired.
+/// Value 2 was the version 1 Acknowledgment and is never reused.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageType {

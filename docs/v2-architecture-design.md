@@ -6,30 +6,28 @@ work is in [v2-roadmap.md](v2-roadmap.md).
 
 ## Where the code is today
 
-Phase 15 grouped the previously flat `src/` into modules and moved the tunnel runtime out of the
-binary, without changing behaviour:
+After phase 18 the tunnel runs protocol v2 on one `tokio` task per endpoint and v1 is gone:
 
 ```text
 src/
-  wire/frame.rs
-  crypto/        identity, key_exchange, key_derivation, packet_crypto, replay_window,
-                 send_counter, session
-  handshake/     messages, state, framing, udp
-  net/           ipv4, cidr, full_tunnel, transport
-  tunnel/        keepalive, liveness, lifecycle, outbound
-  platform/linux/  route_discovery, routes, dns
-  runtime/       options, key_files, workers, receive_loop, supervisor
+  wire/          header, messages
+  crypto/        identity, kem, schedule, session_keys, packet_crypto, traffic,
+                 replay_window, send_counter
+  handshake/     initiator, responder
+  net/           ipv4, cidr, full_tunnel
+  tunnel/        client, server, link, sessions, timers, liveness, lifecycle
+  platform/linux/  tun, route_discovery, routes, dns
+  runtime/       device, event_loop, shutdown, supervisor, options, key_files
   learning/      modular, diffie_hellman
-  bin/           vpn_tunnel, vpn_keygen, vpn_client, vpn_server, tun_reader
+  bin/           vpn_tunnel, vpn_keygen
+examples/        tun_reader
 ```
 
-What is still v1:
+What is still to come:
 
 - Configuration is seven positional arguments and two flags (`runtime/options.rs`).
-- The runtime is three threads sharing an `Arc<Mutex<Option<CryptoSender>>>` slot.
-- Output is `println!` and `eprintln!`, including one line per packet.
-- The server uses a connected UDP socket, so it can only ever talk to one address.
-- Identities are Ed25519 and key agreement is X25519 only.
+- The server accepts one configured peer and uses a connected UDP socket.
+- There is no kill switch, and IPv6 is not blocked in full-tunnel mode.
 
 ## Target module layout
 

@@ -16,10 +16,10 @@
 
 use std::{error::Error, fmt};
 
+use crate::crypto::identity::{IDENTITY_ID_LENGTH, IdentityId};
 use crate::crypto::kem::{
     MLKEM_CIPHERTEXT_LENGTH, MLKEM_ENCAPSULATION_KEY_LENGTH, X25519_KEY_LENGTH,
 };
-use crate::crypto::kem_identity::{IDENTITY_ID_LENGTH, IdentityId};
 use crate::crypto::packet_crypto::AUTHENTICATION_TAG_LENGTH;
 
 /// Length of a receiver ID inside a hello payload.
@@ -267,9 +267,9 @@ mod tests {
         CookieReply, InvalidLength, SERVER_AUTH_BODY_LENGTH, SERVER_AUTH_SEALED_LENGTH,
         SERVER_HELLO_LENGTH, ServerAuthBody, ServerHello,
     };
+    use crate::crypto::identity::IdentityId;
     use crate::crypto::kem::{MLKEM_CIPHERTEXT_LENGTH, MLKEM_ENCAPSULATION_KEY_LENGTH};
-    use crate::crypto::kem_identity::IdentityId;
-    use crate::wire::v2::header::HEADER_SIZE;
+    use crate::wire::header::HEADER_SIZE;
 
     /// Fills a buffer with a repeating pattern so misplaced fields are visible.
     fn pattern<const LENGTH: usize>(seed: u8) -> [u8; LENGTH] {

@@ -1,9 +1,11 @@
-//! The bytes exchanged between VPN peers.
+//! The bytes exchanged between peers.
 //!
-//! Everything here is pure encoding and validation. No keys, sockets, or
-//! session state live in this module.
+//! Every datagram starts with a fixed 16-byte header. The header carries a
+//! receiver ID: each side chooses its own identifier and the sender writes
+//! the *recipient's* ID, so a receiver finds the session for any datagram
+//! with one lookup of a value it generated itself.
 
-/// Fixed frame header, message types, and whole-frame encoding and decoding.
-pub mod frame;
-/// Version 2 header and handshake payloads, added beside version 1.
-pub mod v2;
+/// The fixed 16-byte header, message types, and datagram framing.
+pub mod header;
+/// Fixed-size handshake payloads.
+pub mod messages;

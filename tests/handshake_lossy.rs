@@ -8,11 +8,11 @@
 
 use std::sync::Arc;
 
-use rust_vpn::crypto::kem_identity::{PrivateIdentity, PublicIdentity};
-use rust_vpn::handshake::v2::{
+use rust_vpn::crypto::identity::{PrivateIdentity, PublicIdentity};
+use rust_vpn::handshake::{
     EstablishedSession, Initiator, InitiatorEvent, Responder, ResponderEvent,
 };
-use rust_vpn::wire::v2::header::{MessageType, decode_datagram};
+use rust_vpn::wire::header::{MessageType, decode_datagram};
 
 /// Ticks between client retransmissions.
 const RETRANSMIT_INTERVAL: u64 = 5;

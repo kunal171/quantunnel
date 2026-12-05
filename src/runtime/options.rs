@@ -5,7 +5,7 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
-use crate::crypto::key_derivation::SessionRole;
+use crate::crypto::session_keys::SessionRole;
 use crate::net::cidr::{CidrError, Ipv4Cidr};
 
 /// Command-line summary printed with argument errors.
@@ -170,7 +170,7 @@ fn required_argument(
 #[cfg(test)]
 mod tests {
     use super::{TunnelConfig, TunnelOptions, parse_role, parse_tunnel_options};
-    use crate::crypto::key_derivation::SessionRole;
+    use crate::crypto::session_keys::SessionRole;
     use std::net::Ipv4Addr;
     use std::path::PathBuf;
 

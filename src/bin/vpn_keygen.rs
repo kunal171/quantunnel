@@ -1,6 +1,6 @@
-//! Provisions one long-term Ed25519 identity for the educational VPN.
+//! Provisions one long-term identity: an X25519 and an ML-KEM-768 key pair.
 
-use rust_vpn::crypto::identity::IdentityKeyPair;
+use rust_vpn::crypto::identity::PrivateIdentity;
 use std::{
     env,
     error::Error,
@@ -8,8 +8,8 @@ use std::{
     io::{self, Write},
     os::unix::fs::OpenOptionsExt,
     path::Path,
+    process::ExitCode,
 };
-use zeroize::Zeroize;
 
 const USAGE: &str = "usage: vpn_keygen <private-key-file> <public-key-file>";
 
@@ -34,8 +34,9 @@ fn write_new_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     file.write_all(bytes)
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn run() -> Result<(), Box<dyn Error>> {
     let mut arguments = env::args().skip(1);
+
     let private_path = required_argument(&mut arguments, "private-key-file")?;
     let public_path = required_argument(&mut arguments, "public-key-file")?;
 
@@ -43,18 +44,32 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err(format!("too many arguments\n{USAGE}").into());
     }
 
-    let identity = IdentityKeyPair::generate()?;
-    let mut private_key = identity.secret_key_bytes();
+    let identity = PrivateIdentity::generate()?;
 
-    // Erase the temporary seed even when creating or writing the file fails.
-    let private_result = write_new_file(Path::new(&private_path), &private_key, 0o600);
-    private_key.zeroize();
-    private_result?;
-
-    write_new_file(Path::new(&public_path), &identity.public_key(), 0o644)?;
+    // The encoded private identity erases itself when it goes out of scope,
+    // including when creating or writing the file fails.
+    write_new_file(Path::new(&private_path), &*identity.to_bytes(), 0o600)
+        .map_err(|error| format!("could not create {private_path}: {error}"))?;
+    write_new_file(
+        Path::new(&public_path),
+        &identity.public().to_bytes(),
+        0o644,
+    )
+    .map_err(|error| format!("could not create {public_path}: {error}"))?;
 
     println!("Created private identity file {private_path} with mode 0600");
     println!("Created public identity file {public_path}");
+    println!("Identity ID: {}", identity.public().id());
 
     Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }

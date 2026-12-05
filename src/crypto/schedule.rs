@@ -28,11 +28,11 @@ use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use super::identity::IdentityId;
 use super::kem::{
     MLKEM_CIPHERTEXT_LENGTH, MLKEM_ENCAPSULATION_KEY_LENGTH, SharedSecret, X25519_KEY_LENGTH,
 };
-use super::kem_identity::IdentityId;
-use super::key_derivation::{SESSION_KEY_LENGTH, SessionKeys};
+use super::session_keys::{SESSION_KEY_LENGTH, SessionKeys};
 
 /// Length of a transcript hash and of a chaining key.
 pub const HASH_LENGTH: usize = 32;
@@ -254,11 +254,11 @@ impl ServerProven {
 #[cfg(test)]
 mod tests {
     use super::{EphemeralKeysAgreed, HandshakeStart, ServerProven};
+    use crate::crypto::identity::IdentityId;
     use crate::crypto::kem::{
         MLKEM_CIPHERTEXT_LENGTH, MLKEM_ENCAPSULATION_KEY_LENGTH, SharedSecret,
     };
-    use crate::crypto::kem_identity::IdentityId;
-    use crate::crypto::key_derivation::SessionKeys;
+    use crate::crypto::session_keys::SessionKeys;
 
     fn hex(text: &str) -> [u8; 32] {
         let mut bytes = [0_u8; 32];
