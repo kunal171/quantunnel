@@ -21,6 +21,7 @@ do while the codebase is small.
 | 21 | Kill switch and IPv6 blocking (done): `nftables` kill switch that survives a crash, `allow_lan`, IPv6 block for every full tunnel, `quantunnel kill-switch off`, namespace end-to-end script | no |
 | 22 | Daemon mode (done): `Type=notify` unit template, `sd_notify` readiness and status without a dependency, reduced capability set, end-to-end check of the notifications | no |
 | 23 | Operations (done): `systemd` watchdog, queries into the event loop, status socket with `quantunnel status` | no |
+| 24 | Traffic statistics (done): per-peer packet and byte counters, rekeys, last handshake and last frame, in `quantunnel status` | no |
 
 Each phase keeps the existing workflow: a `phase/N-name` branch, a closing document in `docs/`,
 and all four quality checks passing before merge.
