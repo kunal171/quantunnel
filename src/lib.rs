@@ -1,65 +1,36 @@
-//! Shared library code used by the VPN binaries.
+//! A post-quantum VPN tunnel as a library.
 //!
-//! The crate is organised by responsibility, from the wire inward:
+//! The crate is organised by responsibility, from the wire inward. Everything
+//! up to and including [`tunnel`] performs no I/O, so it can be embedded in
+//! any program and tested in memory; [`runtime`] and [`platform`] connect it
+//! to `tokio`, UDP, and Linux.
 //!
 //! - [`wire`] defines the bytes exchanged between peers.
-//! - [`crypto`] protects frames and holds identities, keys, and session state.
+//! - [`crypto`] holds identities, the key schedule, and traffic protection.
 //! - [`handshake`] authenticates a peer and produces a session.
-//! - [`net`] understands inner IPv4 packets, networks, and transport constants.
-//! - [`tunnel`] holds I/O-free tunnel logic: keepalives, liveness, lifecycle.
-//! - [`platform`] changes operating-system state such as routes and DNS.
-//! - [`runtime`] wires everything to sockets, threads, and the TUN device.
+//! - [`net`] understands inner IPv4 packets, networks, and route plans.
+//! - [`tunnel`] is a complete client or server endpoint as a state machine.
+//! - [`runtime`] drives an endpoint with a UDP socket, a packet device, and
+//!   timers.
+//! - [`platform`] changes operating-system state: the TUN interface, routes,
+//!   and DNS.
 //! - [`learning`] is teaching-only mathematics that never protects traffic.
 
 #![warn(missing_docs)]
 
-/// Session cryptography: identities, key agreement, packet protection, replay state.
+/// Identities, key agreement, the key schedule, and traffic protection.
 pub mod crypto;
-/// Authenticated handshake: messages, state transitions, framing, and UDP exchange.
+/// The hybrid post-quantum handshake as two I/O-free state machines.
 pub mod handshake;
 /// Hand-written cryptographic math for learning. Never use it for real secrets.
 pub mod learning;
-/// Inner IPv4 packets, CIDR networks, route planning, and UDP transport constants.
+/// Inner IPv4 packets, CIDR networks, and route planning.
 pub mod net;
-/// Operating-system integration that changes routes and resolver policy.
+/// Operating-system integration: the TUN interface, routes, and resolver policy.
 pub mod platform;
-/// Threads, sockets, and the supervisor that run an established tunnel.
+/// The event loop and the complete Linux tunnel built on it.
 pub mod runtime;
-/// I/O-free tunnel logic: keepalive semantics, liveness, lifecycle, outbound messages.
+/// I/O-free client and server tunnel endpoints.
 pub mod tunnel;
-/// Binary frame definitions and validation for data received from the network.
+/// Datagram header and handshake payload codecs.
 pub mod wire;
-
-/// Identifies which side of the client-server example is running.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AppRole {
-    /// The process that initiates a datagram exchange with the server.
-    Client,
-    /// The process that listens for datagrams and sends responses.
-    Server,
-}
-
-impl AppRole {
-    /// Returns a human-readable name without allocating a new `String`.
-    ///
-    /// The returned reference is valid for the whole program because string
-    /// literals are stored in the program binary.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Client => "client",
-            Self::Server => "server",
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::AppRole;
-
-    // This locks down the user-facing labels independently of socket behavior.
-    #[test]
-    fn returns_expected_role_labels() {
-        assert_eq!(AppRole::Client.label(), "client");
-        assert_eq!(AppRole::Server.label(), "server");
-    }
-}

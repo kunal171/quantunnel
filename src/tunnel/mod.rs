@@ -14,15 +14,11 @@ use crate::crypto::kem_identity::IdentityId;
 
 /// The client end of a tunnel.
 pub mod client;
-/// Semantic validation for authenticated keepalive control frames.
-pub mod keepalive;
 /// Explicit state transitions for the tunnel connection lifecycle.
 pub mod lifecycle;
 mod link;
 /// Bounded tracking of unanswered keepalive probes.
 pub mod liveness;
-/// Owned messages sent to the single cryptographic sender.
-pub mod outbound;
 /// The server end of a tunnel with one configured peer.
 pub mod server;
 mod sessions;

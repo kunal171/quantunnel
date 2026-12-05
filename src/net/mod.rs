@@ -6,5 +6,3 @@ pub mod cidr;
 pub mod full_tunnel;
 /// IPv4 header decoding, the Internet checksum, and ICMP echo replies.
 pub mod ipv4;
-/// UDP addresses, buffer sizes, timeouts, and shared transport constants.
-pub mod transport;
