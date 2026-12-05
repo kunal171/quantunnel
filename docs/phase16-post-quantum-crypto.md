@@ -38,7 +38,7 @@ decapsulation result.
 ```text
 private identity (96 bytes):   X25519 secret (32) || ML-KEM-768 seed (64)
 public identity (1216 bytes):  X25519 public (32) || ML-KEM-768 encapsulation key (1184)
-identity ID (32 bytes):        SHA-256("rust_vpn v2 identity" || public identity)
+identity ID (32 bytes):        SHA-256("quantunnel v2 identity" || public identity)
 ```
 
 The ML-KEM private key is stored as its 64-byte seed, which the `ml-kem` crate treats as the

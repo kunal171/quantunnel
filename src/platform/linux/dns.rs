@@ -227,27 +227,27 @@ mod tests {
     #[test]
     fn builds_the_expected_resolvectl_arguments() {
         let command = ResolvedCommand::SetDns {
-            interface: "rvpn0".to_owned(),
+            interface: "qtun0".to_owned(),
             servers: vec![DNS_SERVER, Ipv4Addr::new(10, 210, 0, 54)],
         };
 
         assert_eq!(
             command.arguments(),
-            ["dns", "rvpn0", "10.210.0.53", "10.210.0.54"]
+            ["dns", "qtun0", "10.210.0.53", "10.210.0.54"]
         );
 
         let domain = ResolvedCommand::SetDomain {
-            interface: "rvpn0".to_owned(),
+            interface: "qtun0".to_owned(),
         };
 
-        assert_eq!(domain.arguments(), ["domain", "rvpn0", "~."]);
+        assert_eq!(domain.arguments(), ["domain", "qtun0", "~."]);
     }
 
     #[test]
     fn applies_dns_domain_and_default_route_in_order() {
         let mut calls = Vec::new();
 
-        apply_with("rvpn0", &[DNS_SERVER], |command| {
+        apply_with("qtun0", &[DNS_SERVER], |command| {
             calls.push(command.clone());
             Ok(())
         })
@@ -262,7 +262,7 @@ mod tests {
     fn reverts_after_partial_configuration_failure() {
         let mut calls = Vec::new();
 
-        let result = apply_with("rvpn0", &[DNS_SERVER], |command| {
+        let result = apply_with("qtun0", &[DNS_SERVER], |command| {
             calls.push(command.clone());
 
             if matches!(command, ResolvedCommand::SetDomain { .. }) {
@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn reports_when_apply_and_rollback_both_fail() {
-        let result = apply_with("rvpn0", &[DNS_SERVER], |command| match command {
+        let result = apply_with("qtun0", &[DNS_SERVER], |command| match command {
             ResolvedCommand::SetDns { .. } => Err(DnsManagerError::CommandFailed(
                 "simulated apply failure".to_owned(),
             )),
@@ -299,7 +299,7 @@ mod tests {
     #[test]
     fn refuses_an_empty_server_list_before_running_anything() {
         let mut calls = 0;
-        let result = apply_with("rvpn0", &[], |_| {
+        let result = apply_with("qtun0", &[], |_| {
             calls += 1;
             Ok(())
         });
@@ -312,7 +312,7 @@ mod tests {
     fn removal_reverts_the_interface() {
         let mut calls = Vec::new();
 
-        remove_with("rvpn0", |command| {
+        remove_with("qtun0", |command| {
             calls.push(command.clone());
             Ok(())
         })
@@ -321,7 +321,7 @@ mod tests {
         assert_eq!(
             calls,
             [ResolvedCommand::Revert {
-                interface: "rvpn0".to_owned(),
+                interface: "qtun0".to_owned(),
             }]
         );
     }
@@ -333,7 +333,7 @@ mod tests {
             Err(DnsManagerError::InvalidInterface)
         ));
         assert!(matches!(
-            validate_interface("rvpn 0"),
+            validate_interface("quantunnel 0"),
             Err(DnsManagerError::InvalidInterface)
         ));
     }

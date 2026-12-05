@@ -15,23 +15,23 @@ The tunnel is still plaintext and unauthenticated.
 `scripts/netns-routed.sh` builds three namespaces. The client and the LAN host share no link, so the only path between them runs through the gateway:
 
 ```text
- rvpnr-client              rvpnr-server (gateway)          rvpnr-lan
+ qtunr-client              qtunr-server (gateway)          qtunr-lan
  10.200.3.1/24 <== veth ==> 10.200.3.2/24
-   rvpnr-c                  rvpnr-s
+   qtunr-c                  qtunr-s
                             10.200.4.1/24 <== veth ==>    10.200.4.2/24
-                            rvpnr-sl                       rvpnr-l
- rvpn0 10.210.0.1  ═ tunnel ═  rvpn0 10.210.0.2
+                            qtunr-sl                       qtunr-l
+ qtun0 10.210.0.1  ═ tunnel ═  qtun0 10.210.0.2
 ```
 
 | Network | Subnet | Purpose |
 | --- | --- | --- |
 | Outer link | `10.200.3.0/24` | carries the tunnel's UDP |
 | Remote LAN | `10.200.4.0/24` | the network behind the gateway |
-| Tunnel | `10.210.0.0/24` | inner addresses on `rvpn0` |
+| Tunnel | `10.210.0.0/24` | inner addresses on `qtun0` |
 
 The names and subnets differ from the Phase 4 labs, so all three labs can coexist.
 
-The script supports `up`, `route`, `nat`, `status`, and `down`. `route` and `nat` must run while `vpn_tunnel` is running, because the client's route attaches to `rvpn0`, which exists only while the program runs. `down` deletes the namespaces, which also removes their routes, forwarding setting, and NAT rules.
+The script supports `up`, `route`, `nat`, `status`, and `down`. `route` and `nat` must run while `vpn_tunnel` is running, because the client's route attaches to `qtun0`, which exists only while the program runs. `down` deletes the namespaces, which also removes their routes, forwarding setting, and NAT rules.
 
 ## Allowed IPs
 
@@ -51,8 +51,8 @@ Without this check, the client could send an inner packet with any source, for e
 
 | Peer | Allowed IPs | Why |
 | --- | --- | --- |
-| `rvpnr-server` | `10.210.0.1/32` | the client only sends as itself |
-| `rvpnr-client` | `10.210.0.2/32,10.200.4.0/24` | the gateway, and the LAN replies it forwards |
+| `qtunr-server` | `10.210.0.1/32` | the client only sends as itself |
+| `qtunr-client` | `10.210.0.2/32,10.200.4.0/24` | the gateway, and the LAN replies it forwards |
 
 The client must allow the whole LAN because NAT rewrites only the destination of a reply. A reply from the LAN host still has source `10.200.4.2`.
 
@@ -70,12 +70,12 @@ sudo ./scripts/netns-routed.sh up
 Start one peer in each of the first two namespaces:
 
 ```bash
-sudo ip netns exec rvpnr-client ./target/debug/vpn_tunnel \
+sudo ip netns exec qtunr-client ./target/debug/vpn_tunnel \
     10.210.0.1 10.200.3.1:51820 10.200.3.2:51820 10.210.0.2/32,10.200.4.0/24
 ```
 
 ```bash
-sudo ip netns exec rvpnr-server ./target/debug/vpn_tunnel \
+sudo ip netns exec qtunr-server ./target/debug/vpn_tunnel \
     10.210.0.2 10.200.3.2:51820 10.200.3.1:51820 10.210.0.1/32
 ```
 
@@ -84,13 +84,13 @@ Then configure routing and NAT, and ping the LAN host:
 ```bash
 sudo ./scripts/netns-routed.sh route
 sudo ./scripts/netns-routed.sh nat
-sudo ip netns exec rvpnr-client ping -c 3 10.200.4.2
+sudo ip netns exec qtunr-client ping -c 3 10.200.4.2
 ```
 
 Watch what the LAN host receives with:
 
 ```bash
-sudo ip netns exec rvpnr-lan tcpdump -i rvpnr-l -n icmp
+sudo ip netns exec qtunr-lan tcpdump -i qtunr-l -n icmp
 ```
 
 Remove the lab with `sudo ./scripts/netns-routed.sh down`.
@@ -106,11 +106,11 @@ As in Phase 6, packets on the LAN link were captured with a small `AF_PACKET` ra
 The gateway reaches the LAN and the client reaches the gateway, but the client cannot reach the LAN:
 
 ```text
-$ ip netns exec rvpnr-server ping -c 1 10.200.4.2
+$ ip netns exec qtunr-server ping -c 1 10.200.4.2
 1 packets transmitted, 1 received, 0% packet loss
-$ ip netns exec rvpnr-client ping -c 1 10.200.3.2
+$ ip netns exec qtunr-client ping -c 1 10.200.3.2
 1 packets transmitted, 1 received, 0% packet loss
-$ ip netns exec rvpnr-client ping -c 1 10.200.4.2
+$ ip netns exec qtunr-client ping -c 1 10.200.4.2
 ping: connect: Network is unreachable
 ```
 
@@ -121,7 +121,7 @@ With both peers running, each fix moved the failure one hop further:
 | Applied | Ping result | What the LAN host saw |
 | --- | --- | --- |
 | nothing | `Network is unreachable` | nothing |
-| client route: `ip route add 10.200.4.0/24 dev rvpn0` | 100% loss | nothing: the gateway dropped the packet |
+| client route: `ip route add 10.200.4.0/24 dev qtun0` | 100% loss | nothing: the gateway dropped the packet |
 | gateway forwarding: `sysctl -w net.ipv4.ip_forward=1` | 100% loss | `IP 10.210.0.1 > 10.200.4.2: ICMP echo request`, no reply |
 | LAN return route: `ip route add 10.210.0.0/24 via 10.200.4.1` | 0% loss | the request and `IP 10.200.4.2 > 10.210.0.1: ICMP echo reply` |
 
@@ -131,10 +131,10 @@ The `route` subcommand applies all three fixes, and refuses to run before the tu
 
 ```text
 $ ./scripts/netns-routed.sh route          # before starting vpn_tunnel
-rvpn0 does not exist in rvpnr-client; start vpn_tunnel there first.
+qtun0 does not exist in qtunr-client; start vpn_tunnel there first.
 $ ./scripts/netns-routed.sh route          # with both peers running
-Routing configured. Test: sudo ip netns exec rvpnr-client ping -c 3 10.200.4.2
-$ ip netns exec rvpnr-client ping -c 3 10.200.4.2
+Routing configured. Test: sudo ip netns exec qtunr-client ping -c 3 10.200.4.2
+$ ip netns exec qtunr-client ping -c 3 10.200.4.2
 3 packets transmitted, 3 received, 0% packet loss
 ```
 
@@ -143,10 +143,10 @@ $ ip netns exec rvpnr-client ping -c 3 10.200.4.2
 The `nat` subcommand removes the LAN host's return route and adds a masquerade rule on the gateway:
 
 ```text
-table ip rvpn_nat {
+table ip quantunnel_nat {
 	chain postrouting {
 		type nat hook postrouting priority srcnat; policy accept;
-		ip saddr 10.210.0.0/24 oifname "rvpnr-sl" masquerade
+		ip saddr 10.210.0.0/24 oifname "qtunr-sl" masquerade
 	}
 }
 ```
@@ -156,8 +156,8 @@ The rule runs at `postrouting`, after the routing decision, because masquerade n
 After `nat`, the LAN host has no route to the tunnel network at all:
 
 ```text
-$ ip -n rvpnr-lan route
-10.200.4.0/24 dev rvpnr-l proto kernel scope link src 10.200.4.2
+$ ip -n qtunr-lan route
+10.200.4.0/24 dev qtunr-l proto kernel scope link src 10.200.4.2
 ```
 
 Pings still succeed, and the LAN host sees only the gateway's address:
@@ -175,15 +175,15 @@ Before NAT, the same capture showed `10.210.0.1` as the source. This is the mech
 Each peer printed its allowed networks at startup:
 
 ```text
-rvpnr-client: Accepting inner packets from 10.210.0.2/32, 10.200.4.0/24
-rvpnr-server: Accepting inner packets from 10.210.0.1/32
+qtunr-client: Accepting inner packets from 10.210.0.2/32, 10.200.4.0/24
+qtunr-server: Accepting inner packets from 10.210.0.1/32
 ```
 
-To act as a malicious client posing as another LAN machine, the client's `rvpn0` was given an extra address and pinged from it:
+To act as a malicious client posing as another LAN machine, the client's `qtun0` was given an extra address and pinged from it:
 
 ```bash
-sudo ip netns exec rvpnr-client ip addr add 10.200.4.7/32 dev rvpn0
-sudo ip netns exec rvpnr-client ping -c 2 -I 10.200.4.7 10.200.4.2
+sudo ip netns exec qtunr-client ip addr add 10.200.4.7/32 dev qtun0
+sudo ip netns exec qtunr-client ping -c 2 -I 10.200.4.7 10.200.4.2
 ```
 
 ```text
@@ -208,7 +208,7 @@ The Phase 6 direct lab also still works with the new argument (`10.210.0.2/32` o
 
 ## Limitations
 
-- Routing covers one subnet. Routing everything (`default dev rvpn0`) would also send the tunnel's own UDP packets into the tunnel, an endless loop, unless a more specific route keeps the peer's outer address outside it.
+- Routing covers one subnet. Routing everything (`default dev qtun0`) would also send the tunnel's own UDP packets into the tunnel, an endless loop, unless a more specific route keeps the peer's outer address outside it.
 - Allowed IPs check only the source of received packets. With a single peer there is no need to choose a peer for outgoing packets, which WireGuard also uses allowed IPs for.
 - Inner IPv6 is dropped.
 - Allowed IPs limit what a peer may claim, but anyone who can forge UDP from the peer's outer address can still send allowed sources. Authentication fixes that.

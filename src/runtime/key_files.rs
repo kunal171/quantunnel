@@ -222,7 +222,7 @@ mod tests {
             static NEXT: AtomicU32 = AtomicU32::new(0);
 
             let path = std::env::temp_dir().join(format!(
-                "rust_vpn-keys-{}-{}",
+                "quantunnel-keys-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));

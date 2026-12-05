@@ -1,4 +1,4 @@
-# Phase 19: configuration file and the `rvpn` binary
+# Phase 19: configuration file and the `quantunnel` binary
 
 Phase 19 replaces seven positional arguments and two flags with one TOML file, and two binaries
 with one. Nothing changes on the wire.
@@ -6,7 +6,7 @@ with one. Nothing changes on the wire.
 ## Three ways in
 
 ```text
-rvpn up tunnel.toml      the program
+quantunnel up tunnel.toml      the program
 Config::load(path)       a file, from your own program
 Config { .. }            a value built in code
 ```
@@ -20,7 +20,7 @@ and keeps its settings in a database never has to write TOML.
 ```toml
 [interface]
 role        = "client"           # or "server"
-name        = "rvpn0"            # optional
+name        = "qtun0"            # optional
 address     = "10.210.0.2/24"
 private_key = "client.key"
 listen      = "0.0.0.0:0"        # optional for a client, required for a server
@@ -39,7 +39,7 @@ Relative paths start at the directory of the configuration file, so a directory 
 file and its keys can be moved as a unit.
 
 The interface address now carries its prefix, and the interface name is configurable. Both were
-constants before (`rvpn0`, `/24`).
+constants before (`qtun0`, `/24`).
 
 ## Validation
 
@@ -78,24 +78,24 @@ Key files are read through one module:
 - A file must be exactly one key long. A private key given where a public key is expected, or
   the reverse, is a length error.
 - A peer may not have this host's own identity, and two peers may not share one.
-- `rvpn keygen` never overwrites, and removes the private file again if the public file cannot
+- `quantunnel keygen` never overwrites, and removes the private file again if the public file cannot
   be written.
 
 ## Commands
 
 ```text
-rvpn keygen <private-key-file> <public-key-file>
-rvpn id     <public-key-file>
-rvpn check  <config-file>
-rvpn up     <config-file>
+quantunnel keygen <private-key-file> <public-key-file>
+quantunnel id     <public-key-file>
+quantunnel check  <config-file>
+quantunnel up     <config-file>
 ```
 
-`rvpn check` does everything `rvpn up` does before it needs privileges: it parses and validates
+`quantunnel check` does everything `quantunnel up` does before it needs privileges: it parses and validates
 the file, loads every key, and prints the role, the interface, and the identity IDs of both
 sides. Run on each end, it lets two administrators confirm they have exchanged the right keys
 before anything is started.
 
-`--log-level` (or `RVPN_LOG`) sets the log level. Errors exit with status 1, usage errors with 2.
+`--log-level` (or `QUANTUNNEL_LOG`) sets the log level. Errors exit with status 1, usage errors with 2.
 
 ## Library use
 
@@ -137,7 +137,7 @@ cargo test
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-Not verified here: `rvpn up` past the point where it creates the interface. That needs root.
+Not verified here: `quantunnel up` past the point where it creates the interface. That needs root.
 
 ## Completion status
 

@@ -107,7 +107,7 @@ interface; in the integration tests it is a pair of channels.
   attempts. v2 keeps trying.
 - **New key files.** `vpn_keygen` writes a 96-byte private identity and a 1216-byte public
   identity, and prints the identity ID.
-- **Logging.** Output goes to standard error through the `log` facade. `RVPN_LOG` selects the
+- **Logging.** Output goes to standard error through the `log` facade. `QUANTUNNEL_LOG` selects the
   level. Per-packet detail exists only at `debug` and `trace`. Keys and packet contents are
   never logged.
 - **Signals.** `SIGTERM` now triggers the same clean shutdown as `SIGINT`.
@@ -163,4 +163,4 @@ the namespace scripts in `scripts/`.
 ## Completion status
 
 Phase 18 is complete. Phase 19 replaces the positional arguments with a configuration file and
-a single `rvpn` binary.
+a single `quantunnel` binary.

@@ -731,6 +731,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "quantunnel"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "clap",
+ "getrandom",
+ "hkdf",
+ "hmac",
+ "log",
+ "ml-kem",
+ "serde",
+ "sha2",
+ "tokio",
+ "toml",
+ "tun",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -750,26 +770,6 @@ name = "rand_core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
-
-[[package]]
-name = "rust_vpn"
-version = "0.1.0"
-dependencies = [
- "chacha20poly1305",
- "clap",
- "getrandom",
- "hkdf",
- "hmac",
- "log",
- "ml-kem",
- "serde",
- "sha2",
- "tokio",
- "toml",
- "tun",
- "x25519-dalek",
- "zeroize",
-]
 
 [[package]]
 name = "rustc_version"

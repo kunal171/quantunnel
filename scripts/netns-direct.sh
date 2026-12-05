@@ -3,14 +3,14 @@
 # Builds two network namespaces connected directly by one veth pair.
 #
 # Topology:
-#   rvpn-client (10.200.1.1/24) <== veth ==> rvpn-server (10.200.1.2/24)
+#   qtun-client (10.200.1.1/24) <== veth ==> qtun-server (10.200.1.2/24)
 
 set -euo pipefail
 
-readonly CLIENT_NS="rvpn-client"
-readonly SERVER_NS="rvpn-server"
-readonly CLIENT_IF="rvpn-c"
-readonly SERVER_IF="rvpn-s"
+readonly CLIENT_NS="qtun-client"
+readonly SERVER_NS="qtun-server"
+readonly CLIENT_IF="qtun-c"
+readonly SERVER_IF="qtun-s"
 readonly CLIENT_ADDR="10.200.1.1/24"
 readonly SERVER_ADDR="10.200.1.2/24"
 
@@ -74,7 +74,7 @@ up() {
 status() {
     # Report only this lab's namespaces, then show each isolated network stack.
     echo "Namespaces:"
-    ip netns list | awk '{print $1}' | grep -E '^rvpn-(client|server)$' || true
+    ip netns list | awk '{print $1}' | grep -E '^qtun-(client|server)$' || true
 
     if namespace_exists "${CLIENT_NS}"; then
         echo

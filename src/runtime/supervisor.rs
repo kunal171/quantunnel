@@ -51,7 +51,7 @@ pub struct LoadedKeys {
 ///
 /// Besides what each file must satisfy on its own, a peer may not have this
 /// host's identity, and two peers may not share one. Needs no privileges, so
-/// it is also what `rvpn check` runs.
+/// it is also what `quantunnel check` runs.
 pub fn load_keys(config: &Config) -> Result<LoadedKeys, RunError> {
     config.validate()?;
 

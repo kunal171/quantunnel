@@ -1,11 +1,12 @@
-# rust_vpn
+# Quantunnel
 
-A post-quantum VPN for Linux and a Rust library for building private networks.
+A quantum-safe tunnel: a post-quantum VPN for Linux and a Rust library for building private
+networks.
 
 One server connects any number of clients into a private IPv4 network over UDP. Key agreement
 and authentication are hybrid, X25519 together with ML-KEM-768, so traffic recorded today stays
 private even against an attacker who later has a quantum computer. The protocol logic does no
-I/O of its own, which makes the same code usable as a ready-made program (`rvpn`) or embedded
+I/O of its own, which makes the same code usable as a ready-made program (`quantunnel`) or embedded
 in another product.
 
 > [!WARNING]
@@ -43,7 +44,7 @@ in another product.
 |---|---|
 | Protocol v2 (hybrid post-quantum handshake, rekeying, keepalives) | Done |
 | Linux client: TUN, full-tunnel routes, DNS policy | Done |
-| Configuration file and the `rvpn` command | Done |
+| Configuration file and the `quantunnel` command | Done |
 | Multi-peer server with roaming, cookies, and rate limiting | Done |
 | Kill switch and IPv6 leak blocking | Next |
 | systemd unit, readiness notification, end-to-end namespace test | Planned |
@@ -57,18 +58,18 @@ You need Linux, stable Rust, `iproute2`, and root or `CAP_NET_ADMIN` to create t
 interface. The DNS option also needs `systemd-resolved`.
 
 ```bash
-cargo build --release          # produces target/release/rvpn
+cargo build --release          # produces target/release/quantunnel
 ```
 
 **1. Create an identity on each machine.** The private file stays where it is; the public file
 goes to the other side.
 
 ```bash
-rvpn keygen server.key server.pub      # on the server
-rvpn keygen laptop.key laptop.pub      # on the client
+quantunnel keygen server.key server.pub      # on the server
+quantunnel keygen laptop.key laptop.pub      # on the client
 ```
 
-`keygen` prints an identity ID, a 64-character fingerprint. `rvpn id <public-key-file>` prints
+`keygen` prints an identity ID, a 64-character fingerprint. `quantunnel id <public-key-file>` prints
 it again, so two people can read it to each other and know they hold the right key.
 
 **2. Describe the server** in `server.toml`:
@@ -108,13 +109,13 @@ allowed_ips = ["10.210.0.0/24"]
 **4. Check, then run.**
 
 ```bash
-rvpn check laptop.toml         # validates the file and its keys; needs no privileges
-sudo rvpn up server.toml       # on the server
-sudo rvpn up laptop.toml       # on the client; runs until Ctrl+C or SIGTERM
+quantunnel check laptop.toml         # validates the file and its keys; needs no privileges
+sudo quantunnel up server.toml       # on the server
+sudo quantunnel up laptop.toml       # on the client; runs until Ctrl+C or SIGTERM
 ping 10.210.0.1                # from the client
 ```
 
-`rvpn check` reports the first problem with the key that caused it, for example
+`quantunnel check` reports the first problem with the key that caused it, for example
 `interface.address: 10.210.0.0 is the network or broadcast address of 10.210.0.0/24`.
 
 ## Configuration
@@ -131,7 +132,7 @@ are errors, so a misspelt option is never silently ignored. Commented examples a
 | `address` | yes | This host's address inside the tunnel, with its prefix, such as `10.210.0.2/24` |
 | `private_key` | yes | This host's private identity file. It must be readable by its owner only. |
 | `listen` | server | Local UDP address and port. A client may omit it and get a free port. |
-| `name` | no | Interface name; `rvpn0` by default |
+| `name` | no | Interface name; `qtun0` by default |
 
 ### `[peer]` on a client, `[[peer]]` on a server
 
@@ -157,7 +158,7 @@ on the server host (`net.ipv4.ip_forward` and a masquerade rule). That stays hos
 
 ### Logging
 
-The tunnel logs to standard error. `--log-level` or the `RVPN_LOG` variable selects `error`,
+The tunnel logs to standard error. `--log-level` or the `QUANTUNNEL_LOG` variable selects `error`,
 `warn`, `info` (the default), `debug`, or `trace`. Keys and packet contents are never logged.
 
 ## How it works
@@ -192,7 +193,7 @@ The crate is built so that the tunnel can live inside another program. There are
 use the lowest one that fits.
 
 **1. The whole Linux tunnel.** `runtime::run` takes a `config::Config`, which can be built in
-code or loaded from TOML, and handles key files, the TUN interface, routes, and DNS. The `rvpn`
+code or loaded from TOML, and handles key files, the TUN interface, routes, and DNS. The `quantunnel`
 program is a thin wrapper around it.
 
 **2. Your own socket and packet source.** `runtime::drive` runs a client and `runtime::serve`
@@ -203,8 +204,8 @@ interface, a userspace network stack, or a test harness.
 use std::sync::Arc;
 use std::time::Instant;
 
-use rust_vpn::runtime::{drive, serve};
-use rust_vpn::tunnel::{ClientTunnel, Limits, ServerPeer, ServerTunnel, Timers};
+use quantunnel::runtime::{drive, serve};
+use quantunnel::tunnel::{ClientTunnel, Limits, ServerPeer, ServerTunnel, Timers};
 
 // A client: one server at one address, on a connected socket.
 let mut client = ClientTunnel::new(
@@ -239,7 +240,7 @@ reports each peer's address and state.
 A dependency with `default-features = false` leaves out the command-line parser:
 
 ```toml
-rust_vpn = { git = "https://github.com/kunal171/rust_vpn", default-features = false }
+quantunnel = { git = "https://github.com/kunal171/quantunnel", default-features = false }
 ```
 
 ## Security properties and limits
@@ -258,7 +259,7 @@ What it does not provide yet:
 
 - **No audit.** The protocol is this project's own design and has not been reviewed
   independently.
-- **No kill switch.** If the `rvpn` process stops, traffic leaves by the normal route again.
+- **No kill switch.** If the `quantunnel` process stops, traffic leaves by the normal route again.
 - **IPv6 is not tunnelled or blocked.** In full-tunnel mode, IPv6 traffic still leaves outside
   the tunnel on a host that has IPv6.
 - An active attacker who impersonates the server can learn which identity ID is connecting. It
@@ -277,7 +278,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 
 The tests need no privileges. They cover the state machines on a simulated network with loss,
 duplication, and several clients, the event loops over real UDP on loopback, and the built
-`rvpn` binary. Running a tunnel with a real TUN interface needs root; the scripts in
+`quantunnel` binary. Running a tunnel with a real TUN interface needs root; the scripts in
 [`scripts/`](scripts/) set up network namespaces for that.
 
 ```text
@@ -291,7 +292,7 @@ src/
   runtime/     tokio event loops, packet device trait, key files, Linux supervisor
   platform/    Linux TUN interface, routes, and systemd-resolved DNS policy
   learning/    teaching-only modular arithmetic and toy Diffie-Hellman
-  bin/         rvpn
+  bin/         quantunnel
 examples/      tun_reader (a TUN diagnostic) and sample configuration files
 ```
 
@@ -306,7 +307,7 @@ and timers, and only `platform/` runs external commands.
 | [`docs/v2-architecture-design.md`](docs/v2-architecture-design.md) | How the code is structured and why |
 | [`docs/v2-roadmap.md`](docs/v2-roadmap.md) | Finished and remaining phases |
 | [`docs/phase20-multi-peer-server.md`](docs/phase20-multi-peer-server.md) | The multi-peer server, roaming, and cookies |
-| [`docs/phase19-configuration.md`](docs/phase19-configuration.md) | The configuration file and the `rvpn` command |
+| [`docs/phase19-configuration.md`](docs/phase19-configuration.md) | The configuration file and the `quantunnel` command |
 
 Phase documents numbered below 15 describe the earlier version 1 protocol, which has been
 removed. They are kept as a record of how the project was built.

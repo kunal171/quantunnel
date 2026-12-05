@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 
-# Confirms that a fresh DNS query appears inside rvpn0 but not as DNS traffic
+# Confirms that a fresh DNS query appears inside qtun0 but not as DNS traffic
 # on the physical interface. Run this while the client tunnel is established.
 
 set -euo pipefail
 
 readonly PHYSICAL_INTERFACE="${1:-}"
 readonly TEST_DOMAIN="${2:-example.com}"
-readonly TUN_INTERFACE="${TUN_INTERFACE:-rvpn0}"
+readonly TUN_INTERFACE="${TUN_INTERFACE:-qtun0}"
 readonly CAPTURE_SECONDS=8
 
 usage() {
@@ -70,7 +70,7 @@ sleep 1
 resolvectl flush-caches
 
 # A random label prevents a cached result from hiding the actual network path.
-readonly QUERY_NAME="rvpn-${RANDOM}-${RANDOM}.${TEST_DOMAIN}"
+readonly QUERY_NAME="qtun-${RANDOM}-${RANDOM}.${TEST_DOMAIN}"
 resolvectl query "${QUERY_NAME}" >/dev/null 2>&1 || true
 
 set +e

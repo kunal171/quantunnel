@@ -3,19 +3,19 @@
 # Builds a client, a gateway, and a LAN host for routing and NAT experiments.
 #
 # Topology:
-#   rvpnr-client (10.200.3.1) <== veth ==> (10.200.3.2) rvpnr-server
-#   rvpnr-server (10.200.4.1) <== veth ==> (10.200.4.2) rvpnr-lan
+#   qtunr-client (10.200.3.1) <== veth ==> (10.200.3.2) qtunr-server
+#   qtunr-server (10.200.4.1) <== veth ==> (10.200.4.2) qtunr-lan
 
 set -euo pipefail
 
-readonly CLIENT_NS="rvpnr-client"
-readonly SERVER_NS="rvpnr-server"
-readonly LAN_NS="rvpnr-lan"
+readonly CLIENT_NS="qtunr-client"
+readonly SERVER_NS="qtunr-server"
+readonly LAN_NS="qtunr-lan"
 
-readonly CLIENT_IF="rvpnr-c"
-readonly SERVER_IF="rvpnr-s"
-readonly SERVER_LAN_IF="rvpnr-sl"
-readonly LAN_IF="rvpnr-l"
+readonly CLIENT_IF="qtunr-c"
+readonly SERVER_IF="qtunr-s"
+readonly SERVER_LAN_IF="qtunr-sl"
+readonly LAN_IF="qtunr-l"
 
 readonly CLIENT_ADDR="10.200.3.1/24"
 readonly SERVER_ADDR="10.200.3.2/24"
@@ -84,15 +84,15 @@ up() {
 }
 
 # Routes the client's LAN traffic through the tunnel and back.
-# Run it after rvpn up is running in both rvpnr-client and rvpnr-server.
+# Run it after quantunnel up is running in both qtunr-client and qtunr-server.
 route() {
-    # The client route attaches to rvpn0, which exists only while rvpn up runs.
-    if ! ip -n "${CLIENT_NS}" link show rvpn0 >/dev/null 2>&1; then
-        echo "rvpn0 does not exist in ${CLIENT_NS}; start rvpn up there first." >&2
+    # The client route attaches to qtun0, which exists only while quantunnel up runs.
+    if ! ip -n "${CLIENT_NS}" link show qtun0 >/dev/null 2>&1; then
+        echo "qtun0 does not exist in ${CLIENT_NS}; start quantunnel up there first." >&2
         exit 1
     fi
 
-    ip -n "${CLIENT_NS}" route add "${LAN_SUBNET}" dev rvpn0
+    ip -n "${CLIENT_NS}" route add "${LAN_SUBNET}" dev qtun0
     # sysctl is not an `ip` command, so it needs `ip netns exec` instead of `ip -n`.
     ip netns exec "${SERVER_NS}" sysctl -qw net.ipv4.ip_forward=1
     ip -n "${LAN_NS}" route add "${TUNNEL_SUBNET}" via "${SERVER_LAN_ADDR%/*}"
@@ -110,7 +110,7 @@ nat() {
 
     # Masquerade tunnel traffic leaving through the gateway's LAN interface.
     ip netns exec "${SERVER_NS}" nft -f - <<EOF
-table ip rvpn_nat {
+table ip quantunnel_nat {
     chain postrouting {
         type nat hook postrouting priority srcnat; policy accept;
         ip saddr ${TUNNEL_SUBNET} oifname "${SERVER_LAN_IF}" masquerade
@@ -124,7 +124,7 @@ EOF
 status() {
     # Show addresses, routes, and ARP/neighbor state for every routed hop.
     echo "Namespaces:"
-    ip netns list | awk '{print $1}' | grep -E '^rvpnr-(client|server|lan)$' || true
+    ip netns list | awk '{print $1}' | grep -E '^qtunr-(client|server|lan)$' || true
 
     for ns in "${CLIENT_NS}" "${SERVER_NS}" "${LAN_NS}"; do
         if namespace_exists "${ns}"; then

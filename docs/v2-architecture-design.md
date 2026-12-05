@@ -7,7 +7,7 @@ work is in [v2-roadmap.md](v2-roadmap.md).
 ## Where the code is today
 
 After phase 20 the tunnel runs protocol v2 on one `tokio` task per endpoint, is configured by a
-TOML file through the `rvpn` binary, and a server carries any number of peers:
+TOML file through the `quantunnel` binary, and a server carries any number of peers:
 
 ```text
 src/
@@ -21,7 +21,7 @@ src/
   platform/linux/  tun, route_discovery, routes, dns
   runtime/       device, event_loop, shutdown, supervisor, key_files
   learning/      modular, diffie_hellman
-  bin/           rvpn
+  bin/           quantunnel
 examples/        tun_reader, config/
 ```
 
@@ -64,7 +64,7 @@ src/
     timers.rs        retransmit, rekey, keepalive, expiry
     shutdown.rs      signal handling
   learning/          unchanged
-  bin/rvpn.rs        one binary with subcommands
+  bin/quantunnel.rs        one binary with subcommands
 ```
 
 Two rules shape this layout:
@@ -114,7 +114,7 @@ Client:
 ```toml
 [interface]
 role        = "client"
-name        = "rvpn0"
+name        = "qtun0"
 address     = "10.210.0.2/24"
 private_key = "client.key"
 listen      = "0.0.0.0:0"
@@ -136,7 +136,7 @@ Server:
 ```toml
 [interface]
 role        = "server"
-name        = "rvpn0"
+name        = "qtun0"
 address     = "10.210.0.1/24"
 private_key = "server.key"
 listen      = "0.0.0.0:51820"
@@ -167,15 +167,15 @@ a key that is accepted but not enforced would be worse than a rejected one.
 ## Command line
 
 ```text
-rvpn keygen <private-key-file> <public-key-file>
-rvpn up <config-file>
-rvpn check <config-file>
-rvpn id <public-key-file>
-rvpn kill-switch off
+quantunnel keygen <private-key-file> <public-key-file>
+quantunnel up <config-file>
+quantunnel check <config-file>
+quantunnel id <public-key-file>
+quantunnel kill-switch off
 ```
 
-`rvpn check` parses and validates a configuration without privileges. `rvpn id` prints an
-identity ID so two people can compare keys out of band. `rvpn kill-switch off` removes a kill
+`quantunnel check` parses and validates a configuration without privileges. `quantunnel id` prints an
+identity ID so two people can compare keys out of band. `quantunnel kill-switch off` removes a kill
 switch left behind by a crashed client.
 
 ## Multi-peer server
@@ -236,11 +236,11 @@ rather than leaked.
 `kill_switch = true` installs one `nftables` table after routes and DNS are in place:
 
 ```text
-table inet rvpn_killswitch {
+table inet quantunnel_killswitch {
     chain output {
         type filter hook output priority filter; policy drop;
         oifname "lo" accept
-        oifname "rvpn0" accept
+        oifname "qtun0" accept
         ip daddr <server-address> udp dport <server-port> accept
         # only with allow_lan = true:
         ip daddr <physical-subnet> accept
@@ -254,17 +254,17 @@ closes the IPv6 leak that full-tunnel mode has today.
 
 Startup order is routes, DNS, kill switch. Clean shutdown removes them in reverse. On a crash or
 `SIGKILL` the table is deliberately left in place: a kill switch that disappears when the client
-dies does not protect against the client dying. Recovery is `rvpn kill-switch off`, and the next
-`rvpn up` replaces a stale table instead of failing on it.
+dies does not protect against the client dying. Recovery is `quantunnel kill-switch off`, and the next
+`quantunnel up` replaces a stale table instead of failing on it.
 
 The rule builder is pure and the executor is injected, matching `route_manager` and
 `dns_manager`, so ordering, rollback, and stale-table replacement are unit-tested without root.
 
 ## Daemon mode
 
-`rvpn up` stays a foreground process; `systemd` supplies daemonisation, restart, and logging.
+`quantunnel up` stays a foreground process; `systemd` supplies daemonisation, restart, and logging.
 
-- A template unit `rvpn@.service` runs `rvpn up /etc/rvpn/%i.toml`.
+- A template unit `quantunnel@.service` runs `quantunnel up /etc/quantunnel/%i.toml`.
 - The unit grants `CAP_NET_ADMIN` as an ambient capability and runs as an unprivileged user where
   the platform commands allow it; otherwise it runs as root with the usual sandboxing options.
 - `SIGTERM` and `SIGINT` both trigger the clean shutdown path.

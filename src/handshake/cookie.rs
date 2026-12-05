@@ -28,7 +28,7 @@ use crate::wire::messages::{COOKIE_LENGTH, CookieReply};
 pub const COOKIE_SECRET_LIFETIME: Duration = Duration::from_secs(120);
 
 const SECRET_LENGTH: usize = 32;
-const DOMAIN: &[u8] = b"rust_vpn v2 cookie";
+const DOMAIN: &[u8] = b"quantunnel v2 cookie";
 
 type Secret = Zeroizing<[u8; SECRET_LENGTH]>;
 

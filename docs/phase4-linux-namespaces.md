@@ -12,8 +12,8 @@ The two scripts use different names and subnets, so their labs can coexist:
 
 | Topology | Namespaces | Subnet |
 | --- | --- | --- |
-| Direct | `rvpn-client`, `rvpn-server` | `10.200.1.0/24` |
-| Bridged | `rvpnb-client`, `rvpnb-server` | `10.200.2.0/24` |
+| Direct | `qtun-client`, `qtun-server` | `10.200.1.0/24` |
+| Bridged | `qtunb-client`, `qtunb-server` | `10.200.2.0/24` |
 
 Both scripts support `up`, `status`, and `down`. They require root because creating namespaces and network interfaces needs Linux network-administration privileges.
 
@@ -22,9 +22,9 @@ Both scripts support `up`, `status`, and `down`. They require root because creat
 The direct lab connects one endpoint in each namespace:
 
 ```text
-rvpn-client                 rvpn-server
+qtun-client                 qtun-server
 10.200.1.1/24               10.200.1.2/24
-    rvpn-c <===== veth =====> rvpn-s
+    qtun-c <===== veth =====> qtun-s
 ```
 
 Create and inspect it:
@@ -32,20 +32,20 @@ Create and inspect it:
 ```bash
 sudo ./scripts/netns-direct.sh up
 sudo ./scripts/netns-direct.sh status
-sudo ip netns exec rvpn-client ping -c 3 10.200.1.2
+sudo ip netns exec qtun-client ping -c 3 10.200.1.2
 ```
 
 Run the server in one terminal:
 
 ```bash
-sudo ip netns exec rvpn-server \
+sudo ip netns exec qtun-server \
     ./target/debug/vpn_server 10.200.1.2:51820
 ```
 
 Run the client in another terminal:
 
 ```bash
-sudo ip netns exec rvpn-client \
+sudo ip netns exec qtun-client \
     ./target/debug/vpn_client 10.200.1.2:51820 10.200.1.1:0
 ```
 
@@ -62,9 +62,9 @@ sudo ./scripts/netns-direct.sh down
 The bridged lab gives each namespace a separate veth pair. Their host-side endpoints are ports on a Linux bridge:
 
 ```text
-rvpnb-client                                      rvpnb-server
+qtunb-client                                      qtunb-server
 10.200.2.1/24                                     10.200.2.2/24
-  rvpnb-c <==> rvpnb-c-br -- rvpnb-br -- rvpnb-s-br <==> rvpnb-s
+  qtunb-c <==> qtunb-c-br -- qtunb-br -- qtunb-s-br <==> qtunb-s
 ```
 
 Create and inspect it:
@@ -72,8 +72,8 @@ Create and inspect it:
 ```bash
 sudo ./scripts/netns-bridge.sh up
 sudo ./scripts/netns-bridge.sh status
-sudo ip netns exec rvpnb-client ping -c 3 10.200.2.2
-bridge fdb show br rvpnb-br
+sudo ip netns exec qtunb-client ping -c 3 10.200.2.2
+bridge fdb show br qtunb-br
 ```
 
 The forwarding database (`bridge fdb`) shows which source MAC addresses the bridge learned on each port.
@@ -81,14 +81,14 @@ The forwarding database (`bridge fdb`) shows which source MAC addresses the brid
 Run the server in one terminal:
 
 ```bash
-sudo ip netns exec rvpnb-server \
+sudo ip netns exec qtunb-server \
     ./target/debug/vpn_server 10.200.2.2:51820
 ```
 
 Run the client in another terminal:
 
 ```bash
-sudo ip netns exec rvpnb-client \
+sudo ip netns exec qtunb-client \
     ./target/debug/vpn_client 10.200.2.2:51820 10.200.2.1:0
 ```
 
@@ -101,6 +101,6 @@ sudo ./scripts/netns-bridge.sh status
 
 ## Verified behavior
 
-Both topologies were tested with three successful ICMP echo requests and the application's three stop-and-wait Data/Acknowledgment exchanges. The bridge cleanup left no `rvpnb-*` namespaces, bridge, or bridge ports.
+Both topologies were tested with three successful ICMP echo requests and the application's three stop-and-wait Data/Acknowledgment exchanges. The bridge cleanup left no `qtunb-*` namespaces, bridge, or bridge ports.
 
 These labs isolate network stacks, but they do not yet tunnel operating-system IP traffic. Phase 5 introduces a TUN interface for that purpose.

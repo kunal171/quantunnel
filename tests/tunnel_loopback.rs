@@ -10,9 +10,9 @@ use std::num::NonZeroU8;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rust_vpn::crypto::identity::{IdentityId, PrivateIdentity};
-use rust_vpn::runtime::{PacketDevice, drive, serve};
-use rust_vpn::tunnel::{ClientTunnel, Event, Limits, ServerPeer, ServerTunnel, Timers};
+use quantunnel::crypto::identity::{IdentityId, PrivateIdentity};
+use quantunnel::runtime::{PacketDevice, drive, serve};
+use quantunnel::tunnel::{ClientTunnel, Event, Limits, ServerPeer, ServerTunnel, Timers};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;

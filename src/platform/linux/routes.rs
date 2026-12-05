@@ -168,12 +168,12 @@ mod tests {
             RouteSpec {
                 destination: "0.0.0.0/1".to_owned(),
                 gateway: None,
-                interface: "rvpn0".to_owned(),
+                interface: "qtun0".to_owned(),
             },
             RouteSpec {
                 destination: "128.0.0.0/1".to_owned(),
                 gateway: None,
-                interface: "rvpn0".to_owned(),
+                interface: "qtun0".to_owned(),
             },
         ];
 
@@ -220,7 +220,7 @@ mod tests {
             RouteSpec {
                 destination: "0.0.0.0/1".to_owned(),
                 gateway: None,
-                interface: "rvpn0".to_owned(),
+                interface: "qtun0".to_owned(),
             },
         ];
         let mut deleted = Vec::new();

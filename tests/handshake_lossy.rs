@@ -8,11 +8,11 @@
 
 use std::sync::Arc;
 
-use rust_vpn::crypto::identity::{PrivateIdentity, PublicIdentity};
-use rust_vpn::handshake::{
+use quantunnel::crypto::identity::{PrivateIdentity, PublicIdentity};
+use quantunnel::handshake::{
     EstablishedSession, Initiator, InitiatorEvent, Responder, ResponderEvent,
 };
-use rust_vpn::wire::header::{MessageType, decode_datagram};
+use quantunnel::wire::header::{MessageType, decode_datagram};
 
 /// Ticks between client retransmissions.
 const RETRANSMIT_INTERVAL: u64 = 5;
