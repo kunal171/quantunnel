@@ -15,7 +15,7 @@ do while the codebase is small.
 | 15 | Groundwork (done): flat `src/` grouped into modules, runtime moved out of the binary into `src/runtime/`, CI workflow | no |
 | 16 | Post-quantum crypto (done): X25519 + ML-KEM-768 wrappers, v2 identities and key files, key schedule with known-answer tests | no (additive) |
 | 17 | v2 handshake (done): wire codecs, traffic protection, and in-memory client and server state machines, tested on a simulated lossy network | no (additive) |
-| 18 | Client and single-peer server run v2 on an async event loop: retransmission timers, rekeying, v1 removed, levelled logging | **yes** |
+| 18 | v2 runtime (done): client and single-peer server run v2 on one `tokio` event loop, with retransmission timers, rekeying, levelled logging, and v1 removed | **yes** |
 | 19 | Configuration file and the single `rvpn` binary with subcommands | no |
 | 20 | Multi-peer server: unconnected socket, peer and session tables, allowed-IP routing, cookies, roaming | no |
 | 21 | Kill switch and IPv6 blocking | no |
@@ -32,8 +32,12 @@ and all four quality checks passing before merge.
                       └──▶ 21 ─────────────┘
 ```
 
-Phases 16 and 17 add code beside v1 without changing behaviour, so the tunnel keeps working until
-phase 18 switches over in one step.
+Phases 16 and 17 added code beside v1 without changing behaviour; phase 18 switched over in one
+step and removed v1.
+
+The project is also meant to be used as a library for building private networks. Every phase
+keeps the protocol logic free of I/O, keeps configuration available as plain values before any
+file format, and keeps Linux-specific code behind `platform/`.
 
 ## Decisions to confirm before phase 16
 
