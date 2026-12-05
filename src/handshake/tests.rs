@@ -7,10 +7,10 @@ use super::{
     AcceptError, EstablishedSession, IgnoreReason, Initiator, InitiatorEvent, Responder,
     ResponderEvent, plain_handshake_datagram,
 };
+use crate::crypto::identity::{PrivateIdentity, PublicIdentity};
 use crate::crypto::kem::{KemError, X25519Secret};
-use crate::crypto::kem_identity::{PrivateIdentity, PublicIdentity};
-use crate::wire::v2::header::{HEADER_SIZE, MessageType, decode_datagram};
-use crate::wire::v2::messages::{
+use crate::wire::header::{HEADER_SIZE, MessageType, decode_datagram};
+use crate::wire::messages::{
     CLIENT_AUTH_SEALED_LENGTH, CLIENT_HELLO_LENGTH, SERVER_AUTH_SEALED_LENGTH, SERVER_HELLO_LENGTH,
     ServerHello,
 };
@@ -353,7 +353,7 @@ fn a_client_without_the_claimed_private_keys_is_never_confirmed() {
         .seal(MessageType::Keepalive, &[])
         .unwrap();
     let (forged_header, forged_payload) = decode_datagram(&forged).unwrap();
-    let readdressed = crate::wire::v2::header::Header::new(
+    let readdressed = crate::wire::header::Header::new(
         forged_header.message_type(),
         victim_responder.local_receiver_id(),
         forged_header.counter(),
@@ -635,7 +635,7 @@ fn messages_recorded_from_one_handshake_are_ignored_by_another() {
     let readdressed = {
         let (header, payload) = decode_datagram(&recorded.client_auth).unwrap();
 
-        crate::wire::v2::header::Header::new(
+        crate::wire::header::Header::new(
             header.message_type(),
             replayed.local_receiver_id(),
             0,
@@ -670,7 +670,7 @@ fn messages_are_ignored_in_states_that_do_not_expect_them() {
     let early_server_auth = {
         let (_, payload) = decode_datagram(&recorded.server_auth).unwrap();
 
-        crate::wire::v2::header::Header::new(
+        crate::wire::header::Header::new(
             MessageType::ServerAuth,
             initiator.local_receiver_id(),
             0,
@@ -718,7 +718,7 @@ fn handshake_messages_with_a_nonzero_counter_are_ignored() {
     let with_counter = |datagram: &[u8]| {
         let (header, payload) = decode_datagram(datagram).unwrap();
 
-        crate::wire::v2::header::Header::new(
+        crate::wire::header::Header::new(
             header.message_type(),
             header.receiver_id(),
             1,

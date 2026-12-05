@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use super::server::MAX_PENDING_HANDSHAKES;
 use super::{Action, ClientTunnel, Endpoint, Event, ServerTunnel, Timers, TunnelState};
-use crate::crypto::kem_identity::PrivateIdentity;
-use crate::handshake::v2::Initiator;
-use crate::wire::v2::header::{MessageType, decode_datagram};
+use crate::crypto::identity::PrivateIdentity;
+use crate::handshake::Initiator;
+use crate::wire::header::{MessageType, decode_datagram};
 
 const CLIENT_INNER: Ipv4Addr = Ipv4Addr::new(10, 210, 0, 2);
 const SERVER_INNER: Ipv4Addr = Ipv4Addr::new(10, 210, 0, 1);

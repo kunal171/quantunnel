@@ -10,9 +10,6 @@
 //! public identity (1216 bytes):  X25519 public (32) || ML-KEM-768 encapsulation key (1184)
 //! identity ID (32 bytes):        SHA-256("rust_vpn v2 identity" || public identity)
 //! ```
-//!
-//! The v1 Ed25519 identities in `crypto::identity` remain until the tunnel
-//! switches to the v2 handshake.
 
 use std::{error::Error, fmt};
 
@@ -36,12 +33,12 @@ const IDENTITY_ID_DOMAIN: &[u8] = b"rust_vpn v2 identity";
 
 /// Failure while decoding a public identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KemIdentityError {
+pub enum IdentityError {
     /// The ML-KEM half of the public identity failed validation.
     InvalidPublicKey(KemError),
 }
 
-impl fmt::Display for KemIdentityError {
+impl fmt::Display for IdentityError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidPublicKey(error) => write!(formatter, "invalid public identity: {error}"),
@@ -49,7 +46,7 @@ impl fmt::Display for KemIdentityError {
     }
 }
 
-impl Error for KemIdentityError {
+impl Error for IdentityError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::InvalidPublicKey(error) => Some(error),
@@ -116,7 +113,7 @@ impl PublicIdentity {
     }
 
     /// Decodes and validates the contents of a public identity file.
-    pub fn from_bytes(bytes: &[u8; PUBLIC_IDENTITY_LENGTH]) -> Result<Self, KemIdentityError> {
+    pub fn from_bytes(bytes: &[u8; PUBLIC_IDENTITY_LENGTH]) -> Result<Self, IdentityError> {
         let (x25519, mlkem) = bytes.split_at(X25519_KEY_LENGTH);
 
         let x25519 = x25519
@@ -125,8 +122,7 @@ impl PublicIdentity {
         let mlkem = mlkem
             .try_into()
             .expect("split leaves exactly one ML-KEM encapsulation key");
-        let mlkem =
-            MlKemPublicKey::from_bytes(mlkem).map_err(KemIdentityError::InvalidPublicKey)?;
+        let mlkem = MlKemPublicKey::from_bytes(mlkem).map_err(IdentityError::InvalidPublicKey)?;
 
         Ok(Self::new(x25519, mlkem))
     }
@@ -241,7 +237,7 @@ impl PrivateIdentity {
 #[cfg(test)]
 mod tests {
     use super::{
-        IdentityId, KemIdentityError, PRIVATE_IDENTITY_LENGTH, PUBLIC_IDENTITY_LENGTH,
+        IdentityError, IdentityId, PRIVATE_IDENTITY_LENGTH, PUBLIC_IDENTITY_LENGTH,
         PrivateIdentity, PublicIdentity,
     };
     use crate::crypto::kem::{KemError, X25519_KEY_LENGTH, X25519Secret};
@@ -281,7 +277,7 @@ mod tests {
 
         assert_eq!(
             PublicIdentity::from_bytes(&bytes),
-            Err(KemIdentityError::InvalidPublicKey(
+            Err(IdentityError::InvalidPublicKey(
                 KemError::InvalidEncapsulationKey
             ))
         );

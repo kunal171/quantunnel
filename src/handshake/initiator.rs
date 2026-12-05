@@ -6,13 +6,13 @@ use super::{
     EstablishedSession, IgnoreReason, check_handshake_header, open_handshake_payload,
     plain_handshake_datagram, random_receiver_id, seal_handshake_datagram,
 };
+use crate::crypto::identity::{PrivateIdentity, PublicIdentity};
 use crate::crypto::kem::{MlKemSecretKey, SharedSecret, X25519Secret};
-use crate::crypto::kem_identity::{PrivateIdentity, PublicIdentity};
-use crate::crypto::key_derivation::SessionRole;
 use crate::crypto::schedule::{HandshakeStart, ServerProven};
+use crate::crypto::session_keys::SessionRole;
 use crate::crypto::traffic::traffic_pair;
-use crate::wire::v2::header::{Header, MessageType, UNASSIGNED_RECEIVER_ID, decode_datagram};
-use crate::wire::v2::messages::{ClientAuthBody, ClientHello, ServerAuthBody, ServerHello};
+use crate::wire::header::{Header, MessageType, UNASSIGNED_RECEIVER_ID, decode_datagram};
+use crate::wire::messages::{ClientAuthBody, ClientHello, ServerAuthBody, ServerHello};
 
 /// Distinct ServerHello messages one handshake will answer.
 ///

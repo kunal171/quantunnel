@@ -7,10 +7,10 @@ use super::lifecycle::{TunnelEvent, TunnelState};
 use super::link::{Link, LinkLoss};
 use super::timers::{Backoff, Timers};
 use super::{Action, Endpoint, Event};
-use crate::crypto::kem_identity::{PrivateIdentity, PublicIdentity};
-use crate::handshake::v2::{EstablishedSession, Initiator, InitiatorEvent};
+use crate::crypto::identity::{PrivateIdentity, PublicIdentity};
+use crate::handshake::{EstablishedSession, Initiator, InitiatorEvent};
 use crate::net::cidr::Ipv4Cidr;
-use crate::wire::v2::header::{MessageType, decode_datagram};
+use crate::wire::header::{MessageType, decode_datagram};
 
 /// A handshake that has not yet authenticated the server.
 struct Attempt {

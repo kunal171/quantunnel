@@ -7,10 +7,10 @@ use super::lifecycle::{TunnelEvent, TunnelState};
 use super::link::{Link, LinkLoss};
 use super::timers::Timers;
 use super::{Action, Endpoint, Event};
-use crate::crypto::kem_identity::{PrivateIdentity, PublicIdentity};
-use crate::handshake::v2::{AcceptError, Responder, ResponderEvent};
+use crate::crypto::identity::{PrivateIdentity, PublicIdentity};
+use crate::handshake::{AcceptError, Responder, ResponderEvent};
 use crate::net::cidr::Ipv4Cidr;
-use crate::wire::v2::header::{MessageType, decode_datagram};
+use crate::wire::header::{MessageType, decode_datagram};
 
 /// Handshakes one server keeps waiting at a time.
 ///

@@ -8,10 +8,10 @@ use super::Action;
 use super::liveness::{LivenessAction, LivenessTracker};
 use super::sessions::{Opened, SessionSlots};
 use super::timers::Timers;
-use crate::handshake::v2::EstablishedSession;
+use crate::handshake::EstablishedSession;
 use crate::net::cidr::Ipv4Cidr;
 use crate::net::ipv4::decode_ipv4_header;
-use crate::wire::v2::header::{Header, MessageType};
+use crate::wire::header::{Header, MessageType};
 
 /// Why the link lost its sessions during a timer check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

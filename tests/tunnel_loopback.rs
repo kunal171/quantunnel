@@ -10,7 +10,7 @@ use std::num::NonZeroU8;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rust_vpn::crypto::kem_identity::PrivateIdentity;
+use rust_vpn::crypto::identity::PrivateIdentity;
 use rust_vpn::runtime::{PacketDevice, drive};
 use rust_vpn::tunnel::{ClientTunnel, Event, ServerTunnel, Timers};
 use tokio::net::UdpSocket;

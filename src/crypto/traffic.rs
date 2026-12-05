@@ -14,11 +14,11 @@ use std::{error::Error, fmt};
 
 use zeroize::Zeroizing;
 
-use super::key_derivation::{SESSION_KEY_LENGTH, SessionKeys, SessionRole};
 use super::packet_crypto::{AUTHENTICATION_TAG_LENGTH, decrypt_packet, encrypt_packet};
 use super::replay_window::{ReplayError, ReplayWindow};
 use super::send_counter::SendCounter;
-use crate::wire::v2::header::{Header, MAX_PAYLOAD_SIZE, MessageType};
+use super::session_keys::{SESSION_KEY_LENGTH, SessionKeys, SessionRole};
+use crate::wire::header::{Header, MAX_PAYLOAD_SIZE, MessageType};
 
 /// Largest plaintext one traffic datagram can carry.
 pub const MAX_TRAFFIC_PLAINTEXT: usize = MAX_PAYLOAD_SIZE - AUTHENTICATION_TAG_LENGTH;
@@ -211,9 +211,9 @@ mod tests {
     use super::{
         MAX_TRAFFIC_PLAINTEXT, TrafficError, TrafficReceiver, TrafficSender, traffic_pair,
     };
-    use crate::crypto::key_derivation::{SessionKeys, SessionRole};
     use crate::crypto::replay_window::ReplayError;
-    use crate::wire::v2::header::{HEADER_SIZE, MAX_DATAGRAM_SIZE, MessageType, decode_datagram};
+    use crate::crypto::session_keys::{SessionKeys, SessionRole};
+    use crate::wire::header::{HEADER_SIZE, MAX_DATAGRAM_SIZE, MessageType, decode_datagram};
 
     const CLIENT_ID: u32 = 0x1111_1111;
     const SERVER_ID: u32 = 0x2222_2222;
@@ -345,8 +345,7 @@ mod tests {
         );
 
         let header =
-            crate::wire::v2::header::Header::new(MessageType::ServerAuth, SERVER_ID, 0, 16)
-                .unwrap();
+            crate::wire::header::Header::new(MessageType::ServerAuth, SERVER_ID, 0, 16).unwrap();
 
         assert_eq!(
             server_rx.open(&header, &[0_u8; 16]),

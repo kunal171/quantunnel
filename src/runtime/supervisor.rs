@@ -13,10 +13,10 @@ use tokio::net::UdpSocket;
 use super::event_loop::drive;
 use super::key_files::read_fixed_key;
 use super::options::TunnelConfig;
-use crate::crypto::kem_identity::{
+use crate::crypto::identity::{
     PRIVATE_IDENTITY_LENGTH, PUBLIC_IDENTITY_LENGTH, PrivateIdentity, PublicIdentity,
 };
-use crate::crypto::key_derivation::SessionRole;
+use crate::crypto::session_keys::SessionRole;
 use crate::net::full_tunnel::FullTunnelPlan;
 use crate::platform::linux::dns::InstalledDnsConfiguration;
 use crate::platform::linux::route_discovery::discover_physical_route;

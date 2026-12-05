@@ -10,7 +10,7 @@
 use std::fmt;
 use std::time::Instant;
 
-use crate::crypto::kem_identity::IdentityId;
+use crate::crypto::identity::IdentityId;
 
 /// The client end of a tunnel.
 pub mod client;

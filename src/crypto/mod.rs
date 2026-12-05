@@ -6,12 +6,10 @@
 //! protection. The composition has not received an independent security
 //! review.
 
+/// Long-term X25519 plus ML-KEM-768 identities.
+pub mod identity;
 /// X25519 and ML-KEM-768 wrappers for the hybrid handshake.
 pub mod kem;
-/// Long-term X25519 plus ML-KEM-768 identities.
-pub mod kem_identity;
-/// The pair of directional traffic keys and the roles that use them.
-pub mod key_derivation;
 /// ChaCha20-Poly1305 with a counter nonce and the header as associated data.
 pub mod packet_crypto;
 /// Detects duplicate and excessively old authenticated packets.
@@ -20,5 +18,7 @@ pub mod replay_window;
 pub mod schedule;
 /// Allocates unique packet counters for one sending key.
 pub mod send_counter;
+/// The pair of directional traffic keys and the roles that use them.
+pub mod session_keys;
 /// Sending and receiving halves of an established session.
 pub mod traffic;

@@ -1,6 +1,6 @@
 //! Provisions one long-term identity: an X25519 and an ML-KEM-768 key pair.
 
-use rust_vpn::crypto::kem_identity::PrivateIdentity;
+use rust_vpn::crypto::identity::PrivateIdentity;
 use std::{
     env,
     error::Error,

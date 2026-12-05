@@ -8,8 +8,8 @@
 use std::time::{Duration, Instant};
 
 use crate::crypto::traffic::TrafficError;
-use crate::handshake::v2::EstablishedSession;
-use crate::wire::v2::header::{Header, MessageType};
+use crate::handshake::EstablishedSession;
+use crate::wire::header::{Header, MessageType};
 
 struct Slot {
     session: EstablishedSession,
@@ -175,11 +175,11 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{Opened, SessionSlots};
-    use crate::crypto::kem_identity::IdentityId;
-    use crate::crypto::key_derivation::{SessionKeys, SessionRole};
+    use crate::crypto::identity::IdentityId;
+    use crate::crypto::session_keys::{SessionKeys, SessionRole};
     use crate::crypto::traffic::traffic_pair;
-    use crate::handshake::v2::EstablishedSession;
-    use crate::wire::v2::header::{MessageType, decode_datagram};
+    use crate::handshake::EstablishedSession;
+    use crate::wire::header::{MessageType, decode_datagram};
 
     const HARD_EXPIRY: Duration = Duration::from_secs(180);
     const GRACE: Duration = Duration::from_secs(10);

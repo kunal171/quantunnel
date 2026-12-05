@@ -9,7 +9,7 @@ use tokio::net::UdpSocket;
 
 use super::device::PacketDevice;
 use crate::tunnel::{Action, Endpoint, Event};
-use crate::wire::v2::header::MAX_DATAGRAM_SIZE;
+use crate::wire::header::MAX_DATAGRAM_SIZE;
 
 /// The largest possible IPv4 packet: its total-length field is 16 bits.
 const PACKET_BUFFER_SIZE: usize = 65_535;
