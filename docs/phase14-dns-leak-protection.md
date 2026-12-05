@@ -10,20 +10,20 @@ VPN interface.
 
 ## Resolver policy
 
-The client applies these commands after `rvpn0` and the full-tunnel routes are ready:
+The client applies these commands after `qtun0` and the full-tunnel routes are ready:
 
 ```text
-resolvectl dns rvpn0 <IPv4 DNS server>
-resolvectl domain rvpn0 ~.
-resolvectl default-route rvpn0 yes
+resolvectl dns qtun0 <IPv4 DNS server>
+resolvectl domain qtun0 ~.
+resolvectl default-route qtun0 yes
 ```
 
 `~.` is a route-only root domain. It is the most specific possible catch-all DNS route, so
-`systemd-resolved` selects the server attached to `rvpn0` for every name without adding a search
+`systemd-resolved` selects the server attached to `qtun0` for every name without adding a search
 suffix.
 
 The DNS server itself is an IPv4 destination covered by the two full-tunnel `/1` routes. Its query
-therefore enters `rvpn0`, is encrypted, and reaches the server through the VPN. The VPN server must
+therefore enters `qtun0`, is encrypted, and reaches the server through the VPN. The VPN server must
 provide forwarding and NAT when the resolver is outside the tunnel network.
 
 ## Lifecycle and rollback
@@ -32,7 +32,7 @@ Startup order:
 
 ```text
 authenticate peer
-create rvpn0
+create qtun0
 install peer bypass and split-default routes
 install per-link DNS server, ~. domain, and default-route policy
 ```
@@ -40,12 +40,12 @@ install per-link DNS server, ~. domain, and default-route policy
 Shutdown runs in the opposite order:
 
 ```text
-resolvectl revert rvpn0
+resolvectl revert qtun0
 remove split-default routes and peer bypass
-remove rvpn0
+remove qtun0
 ```
 
-If any DNS command fails, `resolvectl revert rvpn0` rolls back partial resolver state. The DNS guard
+If any DNS command fails, `resolvectl revert qtun0` rolls back partial resolver state. The DNS guard
 also performs best-effort cleanup from `Drop`, while normal shutdown uses explicit cleanup so an
 error can be reported.
 
@@ -78,7 +78,7 @@ sudo ./scripts/check-dns-leaks.sh <physical-interface>
 ```
 
 The script flushes resolver caches, requests a random name, and captures DNS traffic on both
-interfaces. Passing means the query appeared on `rvpn0` but no UDP/TCP 53 or TCP 853 traffic
+interfaces. Passing means the query appeared on `qtun0` but no UDP/TCP 53 or TCP 853 traffic
 appeared on the physical interface. Encrypted VPN UDP traffic on the physical interface is
 expected.
 
@@ -89,7 +89,7 @@ expected.
   test should run on the host or in an environment with `systemd-resolved` inside the namespace.
 - Phase 14 manages DNS for the IPv4 tunnel. General IPv6 traffic and a full firewall kill switch
   remain separate work.
-- `resolvectl revert` is safe here because `rvpn0` is created and owned by this process.
+- `resolvectl revert` is safe here because `qtun0` is created and owned by this process.
 
 ## Verification
 

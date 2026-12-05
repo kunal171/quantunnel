@@ -127,8 +127,8 @@ Both matter most when a server restarts in the middle of a handshake.
 needs an address with every datagram and names one with every reply.
 
 ```rust
-use rust_vpn::runtime::serve;
-use rust_vpn::tunnel::{Limits, ServerPeer, ServerTunnel, Timers};
+use quantunnel::runtime::serve;
+use quantunnel::tunnel::{Limits, ServerPeer, ServerTunnel, Timers};
 
 let mut server = ServerTunnel::new(identity, Timers::default(), Limits::default(), Instant::now())?;
 
@@ -153,7 +153,7 @@ while serving currently writes its own loop around those four methods. A control
 - `handshake::cookie::CookieJar`.
 - `TrafficReceiver::highest_counter`.
 - `Event::Roamed`.
-- `LoadedPeer` has no `endpoint`; `rvpn check` prints a client's server address only.
+- `LoadedPeer` has no `endpoint`; `quantunnel check` prints a client's server address only.
 - New dependency: `hmac`, which was already in the tree through `hkdf`.
 
 ## Limits in this phase
@@ -162,7 +162,7 @@ while serving currently writes its own loop around those four methods. A control
   is the first thing to change for many more.
 - One task handles all peers. Multi-core packet processing stays out of scope until it is
   measured to be needed.
-- Peers are fixed for the life of an `rvpn up` process; changing them means a restart.
+- Peers are fixed for the life of an `quantunnel up` process; changing them means a restart.
 
 ## Verification
 
@@ -190,7 +190,7 @@ cargo test
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-Not verified here: `rvpn up` with a real TUN interface, which needs root.
+Not verified here: `quantunnel up` with a real TUN interface, which needs root.
 
 ## Completion status
 

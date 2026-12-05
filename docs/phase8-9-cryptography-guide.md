@@ -106,11 +106,11 @@ counters reset for a new session.
 
 ## Phase 8 outgoing data flow
 
-Suppose an application sends an IP packet through a route that points to `rvpn0`:
+Suppose an application sends an IP packet through a route that points to `qtun0`:
 
 ```mermaid
 flowchart TD
-    A[Application creates traffic] --> K[Linux routing selects rvpn0]
+    A[Application creates traffic] --> K[Linux routing selects qtun0]
     K --> T[TUN reader returns one raw IPv4 packet]
     T --> S[CryptoSender checks payload size]
     S --> C[SendCounter allocates next counter]

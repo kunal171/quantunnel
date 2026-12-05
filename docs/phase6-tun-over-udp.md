@@ -12,7 +12,7 @@ The tunnel is plaintext and unauthenticated. It demonstrates encapsulation, not 
 
 Every endpoint has two kinds of address:
 
-- The **inner** (tunnel) address belongs to `rvpn0`. Applications use it; `ping 10.210.0.2` targets an inner address.
+- The **inner** (tunnel) address belongs to `qtun0`. Applications use it; `ping 10.210.0.2` targets an inner address.
 - The **outer** (transport) address belongs to the real interface. Only `vpn_tunnel` uses it, to carry inner packets inside UDP datagrams.
 
 Wrapping one packet inside another is **encapsulation**:
@@ -29,23 +29,23 @@ Both peers run the same program with mirrored arguments. Either side can send fi
 The lab reuses the Phase 4 direct topology for the outer network:
 
 ```text
- rvpn-client                                   rvpn-server
+ qtun-client                                   qtun-server
 ┌─────────────────────────┐                  ┌─────────────────────────┐
-│ inner: rvpn0 10.210.0.1 │                  │ inner: rvpn0 10.210.0.2 │
+│ inner: qtun0 10.210.0.1 │                  │ inner: qtun0 10.210.0.2 │
 │           │             │                  │           ▲             │
 │      vpn_tunnel         │                  │      vpn_tunnel         │
 │           │             │                  │           │             │
-│ outer: rvpn-c 10.200.1.1│ ═══ UDP :51820 ═►│ outer: rvpn-s 10.200.1.2│
+│ outer: qtun-c 10.200.1.1│ ═══ UDP :51820 ═►│ outer: qtun-s 10.200.1.2│
 └─────────────────────────┘                  └─────────────────────────┘
 ```
 
-| Setting | `rvpn-client` | `rvpn-server` |
+| Setting | `qtun-client` | `qtun-server` |
 | --- | --- | --- |
 | TUN address | `10.210.0.1` | `10.210.0.2` |
 | UDP bind address | `10.200.1.1:51820` | `10.200.1.2:51820` |
 | Peer UDP address | `10.200.1.2:51820` | `10.200.1.1:51820` |
 
-Both peers name their interface `rvpn0`. That works because each namespace has its own interface list.
+Both peers name their interface `qtun0`. That works because each namespace has its own interface list.
 
 ## How `vpn_tunnel` works
 
@@ -59,8 +59,8 @@ The fourth argument was added in [Phase 7](phase7-routing-nat.md#allowed-ips). I
 
 ```text
               ┌──────────── vpn_tunnel ────────────┐
- rvpn0 ──read──► thread: tun_to_udp ──send─────────┼──► peer
- rvpn0 ◄─write── main:   udp_to_tun ◄─recv─────────┼─── peer
+ qtun0 ──read──► thread: tun_to_udp ──send─────────┼──► peer
+ qtun0 ◄─write── main:   udp_to_tun ◄─recv─────────┼─── peer
               └────────────────────────────────────┘
 ```
 
@@ -83,7 +83,7 @@ A peer that is down produces ICMP port-unreachable messages, which Linux reports
 
 ## MTU
 
-The veth link MTU is 1500 bytes. Encapsulation adds 44 bytes, so `rvpn0` is created with a smaller MTU, ensuring every outer packet fits in one link-sized datagram:
+The veth link MTU is 1500 bytes. Encapsulation adds 44 bytes, so `qtun0` is created with a smaller MTU, ensuring every outer packet fits in one link-sized datagram:
 
 ```text
    1500   link MTU
@@ -91,7 +91,7 @@ The veth link MTU is 1500 bytes. Encapsulation adds 44 bytes, so `rvpn0` is crea
  −    8   UDP header
  −   16   frame header
  ──────
-   1456   rvpn0 MTU (TUN_MTU)
+   1456   qtun0 MTU (TUN_MTU)
 ```
 
 The largest unfragmented ping through the tunnel therefore carries 1428 bytes of data (1456 − 20 inner IPv4 − 8 ICMP). Its outer packet is exactly 1500 bytes, with a 1472-byte UDP payload. A 1456-byte inner packet also stays well under the protocol's 2032-byte `MAX_PAYLOAD_SIZE`.
@@ -108,19 +108,19 @@ sudo ./scripts/netns-direct.sh up
 Start one peer in each namespace, in separate terminals:
 
 ```bash
-sudo ip netns exec rvpn-client \
+sudo ip netns exec qtun-client \
     ./target/debug/vpn_tunnel 10.210.0.1 10.200.1.1:51820 10.200.1.2:51820 10.210.0.2/32
 ```
 
 ```bash
-sudo ip netns exec rvpn-server \
+sudo ip netns exec qtun-server \
     ./target/debug/vpn_tunnel 10.210.0.2 10.200.1.2:51820 10.200.1.1:51820 10.210.0.1/32
 ```
 
 Ping the other peer's inner address:
 
 ```bash
-sudo ip netns exec rvpn-client ping -c 3 10.210.0.2
+sudo ip netns exec qtun-client ping -c 3 10.210.0.2
 ```
 
 Each peer logs `direction=send` and `direction=receive` lines. Stop both peers with Ctrl+C, then remove the lab:
@@ -137,13 +137,13 @@ The captures were taken with a small `AF_PACKET` raw-socket script rather than `
 
 ### Ping
 
-`rvpn0` came up with the expected MTU, and pings to the other peer's inner address were answered by the real kernel in `rvpn-server`, not by a user-space reply like Phase 5:
+`qtun0` came up with the expected MTU, and pings to the other peer's inner address were answered by the real kernel in `qtun-server`, not by a user-space reply like Phase 5:
 
 ```text
-$ ip netns exec rvpn-client ip link show rvpn0
+$ ip netns exec qtun-client ip link show qtun0
 ... mtu 1456 ...
 
-$ ip netns exec rvpn-client ping -c 3 10.210.0.2
+$ ip netns exec qtun-client ping -c 3 10.210.0.2
 64 bytes from 10.210.0.2: icmp_seq=1 ttl=64 time=0.453 ms
 64 bytes from 10.210.0.2: icmp_seq=2 ttl=64 time=0.178 ms
 64 bytes from 10.210.0.2: icmp_seq=3 ttl=64 time=0.192 ms
@@ -157,8 +157,8 @@ Both peers logged matching `direction=send` and `direction=receive` lines; for a
 The same ping, captured at the same time on both sides of the tunnel:
 
 ```bash
-sudo ip netns exec rvpn-client tcpdump -i rvpn-c -nn    # outer
-sudo ip netns exec rvpn-server tcpdump -i rvpn0 -nn     # inner
+sudo ip netns exec qtun-client tcpdump -i qtun-c -nn    # outer
+sudo ip netns exec qtun-server tcpdump -i qtun0 -nn     # inner
 ```
 
 The outer veth carried only UDP between the two peers' port 51820, never ICMP:
@@ -168,7 +168,7 @@ IP 10.200.1.1.51820 > 10.200.1.2.51820: UDP udp_payload=100 ip_total=128
 IP 10.200.1.2.51820 > 10.200.1.1.51820: UDP udp_payload=100 ip_total=128
 ```
 
-Inside the tunnel, `rvpn0` carried the plain ICMP:
+Inside the tunnel, `qtun0` carried the plain ICMP:
 
 ```text
 IP 10.210.0.1 > 10.210.0.2: ICMP echo request ip_total=84
@@ -182,8 +182,8 @@ The sizes match the layer arithmetic: an 84-byte ping plus the 16-byte frame hea
 An HTTP server on one peer's inner address, fetched from the other peer:
 
 ```bash
-sudo ip netns exec rvpn-server python3 -m http.server 8000 --bind 10.210.0.2
-sudo ip netns exec rvpn-client curl http://10.210.0.2:8000/
+sudo ip netns exec qtun-server python3 -m http.server 8000 --bind 10.210.0.2
+sudo ip netns exec qtun-client curl http://10.210.0.2:8000/
 ```
 
 ```text
@@ -200,7 +200,7 @@ The tunnel carried the TCP handshake, request, response, and close without knowi
 The "don't fragment" flag (`-M do`) makes the kernel refuse oversized packets instead of splitting them. The largest payload that should fit passed:
 
 ```text
-$ ip netns exec rvpn-client ping -c 2 -M do -s 1428 10.210.0.2
+$ ip netns exec qtun-client ping -c 2 -M do -s 1428 10.210.0.2
 PING 10.210.0.2 (10.210.0.2) 1428(1456) bytes of data.
 1436 bytes from 10.210.0.2: icmp_seq=1 ttl=64 time=0.192 ms
 1436 bytes from 10.210.0.2: icmp_seq=2 ttl=64 time=0.245 ms
@@ -213,10 +213,10 @@ On the outer veth, each of those packets was exactly the link MTU, in one piece:
 IP 10.200.1.1.51820 > 10.200.1.2.51820: UDP udp_payload=1472 ip_total=1500
 ```
 
-One byte more was refused by the client's own kernel, before `vpn_tunnel` ever saw it, because it would not fit in `rvpn0`'s 1456-byte MTU:
+One byte more was refused by the client's own kernel, before `vpn_tunnel` ever saw it, because it would not fit in `qtun0`'s 1456-byte MTU:
 
 ```text
-$ ip netns exec rvpn-client ping -c 2 -M do -s 1429 10.210.0.2
+$ ip netns exec qtun-client ping -c 2 -M do -s 1429 10.210.0.2
 PING 10.210.0.2 (10.210.0.2) 1429(1457) bytes of data.
 ping: sendmsg: Message too long
 ping: sendmsg: Message too long
@@ -225,12 +225,12 @@ ping: sendmsg: Message too long
 
 ### Why the smaller MTU matters
 
-To see the problem `TUN_MTU` avoids, both `rvpn0` interfaces were set back to a 1500-byte MTU and pinged with a 1472-byte payload, giving a 1500-byte inner packet:
+To see the problem `TUN_MTU` avoids, both `qtun0` interfaces were set back to a 1500-byte MTU and pinged with a 1472-byte payload, giving a 1500-byte inner packet:
 
 ```bash
-sudo ip netns exec rvpn-client ip link set rvpn0 mtu 1500
-sudo ip netns exec rvpn-server ip link set rvpn0 mtu 1500
-sudo ip netns exec rvpn-client ping -c 2 -M do -s 1472 10.210.0.2
+sudo ip netns exec qtun-client ip link set qtun0 mtu 1500
+sudo ip netns exec qtun-server ip link set qtun0 mtu 1500
+sudo ip netns exec qtun-client ping -c 2 -M do -s 1472 10.210.0.2
 ```
 
 The ping still succeeded, but each tunnelled packet now needed a 1516-byte UDP payload, and the outer packet would be 1544 bytes. That exceeds the veth MTU, so the kernel split every outer datagram into two fragments:

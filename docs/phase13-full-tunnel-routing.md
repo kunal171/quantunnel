@@ -10,8 +10,8 @@ therefore installs three routes in this order:
 
 ```text
 VPN peer/32   via the original gateway and interface
-0.0.0.0/1     via rvpn0
-128.0.0.0/1   via rvpn0
+0.0.0.0/1     via qtun0
+128.0.0.0/1   via qtun0
 ```
 
 The two `/1` networks cover the entire IPv4 address space and are more specific than an existing
@@ -19,7 +19,7 @@ The two `/1` networks cover the entire IPv4 address space and are more specific 
 the encrypted transport from being routed into itself.
 
 ```text
-ordinary IPv4 traffic ─────────────▶ rvpn0 ─▶ encrypted UDP
+ordinary IPv4 traffic ─────────────▶ qtun0 ─▶ encrypted UDP
 VPN server UDP address ─▶ /32 bypass ───────▶ physical interface
 ```
 
@@ -49,7 +49,7 @@ silently replaced.
 Start the server normally, then append the flag to the client command:
 
 ```bash
-sudo ip netns exec rvpn-client ./target/debug/vpn_tunnel \
+sudo ip netns exec qtun-client ./target/debug/vpn_tunnel \
   client 10.210.0.1 10.200.1.1:51820 10.200.1.2:51820 \
   10.210.0.2/32 keys/client.key keys/server.pub --full-tunnel
 ```
@@ -57,13 +57,13 @@ sudo ip netns exec rvpn-client ./target/debug/vpn_tunnel \
 Inspect the installed routes from another terminal:
 
 ```bash
-sudo ip -n rvpn-client route
-sudo ip -n rvpn-client route get 10.200.1.2
-sudo ip -n rvpn-client route get 8.8.8.8
+sudo ip -n qtun-client route
+sudo ip -n qtun-client route get 10.200.1.2
+sudo ip -n qtun-client route get 8.8.8.8
 ```
 
 The peer lookup must select the physical veth interface. The ordinary destination must select
-`rvpn0`. Stop the client with Ctrl+C and confirm that the `/32` and both `/1` routes disappear.
+`qtun0`. Stop the client with Ctrl+C and confirm that the `/32` and both `/1` routes disappear.
 
 ## Verification
 
