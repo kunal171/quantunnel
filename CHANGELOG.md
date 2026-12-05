@@ -4,6 +4,22 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## Unreleased
+
+### Added
+
+- `quantunnel status` shows, for every peer, what has been carried since the tunnel started:
+  packets and bytes each way, rejected frames, rekeys, and how long ago the last handshake and
+  the last authenticated frame happened. The JSON report has the same under `traffic`.
+- `tunnel::Traffic`, read with `ClientTunnel::traffic()` and in `PeerStatus::traffic`, for
+  programs that embed the tunnel.
+
+### Changed
+
+- `tunnel::PeerStatus` has a new field, `traffic`.
+- `runtime::status::PeerReport` has a new field, `traffic`; a report written by an older version
+  still parses, with zero counts.
+
 ## 0.4.0
 
 ### Added

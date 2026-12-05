@@ -178,10 +178,13 @@ impl Pair {
 
     /// The server's view of the one client these tests configure.
     fn server_state(&self) -> TunnelState {
+        self.server_peer().state
+    }
+
+    fn server_peer(&self) -> super::PeerStatus {
         self.server
             .peer(&self.client_identity.public().id())
             .expect("the client is a configured peer")
-            .state
     }
 
     fn elapsed(&self) -> Duration {
@@ -832,4 +835,78 @@ fn timeouts_are_always_in_the_future_after_being_handled() {
             assert!(next > pair.now);
         }
     }
+}
+
+#[test]
+fn traffic_counters_follow_the_packets_across_sessions() {
+    let mut pair = Pair::established();
+    let handshake = pair.now;
+
+    // A handshake alone carries no packets.
+    for traffic in [pair.client.traffic(), pair.server_peer().traffic] {
+        assert_eq!(traffic.packets_sent, 0);
+        assert_eq!(traffic.packets_received, 0);
+        assert_eq!(traffic.frames_rejected, 0);
+        assert_eq!(traffic.rekeys, 0);
+        assert_eq!(traffic.last_handshake, Some(handshake));
+        assert_eq!(traffic.last_received, Some(handshake));
+    }
+
+    pair.advance(seconds(3));
+    pair.client_sends_inner(b"up");
+    pair.client_sends_inner(b"up again");
+    pair.server_sends_inner(b"down");
+
+    let client = pair.client.traffic();
+    let peer = pair.server_peer().traffic;
+
+    // 20-byte header plus the payload, counted on both ends.
+    assert_eq!(client.packets_sent, 2);
+    assert_eq!(client.bytes_sent, 22 + 28);
+    assert_eq!(client.packets_received, 1);
+    assert_eq!(client.bytes_received, 24);
+    assert_eq!(peer.packets_received, 2);
+    assert_eq!(peer.bytes_received, 22 + 28);
+    assert_eq!(peer.packets_sent, 1);
+    assert_eq!(peer.bytes_sent, 24);
+    assert_eq!(client.last_received, Some(handshake + seconds(3)));
+    assert_eq!(peer.last_received, Some(handshake + seconds(3)));
+
+    // A replayed frame is rejected and counted, nothing else changes.
+    let replay = pair
+        .client_side
+        .sent
+        .iter()
+        .rev()
+        .map(|(_, datagram)| datagram.clone())
+        .find(|datagram| message_type(datagram) == MessageType::Data)
+        .unwrap();
+    let actions = pair
+        .server
+        .handle_datagram(pair.client_address, &replay, pair.now);
+
+    pair.apply_server(actions);
+    pair.pump();
+
+    assert_eq!(pair.server_peer().traffic.frames_rejected, 1);
+    assert_eq!(pair.server_peer().traffic.packets_received, 2);
+
+    // A rekey counts, moves the handshake time, and keeps every total.
+    pair.advance(seconds(125));
+
+    let client = pair.client.traffic();
+    let peer = pair.server_peer().traffic;
+
+    assert_eq!(client.rekeys, 1);
+    assert_eq!(peer.rekeys, 1);
+    assert_eq!(client.last_handshake, Some(handshake + seconds(120)));
+    assert_eq!(peer.last_handshake, Some(handshake + seconds(120)));
+    assert_eq!(client.packets_sent, 2);
+    assert_eq!(peer.packets_received, 2);
+
+    // Packets the peer would discard are never counted as sent.
+    let actions = pair.client.handle_inner_packet(b"not ipv4", pair.now);
+
+    pair.apply_client(actions);
+    assert_eq!(pair.client.traffic().packets_sent, 2);
 }

@@ -30,6 +30,13 @@ A client implements the `tunnel::Endpoint` trait and its actions are `tunnel::Ac
 talks to many addresses, so `ServerTunnel::handle_datagram` also takes the source address and
 its `ServerAction::SendDatagram` names a destination.
 
+## Looking at a tunnel
+
+Between calls, a tunnel answers questions without side effects: `state()` on a client and
+`peer(&id)` or `peers()` on a server say where each relationship is in its lifecycle, and
+`traffic()` on a client or `PeerStatus::traffic` on a server say what has been carried; see
+[Managing peers on a server](peers.md#traffic).
+
 ## A complete example
 
 Two tunnels in one process, with the program acting as the network:

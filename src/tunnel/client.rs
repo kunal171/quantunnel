@@ -6,6 +6,7 @@ use std::time::Instant;
 use super::lifecycle::{TunnelEvent, TunnelState};
 use super::link::{Link, LinkLoss, Received};
 use super::timers::{Backoff, Timers};
+use super::traffic::Traffic;
 use super::{Action, Endpoint, Event};
 use crate::crypto::identity::{PrivateIdentity, PublicIdentity};
 use crate::handshake::{EstablishedSession, Initiator, InitiatorEvent};
@@ -81,6 +82,12 @@ impl ClientTunnel {
             unconfirmed: None,
             retry_at: Some(now),
         }
+    }
+
+    /// What this client has carried since it was created, across every
+    /// session.
+    pub const fn traffic(&self) -> Traffic {
+        self.link.traffic()
     }
 
     fn start_handshake(&mut self, now: Instant, actions: &mut Vec<Action>) {

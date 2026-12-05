@@ -38,8 +38,27 @@ sends afterwards are ignored, and it cannot connect again until it is added back
 | `identity` | The peer's identity ID |
 | `endpoint` | The UDP address it was last heard from, or `None` if it has never connected |
 | `state` | `Handshaking`, `Established`, `Reconnecting`, or `Stopped` |
+| `traffic` | A `tunnel::Traffic`: what has been carried for the peer since it was added |
 
 `pending_handshakes()` and `is_under_load()` describe the server as a whole.
+
+## Traffic
+
+`tunnel::Traffic` holds lifetime totals for one peer, on a server in `PeerStatus::traffic` and
+on a client from `ClientTunnel::traffic()`:
+
+| Field | Meaning |
+|---|---|
+| `packets_sent`, `bytes_sent` | Inner packets protected and handed out for sending |
+| `packets_received`, `bytes_received` | Inner packets that authenticated, came from an allowed address, and were delivered |
+| `frames_rejected` | Traffic frames for a live session that did not open: bad tag, replay, stale counter |
+| `rekeys` | Sessions that replaced a live one |
+| `last_handshake` | When the most recent session was installed |
+| `last_received` | When the newest authenticated frame of any kind arrived |
+
+Bytes are those of the inner packets. The counts never reset; a rekey or a reconnect continues
+them. Reading them costs nothing, so a status display or a metrics exporter can poll as often as
+it likes.
 
 ## Roaming
 
