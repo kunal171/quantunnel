@@ -2,15 +2,17 @@
 //!
 //! There are two levels:
 //!
-//! - `drive` connects any `crate::tunnel::Endpoint` to a UDP socket and a
-//!   `PacketDevice`. It makes no system changes, so a program embedding the
-//!   tunnel can supply its own socket and device.
+//! - `drive` connects a `crate::tunnel::Endpoint`, such as a client, to a
+//!   connected UDP socket and a `PacketDevice`. `serve` does the same for a
+//!   `crate::tunnel::ServerTunnel` on an unconnected socket. Neither makes
+//!   system changes, so a program embedding the tunnel can supply its own
+//!   socket and device.
 //! - `run` is the complete Linux tunnel: it takes a `Config`, loads key files, creates the
 //!   TUN interface, installs routes and DNS policy, calls `drive`, and
 //!   cleans up.
 //!
-//! All tunnel state is owned by the one task that calls `drive`; there are
-//! no worker threads, locks, or shared counters.
+//! All tunnel state is owned by the one task that calls `drive` or `serve`;
+//! there are no worker threads, locks, or shared counters.
 
 /// The network device abstraction the event loop reads and writes.
 pub mod device;
@@ -24,5 +26,5 @@ pub mod shutdown;
 pub mod supervisor;
 
 pub use device::PacketDevice;
-pub use event_loop::drive;
+pub use event_loop::{drive, serve};
 pub use supervisor::{LoadedKeys, LoadedPeer, RunError, load_keys, run};

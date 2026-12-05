@@ -125,14 +125,20 @@ fn check(path: &Path) -> Result<(), RunError> {
     );
     println!("identity   {}", keys.identity.public().id());
 
+    // A client's server has a fixed address; a server learns its peers'
+    // addresses when they connect.
+    let address = match &config.role {
+        RoleConfig::Client(client) => format!(" at {}", client.server.endpoint),
+        RoleConfig::Server(_) => String::new(),
+    };
+
     for peer in &keys.peers {
         let allowed: Vec<String> = peer.allowed_ips.iter().map(ToString::to_string).collect();
 
         println!(
-            "peer       {} {} at {}, allowed {}",
+            "peer       {} {}{address}, allowed {}",
             peer.name,
             peer.identity.id(),
-            peer.endpoint,
             allowed.join(", ")
         );
     }

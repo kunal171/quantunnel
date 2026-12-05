@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::lifecycle::{TunnelEvent, TunnelState};
-use super::link::{Link, LinkLoss};
+use super::link::{Link, LinkLoss, Received};
 use super::timers::{Backoff, Timers};
 use super::{Action, Endpoint, Event};
 use crate::crypto::identity::{PrivateIdentity, PublicIdentity};
@@ -235,9 +235,10 @@ impl Endpoint for ClientTunnel {
         if !header.message_type().is_traffic() {
             self.handle_handshake_datagram(datagram, now, &mut actions);
         } else if !self.handle_unconfirmed_traffic(datagram, now, &mut actions)
-            && !self
+            && self
                 .link
                 .handle_traffic(&header, payload, now, &mut actions)
+                == Received::UnknownReceiver
         {
             log::debug!(
                 "dropped {:?} for unknown receiver {:#010x}",

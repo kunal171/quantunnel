@@ -1,4 +1,4 @@
-//! Runs a client and a server event loop against each other over real UDP
+//! Runs client and server event loops against each other over real UDP
 //! sockets on loopback, with in-memory packet devices in place of TUN.
 //!
 //! This covers what the simulated-time tests cannot: the `tokio` event loop,
@@ -10,15 +10,14 @@ use std::num::NonZeroU8;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rust_vpn::crypto::identity::PrivateIdentity;
-use rust_vpn::runtime::{PacketDevice, drive};
-use rust_vpn::tunnel::{ClientTunnel, Event, ServerTunnel, Timers};
+use rust_vpn::crypto::identity::{IdentityId, PrivateIdentity};
+use rust_vpn::runtime::{PacketDevice, drive, serve};
+use rust_vpn::tunnel::{ClientTunnel, Event, Limits, ServerPeer, ServerTunnel, Timers};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-const CLIENT_INNER: Ipv4Addr = Ipv4Addr::new(10, 210, 0, 2);
 const SERVER_INNER: Ipv4Addr = Ipv4Addr::new(10, 210, 0, 1);
 /// Longest any single step of a test may take before it counts as hung.
 const STEP_LIMIT: Duration = Duration::from_secs(20);
@@ -49,26 +48,30 @@ impl PacketDevice for ChannelDevice {
     }
 }
 
-/// The test's handle on one running endpoint.
-struct Running {
+/// The test's handle on one running endpoint. `E` is what it reports: an
+/// [`Event`] for a client, and the peer together with the event for a server.
+struct Running<E> {
     /// Injects a packet as if the local kernel had routed it to the tunnel.
     inject: mpsc::Sender<Vec<u8>>,
     /// Receives packets the tunnel authenticated and delivered locally.
     delivered: mpsc::Receiver<Vec<u8>>,
-    events: mpsc::UnboundedReceiver<Event>,
+    events: mpsc::UnboundedReceiver<E>,
     stop: oneshot::Sender<()>,
     task: JoinHandle<io::Result<()>>,
 }
 
-impl Running {
-    async fn next_event(&mut self) -> Event {
+type Client = Running<Event>;
+type Server = Running<(IdentityId, Event)>;
+
+impl<E> Running<E> {
+    async fn next_event(&mut self) -> E {
         timeout(STEP_LIMIT, self.events.recv())
             .await
             .expect("timed out waiting for a tunnel event")
             .expect("the event loop stopped")
     }
 
-    async fn wait_for(&mut self, wanted: impl Fn(&Event) -> bool) -> Event {
+    async fn wait_for(&mut self, wanted: impl Fn(&E) -> bool) -> E {
         loop {
             let event = self.next_event().await;
 
@@ -96,17 +99,17 @@ impl Running {
     }
 }
 
-struct Wiring {
+struct Wiring<E> {
     device: ChannelDevice,
     inject: mpsc::Sender<Vec<u8>>,
     delivered: mpsc::Receiver<Vec<u8>>,
-    events_tx: mpsc::UnboundedSender<Event>,
-    events: mpsc::UnboundedReceiver<Event>,
+    events_tx: mpsc::UnboundedSender<E>,
+    events: mpsc::UnboundedReceiver<E>,
     stop: oneshot::Sender<()>,
     stopped: oneshot::Receiver<()>,
 }
 
-fn wiring() -> Wiring {
+fn wiring<E>() -> Wiring<E> {
     let (inject, outbound) = mpsc::channel(64);
     let (inbound, delivered) = mpsc::channel(64);
     let (events_tx, events) = mpsc::unbounded_channel();
@@ -123,26 +126,43 @@ fn wiring() -> Wiring {
     }
 }
 
+/// One server identity and any number of client identities. Client `n` has
+/// the inner address `10.210.0.(2 + n)`.
 struct Identities {
-    client: Arc<PrivateIdentity>,
+    clients: Vec<Arc<PrivateIdentity>>,
     server: Arc<PrivateIdentity>,
 }
 
 impl Identities {
-    fn generate() -> Self {
+    fn generate(clients: usize) -> Self {
         Self {
-            client: Arc::new(PrivateIdentity::generate().unwrap()),
+            clients: (0..clients)
+                .map(|_| Arc::new(PrivateIdentity::generate().unwrap()))
+                .collect(),
             server: Arc::new(PrivateIdentity::generate().unwrap()),
         }
     }
+
+    fn client_id(&self, index: usize) -> IdentityId {
+        self.clients[index].public().id()
+    }
 }
 
-fn spawn_client(identities: &Identities, socket: UdpSocket, timers: Timers) -> Running {
+fn client_inner(index: usize) -> Ipv4Addr {
+    Ipv4Addr::new(10, 210, 0, 2 + index as u8)
+}
+
+fn spawn_client(
+    identities: &Identities,
+    index: usize,
+    socket: UdpSocket,
+    timers: Timers,
+) -> Client {
     let mut wiring = wiring();
     let mut client = ClientTunnel::new(
-        Arc::clone(&identities.client),
+        Arc::clone(&identities.clients[index]),
         Arc::new(identities.server.public().clone()),
-        vec!["10.210.0.1/32".parse().unwrap()],
+        vec!["10.210.0.0/24".parse().unwrap()],
         timers,
         Instant::now(),
     );
@@ -172,26 +192,38 @@ fn spawn_client(identities: &Identities, socket: UdpSocket, timers: Timers) -> R
     }
 }
 
-fn spawn_server(identities: &Identities, socket: UdpSocket, timers: Timers) -> Running {
+/// Starts a server that accepts every client in `identities`.
+fn spawn_server(identities: &Identities, socket: UdpSocket, timers: Timers) -> Server {
     let mut wiring = wiring();
     let mut server = ServerTunnel::new(
         Arc::clone(&identities.server),
-        identities.client.public().clone(),
-        vec!["10.210.0.2/32".parse().unwrap()],
         timers,
-    );
+        Limits::default(),
+        Instant::now(),
+    )
+    .unwrap();
+
+    for (index, client) in identities.clients.iter().enumerate() {
+        server
+            .add_peer(ServerPeer {
+                identity: client.public().clone(),
+                allowed_ips: vec![format!("{}/32", client_inner(index)).parse().unwrap()],
+            })
+            .unwrap();
+    }
+
     let events_tx = wiring.events_tx;
     let stopped = wiring.stopped;
     let task = tokio::spawn(async move {
-        drive(
+        serve(
             &mut server,
             &socket,
             &mut wiring.device,
             async {
                 let _ = stopped.await;
             },
-            |event| {
-                let _ = events_tx.send(event);
+            |peer, event| {
+                let _ = events_tx.send((peer, event));
             },
         )
         .await
@@ -206,15 +238,31 @@ fn spawn_server(identities: &Identities, socket: UdpSocket, timers: Timers) -> R
     }
 }
 
-/// Binds two loopback sockets and connects each to the other.
-async fn socket_pair() -> (UdpSocket, UdpSocket) {
-    let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+/// Binds a server socket, which stays unconnected, and one socket per client
+/// connected to it.
+async fn sockets(clients: usize) -> (Vec<UdpSocket>, UdpSocket) {
     let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut client_sockets = Vec::new();
 
-    client.connect(server.local_addr().unwrap()).await.unwrap();
-    server.connect(client.local_addr().unwrap()).await.unwrap();
+    for _ in 0..clients {
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
 
-    (client, server)
+        client.connect(server.local_addr().unwrap()).await.unwrap();
+        client_sockets.push(client);
+    }
+
+    (client_sockets, server)
+}
+
+/// The sockets for the common case of one client.
+async fn socket_pair() -> (UdpSocket, UdpSocket) {
+    let (mut clients, server) = sockets(1).await;
+
+    (clients.remove(0), server)
+}
+
+fn established(event: &Event) -> bool {
+    matches!(event, Event::Established { .. })
 }
 
 fn ipv4_packet(source: Ipv4Addr, destination: Ipv4Addr, payload: &[u8]) -> Vec<u8> {
@@ -231,9 +279,10 @@ fn ipv4_packet(source: Ipv4Addr, destination: Ipv4Addr, payload: &[u8]) -> Vec<u
     packet
 }
 
-async fn assert_traffic_flows(client: &mut Running, server: &mut Running, tag: &[u8]) {
-    let up = ipv4_packet(CLIENT_INNER, SERVER_INNER, tag);
-    let down = ipv4_packet(SERVER_INNER, CLIENT_INNER, tag);
+/// Checks that client `index` and the server can exchange inner packets.
+async fn assert_traffic_flows(client: &mut Client, index: usize, server: &mut Server, tag: &[u8]) {
+    let up = ipv4_packet(client_inner(index), SERVER_INNER, tag);
+    let down = ipv4_packet(SERVER_INNER, client_inner(index), tag);
 
     client.inject.send(up.clone()).await.unwrap();
     assert_eq!(server.next_delivered().await, up);
@@ -242,7 +291,8 @@ async fn assert_traffic_flows(client: &mut Running, server: &mut Running, tag: &
     assert_eq!(client.next_delivered().await, down);
 }
 
-/// Timers scaled down so that rekeying and expiry happen within a test.
+/// Timers scaled down so that retries, keepalives, and expiry happen within
+/// a test.
 fn fast_timers() -> Timers {
     Timers {
         handshake_retransmit_initial: Duration::from_millis(50),
@@ -257,12 +307,27 @@ fn fast_timers() -> Timers {
     }
 }
 
+/// Timers that replace the session every few hundred milliseconds and leave
+/// everything else at its normal length.
+///
+/// Only the rekey interval is short. A handshake on a busy machine can take
+/// longer than the scaled-down limits of [`fast_timers`], and a test of
+/// rekeying should not fail because a handshake was slow.
+fn rekey_timers() -> Timers {
+    Timers {
+        handshake_retransmit_initial: Duration::from_millis(100),
+        handshake_retransmit_max: Duration::from_millis(400),
+        rekey_after: Duration::from_millis(300),
+        ..Timers::default()
+    }
+}
+
 #[tokio::test]
 async fn tunnel_establishes_carries_packets_and_shuts_down() {
-    let identities = Identities::generate();
+    let identities = Identities::generate(1);
     let (client_socket, server_socket) = socket_pair().await;
     let mut server = spawn_server(&identities, server_socket, Timers::default());
-    let mut client = spawn_client(&identities, client_socket, Timers::default());
+    let mut client = spawn_client(&identities, 0, client_socket, Timers::default());
 
     assert_eq!(
         client.next_event().await,
@@ -272,17 +337,20 @@ async fn tunnel_establishes_carries_packets_and_shuts_down() {
     );
     assert_eq!(
         server.next_event().await,
-        Event::Established {
-            peer: identities.client.public().id()
-        }
+        (
+            identities.client_id(0),
+            Event::Established {
+                peer: identities.client_id(0)
+            }
+        )
     );
 
     for round in 0..20_u8 {
-        assert_traffic_flows(&mut client, &mut server, &[round; 100]).await;
+        assert_traffic_flows(&mut client, 0, &mut server, &[round; 100]).await;
     }
 
     // The largest packet the TUN MTU allows.
-    assert_traffic_flows(&mut client, &mut server, &[0xee; 1420]).await;
+    assert_traffic_flows(&mut client, 0, &mut server, &[0xee; 1420]).await;
 
     client.stop().await;
     server.stop().await;
@@ -290,22 +358,18 @@ async fn tunnel_establishes_carries_packets_and_shuts_down() {
 
 #[tokio::test]
 async fn client_keeps_retrying_until_the_server_starts() {
-    let identities = Identities::generate();
+    let identities = Identities::generate(1);
     let (client_socket, server_socket) = socket_pair().await;
-    let mut client = spawn_client(&identities, client_socket, fast_timers());
+    let mut client = spawn_client(&identities, 0, client_socket, fast_timers());
 
     // Nobody is reading the server's socket yet; several hellos go unanswered.
     tokio::time::sleep(Duration::from_millis(400)).await;
 
     let mut server = spawn_server(&identities, server_socket, fast_timers());
 
-    client
-        .wait_for(|event| matches!(event, Event::Established { .. }))
-        .await;
-    server
-        .wait_for(|event| matches!(event, Event::Established { .. }))
-        .await;
-    assert_traffic_flows(&mut client, &mut server, b"late server").await;
+    client.wait_for(established).await;
+    server.wait_for(|(_, event)| established(event)).await;
+    assert_traffic_flows(&mut client, 0, &mut server, b"late server").await;
 
     client.stop().await;
     server.stop().await;
@@ -313,89 +377,247 @@ async fn client_keeps_retrying_until_the_server_starts() {
 
 #[tokio::test]
 async fn session_is_rekeyed_on_real_timers_while_traffic_continues() {
-    let identities = Identities::generate();
+    let identities = Identities::generate(1);
     let (client_socket, server_socket) = socket_pair().await;
-    let mut server = spawn_server(&identities, server_socket, fast_timers());
-    let mut client = spawn_client(&identities, client_socket, fast_timers());
+    let mut server = spawn_server(&identities, server_socket, rekey_timers());
+    let mut client = spawn_client(&identities, 0, client_socket, rekey_timers());
 
-    client
-        .wait_for(|event| matches!(event, Event::Established { .. }))
-        .await;
+    client.wait_for(established).await;
 
     let started = Instant::now();
     let mut round = 0_u8;
-
-    // Three rekey periods of continuous traffic.
-    while started.elapsed() < Duration::from_millis(1_300) {
-        assert_traffic_flows(&mut client, &mut server, &[round; 32]).await;
-        round = round.wrapping_add(1);
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-
-    client.stop.send(()).unwrap();
-    client.task.await.unwrap().unwrap();
-
     let mut rekeys = 0;
 
-    while let Ok(event) = client.events.try_recv() {
-        match event {
-            Event::Rekeyed => rekeys += 1,
-            other => panic!("unexpected client event during steady traffic: {other}"),
+    // Continuous traffic until the session has been replaced twice. Waiting
+    // for the rekeys instead of for a fixed time keeps a slow machine from
+    // failing the test.
+    while rekeys < 2 {
+        assert!(
+            started.elapsed() < STEP_LIMIT,
+            "client rekeyed {rekeys} times in {:?}",
+            started.elapsed()
+        );
+        assert_traffic_flows(&mut client, 0, &mut server, &[round; 32]).await;
+        round = round.wrapping_add(1);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        while let Ok(event) = client.events.try_recv() {
+            match event {
+                Event::Rekeyed => rekeys += 1,
+                other => panic!("unexpected client event during steady traffic: {other}"),
+            }
         }
     }
 
-    // At least two; a slow machine stretches the loop and fits in more.
-    assert!(rekeys >= 2, "client rekeyed {rekeys} times");
+    // Traffic still flows on the newest session.
+    assert_traffic_flows(&mut client, 0, &mut server, b"after two rekeys").await;
 
+    client.stop().await;
     server.stop().await;
 }
 
 #[tokio::test]
 async fn server_drops_a_vanished_client_and_accepts_it_again() {
-    let identities = Identities::generate();
+    let identities = Identities::generate(1);
     let (client_socket, server_socket) = socket_pair().await;
-    let client_address = client_socket.local_addr().unwrap();
     let server_address = server_socket.local_addr().unwrap();
     let mut server = spawn_server(&identities, server_socket, fast_timers());
-    let mut client = spawn_client(&identities, client_socket, fast_timers());
+    let mut client = spawn_client(&identities, 0, client_socket, fast_timers());
 
     // The server accepts the session first; the client sends data only once
     // the server has answered under the new keys, so wait for both.
-    server
-        .wait_for(|event| matches!(event, Event::Established { .. }))
-        .await;
-    client
-        .wait_for(|event| matches!(event, Event::Established { .. }))
-        .await;
-    assert_traffic_flows(&mut client, &mut server, b"before").await;
+    server.wait_for(|(_, event)| established(event)).await;
+    client.wait_for(established).await;
+    assert_traffic_flows(&mut client, 0, &mut server, b"before").await;
 
-    // Stopping the client closes its socket, so the server's probes are
-    // answered with ICMP errors instead of keepalive responses.
     client.stop().await;
 
     assert_eq!(
-        server.wait_for(|event| *event != Event::Rekeyed).await,
-        Event::PeerUnreachable
+        server.wait_for(|(_, event)| *event != Event::Rekeyed).await,
+        (identities.client_id(0), Event::PeerUnreachable)
     );
 
-    // The same client returns from the same address with new ephemeral keys.
-    let returning = UdpSocket::bind(client_address).await.unwrap();
+    // The same client returns with new ephemeral keys, from whatever port
+    // the system gives it this time: the server learns addresses, it is not
+    // told them.
+    let returning = UdpSocket::bind("127.0.0.1:0").await.unwrap();
 
     returning.connect(server_address).await.unwrap();
 
-    let mut client = spawn_client(&identities, returning, fast_timers());
+    let mut client = spawn_client(&identities, 0, returning, fast_timers());
 
-    client
-        .wait_for(|event| matches!(event, Event::Established { .. }))
-        .await;
+    client.wait_for(established).await;
     assert_eq!(
         server.next_event().await,
-        Event::Established {
-            peer: identities.client.public().id()
-        }
+        (
+            identities.client_id(0),
+            Event::Established {
+                peer: identities.client_id(0)
+            }
+        )
     );
-    assert_traffic_flows(&mut client, &mut server, b"after").await;
+    assert_traffic_flows(&mut client, 0, &mut server, b"after").await;
 
     client.stop().await;
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn one_server_socket_carries_several_clients_at_once() {
+    const CLIENTS: usize = 4;
+
+    let identities = Identities::generate(CLIENTS);
+    let (client_sockets, server_socket) = sockets(CLIENTS).await;
+    let mut server = spawn_server(&identities, server_socket, Timers::default());
+    let mut clients = Vec::new();
+
+    for (index, socket) in client_sockets.into_iter().enumerate() {
+        clients.push(spawn_client(&identities, index, socket, Timers::default()));
+    }
+
+    for client in &mut clients {
+        client.wait_for(established).await;
+    }
+
+    let mut connected = Vec::new();
+
+    for _ in 0..CLIENTS {
+        let (peer, event) = server.next_event().await;
+
+        assert_eq!(event, Event::Established { peer });
+        connected.push(peer);
+    }
+
+    for index in 0..CLIENTS {
+        assert!(connected.contains(&identities.client_id(index)));
+    }
+
+    for round in 0..5_u8 {
+        for (index, client) in clients.iter_mut().enumerate() {
+            assert_traffic_flows(client, index, &mut server, &[round, index as u8]).await;
+        }
+    }
+
+    // Every client sends at once; each packet arrives exactly once, and the
+    // replies find their way back to the right client.
+    for (index, client) in clients.iter().enumerate() {
+        let up = ipv4_packet(client_inner(index), SERVER_INNER, b"burst");
+
+        client.inject.send(up).await.unwrap();
+    }
+
+    let mut sources = Vec::new();
+
+    for _ in 0..CLIENTS {
+        let packet = server.next_delivered().await;
+
+        sources.push(Ipv4Addr::new(
+            packet[12], packet[13], packet[14], packet[15],
+        ));
+    }
+
+    sources.sort();
+    assert_eq!(sources, (0..CLIENTS).map(client_inner).collect::<Vec<_>>());
+
+    for index in (0..CLIENTS).rev() {
+        let down = ipv4_packet(SERVER_INNER, client_inner(index), b"reply");
+
+        server.inject.send(down).await.unwrap();
+    }
+
+    for (index, client) in clients.iter_mut().enumerate() {
+        assert_eq!(
+            client.next_delivered().await,
+            ipv4_packet(SERVER_INNER, client_inner(index), b"reply")
+        );
+    }
+
+    for client in clients {
+        client.stop().await;
+    }
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn client_that_changes_its_udp_address_keeps_its_session() {
+    let identities = Identities::generate(2);
+    let (mut client_sockets, server_socket) = sockets(2).await;
+    let server_address = server_socket.local_addr().unwrap();
+    let mut server = spawn_server(&identities, server_socket, Timers::default());
+    let mut other = spawn_client(&identities, 1, client_sockets.remove(1), Timers::default());
+
+    // The first client is driven by hand so that its session can be carried
+    // over to a second socket, as when a laptop changes network.
+    let first_socket = client_sockets.remove(0);
+    let mut roaming = ClientTunnel::new(
+        Arc::clone(&identities.clients[0]),
+        Arc::new(identities.server.public().clone()),
+        vec!["10.210.0.0/24".parse().unwrap()],
+        Timers::default(),
+        Instant::now(),
+    );
+    let mut wiring = wiring::<Event>();
+    let (halt, halted) = oneshot::channel::<()>();
+    let events_tx = wiring.events_tx.clone();
+
+    tokio::select! {
+        outcome = drive(&mut roaming, &first_socket, &mut wiring.device, async { let _ = halted.await; }, |event| { let _ = events_tx.send(event); }) => outcome.unwrap(),
+        event = wiring.events.recv() => {
+            assert!(established(&event.unwrap()));
+        }
+    }
+
+    drop(halt);
+    other.wait_for(established).await;
+
+    let second_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let moved_to = second_socket.local_addr().unwrap();
+
+    assert_ne!(moved_to, first_socket.local_addr().unwrap());
+    second_socket.connect(server_address).await.unwrap();
+    drop(first_socket);
+
+    let events_tx = wiring.events_tx;
+    let stopped = wiring.stopped;
+    let mut device = wiring.device;
+    let task = tokio::spawn(async move {
+        drive(
+            &mut roaming,
+            &second_socket,
+            &mut device,
+            async {
+                let _ = stopped.await;
+            },
+            |event| {
+                let _ = events_tx.send(event);
+            },
+        )
+        .await
+    });
+    let mut client = Running {
+        inject: wiring.inject,
+        delivered: wiring.delivered,
+        events: wiring.events,
+        stop: wiring.stop,
+        task,
+    };
+
+    // The same session, from a new address, with no handshake in between.
+    assert_traffic_flows(&mut client, 0, &mut server, b"moved").await;
+    assert_eq!(
+        server
+            .wait_for(|(_, event)| matches!(event, Event::Roamed { .. }))
+            .await,
+        (
+            identities.client_id(0),
+            Event::Roamed { endpoint: moved_to }
+        )
+    );
+    assert!(client.events.try_recv().is_err());
+    assert_traffic_flows(&mut other, 1, &mut server, b"unaffected").await;
+
+    client.stop().await;
+    other.stop().await;
     server.stop().await;
 }

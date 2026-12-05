@@ -1,25 +1,36 @@
 //! Drives a [`ClientTunnel`] against a [`ServerTunnel`] with simulated time.
 
 use std::collections::VecDeque;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::server::MAX_PENDING_HANDSHAKES;
-use super::{Action, ClientTunnel, Endpoint, Event, ServerTunnel, Timers, TunnelState};
+use super::{
+    Action, ClientTunnel, Endpoint, Event, Limits, ServerAction, ServerPeer, ServerTunnel, Timers,
+    TunnelState,
+};
 use crate::crypto::identity::PrivateIdentity;
-use crate::handshake::Initiator;
+use crate::net::cidr::Ipv4Cidr;
 use crate::wire::header::{MessageType, decode_datagram};
 
 const CLIENT_INNER: Ipv4Addr = Ipv4Addr::new(10, 210, 0, 2);
 const SERVER_INNER: Ipv4Addr = Ipv4Addr::new(10, 210, 0, 1);
 
-fn seconds(count: u64) -> Duration {
+/// The UDP address the client sends from until a test moves it.
+fn home_address() -> SocketAddr {
+    "198.51.100.7:40000".parse().unwrap()
+}
+
+pub(super) fn networks(texts: &[&str]) -> Vec<Ipv4Cidr> {
+    texts.iter().map(|text| text.parse().unwrap()).collect()
+}
+
+pub(super) fn seconds(count: u64) -> Duration {
     Duration::from_secs(count)
 }
 
 /// Builds a minimal IPv4 packet with `payload` after a 20-byte header.
-fn ipv4_packet(source: Ipv4Addr, destination: Ipv4Addr, payload: &[u8]) -> Vec<u8> {
+pub(super) fn ipv4_packet(source: Ipv4Addr, destination: Ipv4Addr, payload: &[u8]) -> Vec<u8> {
     let total_length = 20 + payload.len();
     let mut packet = vec![0_u8; 20];
 
@@ -34,7 +45,7 @@ fn ipv4_packet(source: Ipv4Addr, destination: Ipv4Addr, payload: &[u8]) -> Vec<u
     packet
 }
 
-fn message_type(datagram: &[u8]) -> MessageType {
+pub(super) fn message_type(datagram: &[u8]) -> MessageType {
     decode_datagram(datagram).unwrap().0.message_type()
 }
 
@@ -77,6 +88,10 @@ struct Pair {
     server: ServerTunnel,
     client_identity: Arc<PrivateIdentity>,
     server_identity: Arc<PrivateIdentity>,
+    /// The UDP address the client's datagrams arrive from.
+    client_address: SocketAddr,
+    /// Where the server addressed each datagram it sent.
+    server_destinations: Vec<SocketAddr>,
     timers: Timers,
     start: Instant,
     now: Instant,
@@ -89,22 +104,32 @@ struct Pair {
 impl Pair {
     /// Creates both ends. Nothing is delivered until [`Pair::pump`] runs.
     fn new() -> Self {
+        Self::with_limits(Limits::default())
+    }
+
+    fn with_limits(limits: Limits) -> Self {
         let timers = Timers::default();
         let client_identity = Arc::new(PrivateIdentity::generate().unwrap());
         let server_identity = Arc::new(PrivateIdentity::generate().unwrap());
         let start = Instant::now();
-        let server = ServerTunnel::new(
-            Arc::clone(&server_identity),
-            client_identity.public().clone(),
-            vec!["10.210.0.2/32".parse().unwrap()],
-            timers,
-        );
+        let mut server =
+            ServerTunnel::new(Arc::clone(&server_identity), timers, limits, start).unwrap();
+
+        server
+            .add_peer(ServerPeer {
+                identity: client_identity.public().clone(),
+                allowed_ips: networks(&["10.210.0.2/32"]),
+            })
+            .unwrap();
+
         let (client, first) = Self::new_client(&client_identity, &server_identity, timers, start);
         let mut pair = Self {
             client,
             server,
             client_identity,
             server_identity,
+            client_address: home_address(),
+            server_destinations: Vec::new(),
             timers,
             start,
             now: start,
@@ -146,9 +171,17 @@ impl Pair {
 
         pair.pump();
         assert_eq!(pair.client.state(), TunnelState::Established);
-        assert_eq!(pair.server.state(), TunnelState::Established);
+        assert_eq!(pair.server_state(), TunnelState::Established);
 
         pair
+    }
+
+    /// The server's view of the one client these tests configure.
+    fn server_state(&self) -> TunnelState {
+        self.server
+            .peer(&self.client_identity.public().id())
+            .expect("the client is a configured peer")
+            .state
     }
 
     fn elapsed(&self) -> Duration {
@@ -173,20 +206,29 @@ impl Pair {
         }
     }
 
-    fn apply_server(&mut self, actions: Vec<Action>) {
+    fn apply_server(&mut self, actions: Vec<ServerAction>) {
         let elapsed = self.elapsed();
 
         for action in actions {
             match action {
-                Action::SendDatagram(datagram) => {
-                    if !self.server_side.drops(&datagram) {
+                ServerAction::SendDatagram {
+                    destination,
+                    datagram,
+                } => {
+                    // A datagram sent to an address the client has left is
+                    // lost, like on a real network.
+                    if !self.server_side.drops(&datagram) && destination == self.client_address {
                         self.to_client.push_back(datagram.clone());
                     }
 
+                    self.server_destinations.push(destination);
                     self.server_side.sent.push((elapsed, datagram));
                 }
-                Action::DeliverPacket(packet) => self.server_side.delivered.push(packet),
-                Action::Event(event) => self.server_side.events.push(event),
+                ServerAction::DeliverPacket(packet) => self.server_side.delivered.push(packet),
+                ServerAction::Event { peer, event } => {
+                    assert_eq!(peer, self.client_identity.public().id());
+                    self.server_side.events.push(event);
+                }
             }
         }
     }
@@ -195,7 +237,9 @@ impl Pair {
     fn pump(&mut self) {
         for _ in 0..10_000 {
             if let Some(datagram) = self.to_server.pop_front() {
-                let actions = self.server.handle_datagram(&datagram, self.now);
+                let actions = self
+                    .server
+                    .handle_datagram(self.client_address, &datagram, self.now);
                 self.apply_server(actions);
             } else if let Some(datagram) = self.to_client.pop_front() {
                 let actions = self.client.handle_datagram(&datagram, self.now);
@@ -409,7 +453,7 @@ fn lost_confirmation_is_repeated_with_a_fresh_counter() {
     // The client has authenticated the server, but the server has not seen
     // the client's proof, so neither end has a usable session.
     assert_eq!(pair.client.state(), TunnelState::Handshaking);
-    assert_eq!(pair.server.state(), TunnelState::Handshaking);
+    assert_eq!(pair.server_state(), TunnelState::Handshaking);
     assert_eq!(pair.server.pending_handshakes(), 1);
     assert!(
         pair.server_side
@@ -432,7 +476,7 @@ fn lost_confirmation_is_repeated_with_a_fresh_counter() {
     assert_eq!(decode_datagram(keepalives[0]).unwrap().0.counter(), 1);
     assert_eq!(decode_datagram(keepalives[1]).unwrap().0.counter(), 2);
     assert_eq!(pair.client.state(), TunnelState::Established);
-    assert_eq!(pair.server.state(), TunnelState::Established);
+    assert_eq!(pair.server_state(), TunnelState::Established);
     pair.assert_traffic_flows();
 }
 
@@ -447,7 +491,7 @@ fn unconfirmed_session_is_abandoned_at_the_attempt_limit() {
     assert_eq!(pair.client_side.count(Event::HandshakeTimedOut), 1);
     assert_eq!(pair.client.state(), TunnelState::Handshaking);
     // The server gave up on its half long before.
-    assert_eq!(pair.server.state(), TunnelState::Handshaking);
+    assert_eq!(pair.server_state(), TunnelState::Handshaking);
 
     pair.client_side.drop_traffic = false;
     pair.advance(seconds(2));
@@ -462,7 +506,7 @@ fn idle_tunnel_stays_up_on_keepalives() {
     pair.advance(seconds(95));
 
     assert_eq!(pair.client.state(), TunnelState::Established);
-    assert_eq!(pair.server.state(), TunnelState::Established);
+    assert_eq!(pair.server_state(), TunnelState::Established);
     assert_eq!(pair.client_side.events.len(), 1);
     assert_eq!(pair.server_side.events.len(), 1);
 
@@ -511,7 +555,7 @@ fn silent_peer_is_declared_unreachable_and_the_client_reconnects() {
     assert_eq!(pair.client_side.count(Event::PeerUnreachable), 1);
     assert_eq!(pair.server_side.count(Event::PeerUnreachable), 1);
     assert_eq!(pair.client.state(), TunnelState::Reconnecting);
-    assert_eq!(pair.server.state(), TunnelState::Reconnecting);
+    assert_eq!(pair.server_state(), TunnelState::Reconnecting);
 
     // Three probes, each left unanswered.
     assert_eq!(
@@ -531,7 +575,7 @@ fn silent_peer_is_declared_unreachable_and_the_client_reconnects() {
     pair.advance(seconds(10));
 
     assert_eq!(pair.client.state(), TunnelState::Established);
-    assert_eq!(pair.server.state(), TunnelState::Established);
+    assert_eq!(pair.server_state(), TunnelState::Established);
     assert_eq!(
         pair.client_side.events.last(),
         Some(&Event::Established {
@@ -554,7 +598,7 @@ fn session_is_rekeyed_without_interrupting_traffic() {
             "at {second} s"
         );
         assert_eq!(
-            pair.server.state(),
+            pair.server_state(),
             TunnelState::Established,
             "at {second} s"
         );
@@ -608,7 +652,7 @@ fn session_expires_when_it_cannot_be_rekeyed_and_recovers_afterwards() {
     assert_eq!(pair.client_side.count(Event::SessionExpired), 1);
     assert_eq!(pair.server_side.count(Event::SessionExpired), 1);
     assert_eq!(pair.client.state(), TunnelState::Reconnecting);
-    assert_eq!(pair.server.state(), TunnelState::Reconnecting);
+    assert_eq!(pair.server_state(), TunnelState::Reconnecting);
 
     let before = pair.server_side.delivered.len();
 
@@ -664,45 +708,14 @@ fn server_forgets_handshakes_that_are_never_completed() {
 }
 
 #[test]
-fn server_bounds_the_number_of_pending_handshakes() {
-    let mut pair = Pair::new();
-
-    for _ in 0..MAX_PENDING_HANDSHAKES + 8 {
-        let (_, client_hello) = Initiator::start(
-            Arc::clone(&pair.client_identity),
-            Arc::new(pair.server_identity.public().clone()),
-        )
-        .unwrap();
-        let actions = pair.server.handle_datagram(&client_hello, pair.now);
-
-        pair.apply_server(actions);
-    }
-
-    assert_eq!(pair.server.pending_handshakes(), MAX_PENDING_HANDSHAKES);
-    assert_eq!(
-        pair.server_side.sent_of(MessageType::ServerHello).len(),
-        MAX_PENDING_HANDSHAKES
-    );
-
-    // Once the stale ones expire at 10 s there is room for the real client,
-    // whose next retransmission is due at 15 s.
-    pair.to_client.clear();
-    pair.advance(seconds(14));
-
-    assert_eq!(pair.client.state(), TunnelState::Handshaking);
-
-    pair.advance(seconds(1));
-
-    assert_eq!(pair.client.state(), TunnelState::Established);
-}
-
-#[test]
 fn repeated_client_hello_does_not_start_a_second_handshake() {
     let mut pair = Pair::new();
     let client_hello = pair.to_server.front().unwrap().clone();
 
     for _ in 0..3 {
-        let actions = pair.server.handle_datagram(&client_hello, pair.now);
+        let actions = pair
+            .server
+            .handle_datagram(pair.client_address, &client_hello, pair.now);
 
         pair.apply_server(actions);
     }
@@ -739,18 +752,27 @@ fn stray_and_malformed_datagrams_change_nothing() {
 
     for stray in &strays {
         let client_actions = pair.client.handle_datagram(stray, pair.now);
-        let server_actions = pair.server.handle_datagram(stray, pair.now);
+        let server_actions = pair
+            .server
+            .handle_datagram(pair.client_address, stray, pair.now);
 
-        for action in client_actions.iter().chain(&server_actions) {
+        for action in &client_actions {
             assert!(
                 !matches!(action, Action::DeliverPacket(_) | Action::Event(_)),
+                "a stray datagram caused {action:?}"
+            );
+        }
+
+        for action in &server_actions {
+            assert!(
+                matches!(action, ServerAction::SendDatagram { .. }),
                 "a stray datagram caused {action:?}"
             );
         }
     }
 
     assert_eq!(pair.client.state(), TunnelState::Established);
-    assert_eq!(pair.server.state(), TunnelState::Established);
+    assert_eq!(pair.server_state(), TunnelState::Established);
 
     // Replayed hellos left pending handshakes behind; they expire unused.
     pair.to_server.clear();
