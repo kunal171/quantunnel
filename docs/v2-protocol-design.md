@@ -80,7 +80,7 @@ state machine must not treat a peer as authenticated one message too early. The 
 ```text
 private identity file (mode 0600):  X25519 secret (32) || ML-KEM-768 decapsulation key
 public identity file:               X25519 public (32) || ML-KEM-768 encapsulation key (1184)
-identity ID:                        SHA-256("rust_vpn v2 identity" || public identity file)
+identity ID:                        SHA-256("quantunnel v2 identity" || public identity file)
 ```
 
 The identity ID (32 bytes) is what appears in logs, in `keygen` output, and on the wire. Peers
@@ -186,7 +186,7 @@ unambiguous. The optional cookie is deliberately excluded so a cookie retry does
 transcript.
 
 ```text
-h0 = SHA-256("rust_vpn v2 handshake")
+h0 = SHA-256("quantunnel v2 handshake")
 h1 = SHA-256(h0 || I_c || E_c || ek_e)
 h2 = SHA-256(h1 || I_s || E_s || ct_e)
 h3 = SHA-256(h2 || ID_C || ID_S || ct_S)
@@ -204,14 +204,14 @@ so far.
 ```text
 ck0 = h0
 ck1 = HKDF-Extract(salt = ck0, ikm = dh_ee || k_e)
-hk_c   = HKDF-Expand(ck1, "rust_vpn v2 handshake c2s" || h2, 32)     protects ClientAuth
+hk_c   = HKDF-Expand(ck1, "quantunnel v2 handshake c2s" || h2, 32)     protects ClientAuth
 
 ck2 = HKDF-Extract(salt = ck1, ikm = dh_es || k_S)
-hk_s   = HKDF-Expand(ck2, "rust_vpn v2 handshake s2c" || h3, 32)     protects ServerAuth
+hk_s   = HKDF-Expand(ck2, "quantunnel v2 handshake s2c" || h3, 32)     protects ServerAuth
 
 ck3 = HKDF-Extract(salt = ck2, ikm = dh_se || k_C)
-tk_c2s = HKDF-Expand(ck3, "rust_vpn v2 traffic c2s" || h4, 32)
-tk_s2c = HKDF-Expand(ck3, "rust_vpn v2 traffic s2c" || h4, 32)
+tk_c2s = HKDF-Expand(ck3, "quantunnel v2 traffic c2s" || h4, 32)
+tk_s2c = HKDF-Expand(ck3, "quantunnel v2 traffic s2c" || h4, 32)
 ```
 
 `hk_c` and `hk_s` each protect exactly one message, so both use a zero nonce with the frame

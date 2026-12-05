@@ -8,7 +8,7 @@
 //! ```text
 //! private identity (96 bytes):   X25519 secret (32) || ML-KEM-768 seed (64)
 //! public identity (1216 bytes):  X25519 public (32) || ML-KEM-768 encapsulation key (1184)
-//! identity ID (32 bytes):        SHA-256("rust_vpn v2 identity" || public identity)
+//! identity ID (32 bytes):        SHA-256("quantunnel v2 identity" || public identity)
 //! ```
 
 use std::{error::Error, fmt};
@@ -29,7 +29,7 @@ pub const PRIVATE_IDENTITY_LENGTH: usize = X25519_KEY_LENGTH + MLKEM_SEED_LENGTH
 pub const IDENTITY_ID_LENGTH: usize = 32;
 
 /// Separates identity IDs from every other SHA-256 use in the protocol.
-const IDENTITY_ID_DOMAIN: &[u8] = b"rust_vpn v2 identity";
+const IDENTITY_ID_DOMAIN: &[u8] = b"quantunnel v2 identity";
 
 /// Failure while decoding a public identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

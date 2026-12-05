@@ -10,7 +10,7 @@
 //! current transcript hash, so a key is bound to everything exchanged so far.
 //!
 //! ```text
-//! h0 = SHA-256("rust_vpn v2 handshake")                ck0 = h0
+//! h0 = SHA-256("quantunnel v2 handshake")                ck0 = h0
 //! h1 = SHA-256(h0 || I_c || E_c || ek_e)
 //! h2 = SHA-256(h1 || I_s || E_s || ct_e)               ck1 = Extract(ck0, dh_ee || k_e)
 //!     hk_c = Expand(ck1, "…handshake c2s" || h2)       protects ClientAuth
@@ -37,11 +37,11 @@ use super::session_keys::{SESSION_KEY_LENGTH, SessionKeys};
 /// Length of a transcript hash and of a chaining key.
 pub const HASH_LENGTH: usize = 32;
 
-const TRANSCRIPT_DOMAIN: &[u8] = b"rust_vpn v2 handshake";
-const CLIENT_HANDSHAKE_LABEL: &[u8] = b"rust_vpn v2 handshake c2s";
-const SERVER_HANDSHAKE_LABEL: &[u8] = b"rust_vpn v2 handshake s2c";
-const CLIENT_TRAFFIC_LABEL: &[u8] = b"rust_vpn v2 traffic c2s";
-const SERVER_TRAFFIC_LABEL: &[u8] = b"rust_vpn v2 traffic s2c";
+const TRANSCRIPT_DOMAIN: &[u8] = b"quantunnel v2 handshake";
+const CLIENT_HANDSHAKE_LABEL: &[u8] = b"quantunnel v2 handshake c2s";
+const SERVER_HANDSHAKE_LABEL: &[u8] = b"quantunnel v2 handshake s2c";
+const CLIENT_TRAFFIC_LABEL: &[u8] = b"quantunnel v2 traffic c2s";
+const SERVER_TRAFFIC_LABEL: &[u8] = b"quantunnel v2 traffic s2c";
 
 /// A key that protects exactly one handshake message.
 ///
@@ -361,11 +361,11 @@ mod tests {
     fn transcript_hashes_match_known_answers() {
         assert_eq!(
             ephemeral_stage(Tweak::None).transcript_hash(),
-            hex("dcd6ea23161e3304bd09f9d462530db961a348d91207fa757a16879e62ac1375")
+            hex("2a10793f6bc7608ee808501ac17845debb29391fc46f958ff8e14599c7e77f81")
         );
         assert_eq!(
             server_stage(Tweak::None).transcript_hash(),
-            hex("eb9514acb51c565b89c811950d3b9c046f38cce5e4219c54390bd00b87b8c5d8")
+            hex("0a9c79a322a00cb16b73a7dfcb7eaaca2a8c1bf4de1f4faec8f51cd8a4937d1e")
         );
     }
 
@@ -373,11 +373,11 @@ mod tests {
     fn handshake_keys_match_known_answers() {
         assert_eq!(
             ephemeral_stage(Tweak::None).client_auth_key().as_bytes(),
-            &hex("4b80fc40df344c72f1041eb902b49fd53fe3668cb77875d18c68e773e3884427")
+            &hex("d8649c86ab3cba89dc9533e3fe335f34c7d3a71f7d37486ed39f1ca13d03e85e")
         );
         assert_eq!(
             server_stage(Tweak::None).server_auth_key().as_bytes(),
-            &hex("583bf7af8093ba9b33d946ee3e6a59dff7007e78ecb68ad36ff5e05b4ac196d7")
+            &hex("b73d8ea210f20b54ff87a9a78d180686f54ab0d21704dc5f2c4bef410782f992")
         );
     }
 
@@ -387,11 +387,11 @@ mod tests {
 
         assert_eq!(
             keys.client_to_server(),
-            &hex("5fa73921bc9d22b52e6af86f2ce317012468869ee06aa026c1be183e89cde4f3")
+            &hex("dbcf4ff40dc37d24e4fa0de6fa2f87711a54c54ccb8a00fc9a47d99cce42bb33")
         );
         assert_eq!(
             keys.server_to_client(),
-            &hex("315ed74f2352c30fff0a40ecda9ddc15e7feca91cd0af70cf71266fc41bc195a")
+            &hex("82f01c6a075496d1db922472559e7fdf34a619a1cfe78b8e6ef1616d2db63660")
         );
     }
 
