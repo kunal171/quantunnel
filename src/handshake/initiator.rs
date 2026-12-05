@@ -12,7 +12,17 @@ use crate::crypto::schedule::{HandshakeStart, ServerProven};
 use crate::crypto::session_keys::SessionRole;
 use crate::crypto::traffic::traffic_pair;
 use crate::wire::header::{Header, MessageType, UNASSIGNED_RECEIVER_ID, decode_datagram};
-use crate::wire::messages::{ClientAuthBody, ClientHello, ServerAuthBody, ServerHello};
+use crate::wire::messages::{
+    ClientAuthBody, ClientHello, CookieReply, ServerAuthBody, ServerHello,
+};
+
+/// Distinct cookies one handshake will adopt.
+///
+/// CookieReply is not authenticated either. Each one the client adopts makes
+/// it send a ClientHello, so the number is bounded; a client that runs out
+/// keeps retransmitting with the last cookie and starts over when the attempt
+/// times out.
+pub const MAX_COOKIES: usize = 4;
 
 /// Distinct ServerHello messages one handshake will answer.
 ///
@@ -64,6 +74,7 @@ pub struct Initiator {
     hello: ClientHello,
     client_hello: Vec<u8>,
     attempts: Vec<Attempt>,
+    cookies_adopted: usize,
     finished: bool,
 }
 
@@ -101,6 +112,7 @@ impl Initiator {
                 hello,
                 client_hello: client_hello.clone(),
                 attempts: Vec::new(),
+                cookies_adopted: 0,
                 finished: false,
             },
             client_hello,
@@ -119,8 +131,9 @@ impl Initiator {
 
     /// Returns the datagrams to send again when no progress was made.
     ///
-    /// Before any ServerHello this is the ClientHello; afterwards it is every
-    /// ClientAuth sent so far. A finished handshake has nothing to resend.
+    /// Before any ServerHello this is the ClientHello, with the cookie if the
+    /// server asked for one; afterwards it is every ClientAuth sent so far. A
+    /// finished handshake has nothing to resend.
     pub fn retransmit(&self) -> Vec<Vec<u8>> {
         if self.finished {
             Vec::new()
@@ -152,8 +165,43 @@ impl Initiator {
         match header.message_type() {
             MessageType::ServerHello => self.on_server_hello(&header, payload),
             MessageType::ServerAuth => self.on_server_auth(&header, payload),
+            MessageType::CookieReply => self.on_cookie_reply(&header, payload),
             other => Err(IgnoreReason::UnexpectedMessage(other)),
         }
+    }
+
+    /// Repeats the ClientHello with the cookie the server asked for.
+    ///
+    /// The cookie is not part of the handshake transcript, so the ephemeral
+    /// keys and everything derived from them stay as they are.
+    fn on_cookie_reply(
+        &mut self,
+        header: &Header,
+        payload: &[u8],
+    ) -> Result<InitiatorEvent, IgnoreReason> {
+        check_handshake_header(header, self.local_receiver_id)?;
+
+        let cookie = CookieReply::decode(payload)?.cookie;
+
+        // The retransmission timer already resends the hello with this
+        // cookie; answering every repeat would let one reply trigger many.
+        if self.hello.cookie == Some(cookie) {
+            return Err(IgnoreReason::RepeatedCookie);
+        }
+
+        if self.cookies_adopted >= MAX_COOKIES {
+            return Err(IgnoreReason::TooManyCookies);
+        }
+
+        self.cookies_adopted += 1;
+        self.hello.cookie = Some(cookie);
+        self.client_hello = plain_handshake_datagram(
+            MessageType::ClientHello,
+            UNASSIGNED_RECEIVER_ID,
+            &self.hello.encode(),
+        );
+
+        Ok(InitiatorEvent::Send(self.client_hello.clone()))
     }
 
     fn on_server_hello(

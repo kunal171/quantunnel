@@ -95,7 +95,7 @@ supports it, otherwise in expanded form.
 ```text
  0      version = 2
  1      message type
- 2..6   receiver ID   (the ID the *recipient* chose; 0 only in ClientHello and CookieReply)
+ 2..6   receiver ID   (the ID the *recipient* chose; 0 only in ClientHello)
  6..14  counter       (0 in handshake messages; starts at 1 for traffic)
 14..16  payload length
 ```
@@ -135,6 +135,10 @@ rejected before use.
 | CookieReply | cookie (32) | 32 | 48 |
 
 A full handshake is four datagrams and about 4.6 KB.
+
+CookieReply carries the client's `I_c` as its receiver ID, like every other reply, so a client
+drops one that was not provoked by its own hello. The cookie is not part of the transcript: the
+hello with and without it lead to the same keys.
 
 ## Handshake
 
@@ -300,6 +304,11 @@ configuration.
   load* and answers a hello that lacks a valid cookie with CookieReply instead of ServerHello.
 - A cookie is `HMAC-SHA-256(rotating secret, source IP || source port)`. It proves the sender can
   receive at its claimed address, which stops spoofed-source floods from filling the table.
+- The secret is replaced every 120 s and the one before it stays valid for one more period, so a
+  cookie works for between two and four minutes.
+- CookieReply is not authenticated. A client adopts at most four distinct cookies per handshake
+  attempt and ignores a repeat of the one it is already sending, so a forged reply costs the
+  client at most a few extra hellos and a delay; it cannot complete or redirect a handshake.
 - Handshake messages for an unknown receiver ID, with a wrong length, or failing AEAD are dropped
   before any expensive operation where possible.
 - Per-source-address rate limiting of hellos is added with the multi-peer server.

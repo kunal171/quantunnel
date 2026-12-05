@@ -13,6 +13,10 @@
 //! own no socket and no clock, so the caller decides when to retransmit and
 //! when to give up, and every transition can be tested in memory.
 //!
+//! A server that is short of room for new handshakes answers a ClientHello
+//! with a CookieReply first; the client repeats its hello with the cookie,
+//! which proves it receives at the address it sends from. See `cookie`.
+//!
 //! Three rules hold in every state:
 //!
 //! - A datagram that is malformed, misaddressed, unauthenticated, or simply
@@ -37,11 +41,14 @@ use crate::wire::header::{
 };
 use crate::wire::messages::InvalidLength;
 
+/// Proof of address ownership demanded by a loaded server.
+pub mod cookie;
 /// The client side of the handshake.
 pub mod initiator;
 /// The server side of the handshake.
 pub mod responder;
 
+pub use cookie::CookieJar;
 pub use initiator::{Initiator, InitiatorEvent};
 pub use responder::{AcceptError, Responder, ResponderEvent};
 
@@ -70,6 +77,10 @@ pub enum IgnoreReason {
     DifferentHandshake,
     /// The client already answered as many distinct ServerHellos as it allows.
     TooManyServerHellos,
+    /// The client is already sending this cookie.
+    RepeatedCookie,
+    /// The client already accepted as many distinct cookies as it allows.
+    TooManyCookies,
     /// The handshake already completed.
     Finished,
 }
@@ -94,6 +105,8 @@ impl fmt::Display for IgnoreReason {
             Self::TooManyServerHellos => {
                 write!(formatter, "too many distinct ServerHello messages")
             }
+            Self::RepeatedCookie => write!(formatter, "cookie is already in use"),
+            Self::TooManyCookies => write!(formatter, "too many distinct cookies"),
             Self::Finished => write!(formatter, "handshake already finished"),
         }
     }
