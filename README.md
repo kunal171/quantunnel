@@ -46,6 +46,26 @@ vpn_tunnel <client|server> <tun-address> <bind-address> <peer-address> \
 `--full-tunnel` is client-only. `--dns` requires it and routes all DNS names through `rvpn0`.
 Server forwarding and NAT remain separate requirements.
 
+## Layout
+
+```text
+src/
+  wire/        frame header, message types, encoding and validation
+  crypto/      identities, key agreement, key derivation, packet protection, replay, sessions
+  handshake/   messages, state transitions, framing, UDP exchange with retransmission
+  net/         inner IPv4 packets, CIDR networks, full-tunnel route plan, transport constants
+  tunnel/      keepalive semantics, liveness tracking, lifecycle states, outbound messages
+  platform/    Linux routes and systemd-resolved DNS policy
+  runtime/     command-line options, worker threads, receive loop, reconnect supervisor
+  learning/    teaching-only modular arithmetic and toy Diffie-Hellman
+  bin/         vpn_tunnel, vpn_keygen, and three diagnostic binaries
+```
+
+Only `platform/` runs external commands, and only `runtime/` owns sockets, threads, and the TUN
+device. Everything else is pure logic with unit tests.
+
 ## Documentation
 
 See [`docs/`](docs/) for protocol, cryptography, routing, lifecycle, and verification details.
+The planned post-quantum protocol and multi-peer server are described in
+[`docs/v2-roadmap.md`](docs/v2-roadmap.md).

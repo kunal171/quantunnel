@@ -56,7 +56,7 @@ Without this check, the client could send an inner packet with any source, for e
 
 The client must allow the whole LAN because NAT rewrites only the destination of a reply. A reply from the LAN host still has source `10.200.4.2`.
 
-Networks are written in CIDR notation and parsed by `Ipv4Cidr` in `src/cidr.rs`. Membership is one mask and one comparison: `address & mask == network`, where the mask has the first *prefix-length* bits set. The parser rejects a missing prefix, an invalid address, a prefix above 32, and a network address with host bits set, such as `10.200.4.7/24`. `/0` is handled without overflowing the shift.
+Networks are written in CIDR notation and parsed by `Ipv4Cidr` in `src/net/cidr.rs`. Membership is one mask and one comparison: `address & mask == network`, where the mask has the first *prefix-length* bits set. The parser rejects a missing prefix, an invalid address, a prefix above 32, and a network address with host bits set, such as `10.200.4.7/24`. `/0` is handled without overflowing the shift.
 
 Because the check decodes IPv4 headers, inner IPv6 packets are now dropped. The kernel's background IPv6 traffic appears in the log as `unsupported IP version 6`.
 
