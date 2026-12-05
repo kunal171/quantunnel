@@ -1,7 +1,7 @@
 //! What one tunnel process is told to do.
 //!
 //! `Config` is a plain value. A program that embeds the tunnel can build
-//! one in code; the `rvpn` binary builds one from a TOML file with
+//! one in code; the `quantunnel` binary builds one from a TOML file with
 //! `Config::load`. Either way `Config::validate` applies the same rules
 //! before a socket or a device is opened, and every error names the key
 //! that caused it.
@@ -15,7 +15,7 @@ use crate::net::cidr::{Ipv4Cidr, Ipv4Interface};
 mod file;
 
 /// Interface name used when a configuration does not choose one.
-pub const DEFAULT_INTERFACE_NAME: &str = "rvpn0";
+pub const DEFAULT_INTERFACE_NAME: &str = "qtun0";
 
 /// Longest interface name Linux accepts, not counting the terminator.
 pub const MAX_INTERFACE_NAME_LENGTH: usize = 15;

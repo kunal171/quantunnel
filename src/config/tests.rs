@@ -35,7 +35,7 @@ allowed_ips = ["10.210.0.2/32"]
 "#;
 
 fn parse(text: &str) -> Result<Config, ConfigError> {
-    Config::from_toml(text, Path::new("/etc/rvpn"))
+    Config::from_toml(text, Path::new("/etc/quantunnel"))
 }
 
 /// Returns the key and reason of an `Invalid` error.
@@ -78,7 +78,7 @@ fn example_files_are_valid() {
     assert_eq!(client(&client_config).dns, [Ipv4Addr::new(10, 210, 0, 1)]);
     assert_eq!(server(&server_config).peers[0].name, "laptop");
     assert_eq!(server(&server_config).peers[1].name, "phone");
-    assert_eq!(server_config.interface.name, "rvpn0");
+    assert_eq!(server_config.interface.name, "qtun0");
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn minimal_client_gets_defaults() {
     let config = parse(CLIENT).unwrap();
 
     assert_eq!(config.role.label(), "client");
-    assert_eq!(config.interface.name, "rvpn0");
+    assert_eq!(config.interface.name, "qtun0");
     assert_eq!(config.interface.address.to_string(), "10.210.0.2/24");
     assert_eq!(config.interface.listen, address("0.0.0.0:0"));
     assert_eq!(
@@ -122,21 +122,22 @@ fn relative_paths_start_at_the_configuration_directory() {
 
     assert_eq!(
         config.interface.private_key,
-        PathBuf::from("/etc/rvpn/client.key")
+        PathBuf::from("/etc/quantunnel/client.key")
     );
     assert_eq!(
         client(&config).server.public_key,
-        PathBuf::from("/etc/rvpn/server.pub")
+        PathBuf::from("/etc/quantunnel/server.pub")
     );
 }
 
 #[test]
 fn absolute_paths_are_kept() {
-    let config = parse(&CLIENT.replace("\"client.key\"", "\"/var/lib/rvpn/client.key\"")).unwrap();
+    let config =
+        parse(&CLIENT.replace("\"client.key\"", "\"/var/lib/quantunnel/client.key\"")).unwrap();
 
     assert_eq!(
         config.interface.private_key,
-        PathBuf::from("/var/lib/rvpn/client.key")
+        PathBuf::from("/var/lib/quantunnel/client.key")
     );
 }
 
@@ -252,7 +253,14 @@ fn malformed_values_name_their_key() {
 
 #[test]
 fn interface_name_must_be_one_linux_accepts() {
-    for name in ["", "sixteen-chars-xx", "rvpn 0", "rvpn/0", "..", "ünï"] {
+    for name in [
+        "",
+        "sixteen-chars-xx",
+        "quantunnel 0",
+        "quantunnel/0",
+        "..",
+        "ünï",
+    ] {
         let text = CLIENT.replace(
             "role = \"client\"",
             &format!("role = \"client\"\nname = {name:?}"),
@@ -408,7 +416,7 @@ fn a_server_takes_any_number_of_peers() {
     let names: Vec<&str> = peers.iter().map(|peer| peer.name.as_str()).collect();
 
     assert_eq!(names, ["laptop", "phone", "tablet"]);
-    assert_eq!(peers[1].public_key, Path::new("/etc/rvpn/other.pub"));
+    assert_eq!(peers[1].public_key, Path::new("/etc/quantunnel/other.pub"));
     assert_eq!(peers[2].allowed_ips.len(), 2);
 }
 
@@ -444,7 +452,7 @@ fn a_server_peer_has_no_endpoint() {
 fn a_configuration_built_in_code_is_validated_the_same_way() {
     let mut config = Config {
         interface: InterfaceConfig {
-            name: "rvpn0".to_owned(),
+            name: "qtun0".to_owned(),
             address: "10.210.0.1/24".parse().unwrap(),
             private_key: PathBuf::from("server.key"),
             listen: address("0.0.0.0:51820"),
@@ -469,7 +477,7 @@ fn a_configuration_built_in_code_is_validated_the_same_way() {
 
     let client = Config {
         interface: InterfaceConfig {
-            name: "rvpn0".to_owned(),
+            name: "qtun0".to_owned(),
             address: "10.210.0.2/24".parse().unwrap(),
             private_key: PathBuf::from("client.key"),
             listen: address("0.0.0.0:0"),
@@ -493,10 +501,14 @@ fn a_configuration_built_in_code_is_validated_the_same_way() {
 
 #[test]
 fn loading_a_missing_file_names_the_file() {
-    let error = Config::load(Path::new("/nonexistent/rvpn/tunnel.toml")).unwrap_err();
+    let error = Config::load(Path::new("/nonexistent/quantunnel/tunnel.toml")).unwrap_err();
 
     assert!(matches!(error, ConfigError::Read { .. }));
-    assert!(error.to_string().contains("/nonexistent/rvpn/tunnel.toml"));
+    assert!(
+        error
+            .to_string()
+            .contains("/nonexistent/quantunnel/tunnel.toml")
+    );
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Discovers the existing Linux route to the VPN transport peer.
 //!
 //! Discovery must happen before full-tunnel routes are installed; otherwise
-//! Linux could report `rvpn0` as the route to the VPN server itself.
+//! Linux could report `qtun0` as the route to the VPN server itself.
 
 use std::{error::Error, fmt, io, net::Ipv4Addr, process::Command};
 
@@ -137,10 +137,10 @@ mod tests {
 
     #[test]
     fn parses_a_directly_connected_route() {
-        let route = parse_route_get("10.200.3.2 dev rvpnr-c src 10.200.3.1").unwrap();
+        let route = parse_route_get("10.200.3.2 dev qtunr-c src 10.200.3.1").unwrap();
 
         assert_eq!(route.gateway(), None);
-        assert_eq!(route.interface(), "rvpnr-c");
+        assert_eq!(route.interface(), "qtunr-c");
     }
 
     #[test]

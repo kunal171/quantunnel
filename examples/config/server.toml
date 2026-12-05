@@ -1,7 +1,7 @@
 # A server for several clients.
 #
 # Create the keys with:
-#   rvpn keygen server.key server.pub
+#   quantunnel keygen server.key server.pub
 # and give server.pub to every client.
 #
 # A peer has no address here. The server learns where each client is when it

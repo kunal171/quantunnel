@@ -1,7 +1,7 @@
-//! The `rvpn` command-line program.
+//! The `quantunnel` command-line program.
 //!
 //! This file only parses arguments, installs a logger, and prints results.
-//! Everything it does is a call into the `rust_vpn` library.
+//! Everything it does is a call into the `quantunnel` library.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -9,20 +9,20 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use log::{Level, LevelFilter, Log, Metadata, Record};
-use rust_vpn::config::{Config, RoleConfig};
-use rust_vpn::crypto::identity::PrivateIdentity;
-use rust_vpn::runtime::key_files::{load_public_identity, write_identity};
-use rust_vpn::runtime::{self, RunError, shutdown};
+use quantunnel::config::{Config, RoleConfig};
+use quantunnel::crypto::identity::PrivateIdentity;
+use quantunnel::runtime::key_files::{load_public_identity, write_identity};
+use quantunnel::runtime::{self, RunError, shutdown};
 
 /// A post-quantum VPN tunnel.
 #[derive(Parser)]
-#[command(name = "rvpn", version, about)]
+#[command(name = "quantunnel", version, about)]
 struct Cli {
     /// How much to log: off, error, warn, info, debug, or trace.
     #[arg(
         long,
         global = true,
-        env = "RVPN_LOG",
+        env = "QUANTUNNEL_LOG",
         value_name = "LEVEL",
         default_value = "info"
     )]
@@ -43,7 +43,7 @@ enum Command {
     },
     /// Print the identity ID of a public key file.
     Id {
-        /// A public key file written by `rvpn keygen`.
+        /// A public key file written by `quantunnel keygen`.
         public_key: PathBuf,
     },
     /// Check a configuration file and its keys without starting anything.

@@ -1,6 +1,6 @@
-//! Runs the built `rvpn` binary the way a user would.
+//! Runs the built `quantunnel` binary the way a user would.
 //!
-//! `rvpn up` needs privileges and is not exercised here beyond the point
+//! `quantunnel up` needs privileges and is not exercised here beyond the point
 //! where it would create the interface.
 
 use std::fs;
@@ -17,7 +17,7 @@ impl TempDir {
         static NEXT: AtomicU32 = AtomicU32::new(0);
 
         let path = std::env::temp_dir().join(format!(
-            "rust_vpn-cli-{}-{}",
+            "quantunnel-cli-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -38,12 +38,12 @@ impl Drop for TempDir {
     }
 }
 
-fn rvpn(arguments: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rvpn"))
+fn quantunnel(arguments: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_quantunnel"))
         .args(arguments)
-        .env_remove("RVPN_LOG")
+        .env_remove("QUANTUNNEL_LOG")
         .output()
-        .expect("rvpn should run")
+        .expect("quantunnel should run")
 }
 
 fn stdout(output: &Output) -> String {
@@ -60,11 +60,11 @@ fn text(path: &Path) -> &str {
 
 /// Runs a command that must succeed and returns what it printed.
 fn succeed(arguments: &[&str]) -> String {
-    let output = rvpn(arguments);
+    let output = quantunnel(arguments);
 
     assert!(
         output.status.success(),
-        "rvpn {arguments:?} failed: {}",
+        "quantunnel {arguments:?} failed: {}",
         stderr(&output)
     );
 
@@ -73,12 +73,12 @@ fn succeed(arguments: &[&str]) -> String {
 
 /// Runs a command that must fail and returns its error message.
 fn fail(arguments: &[&str]) -> String {
-    let output = rvpn(arguments);
+    let output = quantunnel(arguments);
 
     assert_eq!(
         output.status.code(),
         Some(1),
-        "rvpn {arguments:?} should exit with 1; stdout: {}",
+        "quantunnel {arguments:?} should exit with 1; stdout: {}",
         stdout(&output)
     );
 
@@ -195,7 +195,7 @@ fn check_accepts_matching_client_and_server_configurations() {
         "{client_report}"
     );
     assert!(
-        client_report.contains("rvpn0 10.210.0.2/24"),
+        client_report.contains("qtun0 10.210.0.2/24"),
         "{client_report}"
     );
     assert!(
@@ -217,7 +217,7 @@ fn check_works_with_a_relative_configuration_path() {
 
     provision(&directory);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_rvpn"))
+    let output = Command::new(env!("CARGO_BIN_EXE_quantunnel"))
         .args(["check", "client.toml"])
         .current_dir(&directory.0)
         .output()
@@ -389,12 +389,14 @@ fn help_lists_every_command_and_bad_usage_exits_with_2() {
         assert!(help.contains(command), "{help}");
     }
 
-    assert_eq!(rvpn(&[]).status.code(), Some(2));
-    assert_eq!(rvpn(&["frobnicate"]).status.code(), Some(2));
-    assert_eq!(rvpn(&["keygen", "only-one"]).status.code(), Some(2));
+    assert_eq!(quantunnel(&[]).status.code(), Some(2));
+    assert_eq!(quantunnel(&["frobnicate"]).status.code(), Some(2));
+    assert_eq!(quantunnel(&["keygen", "only-one"]).status.code(), Some(2));
     assert_eq!(
-        rvpn(&["--log-level", "loud", "id", "x"]).status.code(),
+        quantunnel(&["--log-level", "loud", "id", "x"])
+            .status
+            .code(),
         Some(2)
     );
-    assert!(succeed(&["--version"]).starts_with("rvpn "));
+    assert!(succeed(&["--version"]).starts_with("quantunnel "));
 }

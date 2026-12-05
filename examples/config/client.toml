@@ -1,12 +1,12 @@
 # A client that sends all IPv4 traffic and DNS through the tunnel.
 #
 # Create the keys with:
-#   rvpn keygen client.key client.pub
+#   quantunnel keygen client.key client.pub
 # and give client.pub to the server's administrator.
 
 [interface]
 role        = "client"
-name        = "rvpn0"            # optional; rvpn0 is the default
+name        = "qtun0"            # optional; qtun0 is the default
 address     = "10.210.0.2/24"    # this host inside the tunnel
 private_key = "client.key"       # relative paths start at this file's directory
 # listen    = "0.0.0.0:0"        # optional; the system picks a port by default
