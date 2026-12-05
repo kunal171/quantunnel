@@ -69,3 +69,4 @@ error: interface.address: 10.210.0.0 is the network or broadcast address of 10.2
 
 - Send *all* traffic through the tunnel: [Full tunnel, DNS, and the kill switch](full-tunnel.md).
 - Let clients reach the internet through the server: [Running a server](server.md).
+- Start the tunnel at boot and keep it running: [Running as a service](systemd.md).

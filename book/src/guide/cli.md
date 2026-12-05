@@ -18,6 +18,9 @@ quantunnel kill-switch off
 
 Global option: `--log-level <LEVEL>`, or the `QUANTUNNEL_LOG` environment variable.
 
+When `NOTIFY_SOCKET` is set, as it is for a `systemd` `Type=notify` service, `up` reports
+readiness and status there; see [Running as a service](systemd.md).
+
 Exit status is `0` on success, `1` on an error, and `2` on a usage error. Errors are one line on
 standard error starting with `error:`.
 

@@ -19,6 +19,9 @@ sudo install -m 0755 quantunnel-*/quantunnel /usr/local/bin/
 quantunnel --version
 ```
 
+The archive also holds `systemd/quantunnel@.service`, for [running the tunnel as a
+service](systemd.md).
+
 ## From source
 
 You need a stable Rust toolchain.
@@ -29,6 +32,8 @@ cd quantunnel
 cargo build --release
 sudo install -m 0755 target/release/quantunnel /usr/local/bin/
 ```
+
+The unit file is in `packaging/systemd/`.
 
 ## As a dependency
 
