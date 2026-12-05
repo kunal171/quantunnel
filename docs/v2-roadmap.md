@@ -13,7 +13,7 @@ do while the codebase is small.
 | Phase | Deliverable | Breaks v1 wire format |
 |---:|---|---|
 | 15 | Groundwork (done): flat `src/` grouped into modules, runtime moved out of the binary into `src/runtime/`, CI workflow | no |
-| 16 | Post-quantum crypto: X25519 + ML-KEM-768 wrappers, v2 identities and key files, key schedule with known-answer tests | no (additive) |
+| 16 | Post-quantum crypto (done): X25519 + ML-KEM-768 wrappers, v2 identities and key files, key schedule with known-answer tests | no (additive) |
 | 17 | v2 handshake: wire codecs and in-memory client and server state machines, tested on a simulated lossy network | no (additive) |
 | 18 | Client and single-peer server run v2 on an async event loop: retransmission timers, rekeying, v1 removed, levelled logging | **yes** |
 | 19 | Configuration file and the single `rvpn` binary with subcommands | no |

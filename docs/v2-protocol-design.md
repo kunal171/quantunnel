@@ -53,9 +53,9 @@ Ed25519 and the `ed25519-dalek` dependency are removed. ChaCha20-Poly1305 with a
 SHA-256 are kept: Grover's algorithm halves their effective strength, which still leaves at least
 128 bits.
 
-`ml-kem` compatibility with the project's current RustCrypto dependency generation
-(`rand_core` 0.10, `hybrid-array` 0.4) and its exact key-serialisation API must be confirmed in
-the first implementation slice, before any dependent code is written.
+`ml-kem` 0.3.4 was confirmed in phase 16 to build against the project's current RustCrypto
+dependency generation (`rand_core` 0.10, `hybrid-array` 0.4) and to support seed-based private
+keys.
 
 ## Decision D1: how peers authenticate
 
