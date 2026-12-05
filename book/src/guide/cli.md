@@ -1,0 +1,34 @@
+# Command line
+
+```text
+quantunnel keygen <private-key-file> <public-key-file>
+quantunnel id <public-key-file>
+quantunnel check <config-file>
+quantunnel up <config-file>
+quantunnel kill-switch off
+```
+
+| Command | What it does | Needs root |
+|---|---|---|
+| `keygen` | Creates a new identity. Refuses to overwrite a file. The private file is written with mode `0600`. | no |
+| `id` | Prints the identity ID of a public key file | no |
+| `check` | Validates a configuration and every key file it names, and prints a summary | no |
+| `up` | Runs the tunnel until `SIGINT` or `SIGTERM`, then undoes every system change | yes |
+| `kill-switch off` | Removes a kill switch left behind by a client that did not stop cleanly | yes |
+
+Global option: `--log-level <LEVEL>`, or the `QUANTUNNEL_LOG` environment variable.
+
+Exit status is `0` on success, `1` on an error, and `2` on a usage error. Errors are one line on
+standard error starting with `error:`.
+
+## What `check` prints
+
+```text
+configuration ok: laptop.toml
+role       client
+interface  qtun0 10.210.0.2/24, UDP 0.0.0.0:0
+identity   9bff07d4…
+peer       server 097ba05a… at 203.0.113.10:51820, allowed 0.0.0.0/0
+routing    full tunnel on, DNS 10.210.0.1
+firewall   kill switch on, IPv6 blocked
+```

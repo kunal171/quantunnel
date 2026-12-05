@@ -1,0 +1,10 @@
+[book]
+title = "Quantunnel"
+description = "A post-quantum VPN for Linux and a Rust library for building private networks"
+language = "en"
+src = "src"
+
+[output.html]
+git-repository-url = "https://github.com/kunal171/quantunnel"
+edit-url-template = "https://github.com/kunal171/quantunnel/edit/master/book/{path}"
+site-url = "/quantunnel/"
