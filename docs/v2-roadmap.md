@@ -20,6 +20,7 @@ do while the codebase is small.
 | 20 | Multi-peer server (done): unconnected socket, peer and session tables, allowed-IP routing, cookies, per-address rate limit, roaming | no |
 | 21 | Kill switch and IPv6 blocking (done): `nftables` kill switch that survives a crash, `allow_lan`, IPv6 block for every full tunnel, `quantunnel kill-switch off`, namespace end-to-end script | no |
 | 22 | Daemon mode (done): `Type=notify` unit template, `sd_notify` readiness and status without a dependency, reduced capability set, end-to-end check of the notifications | no |
+| 23 | Operations (done): `systemd` watchdog, queries into the event loop, status socket with `quantunnel status` | no |
 
 Each phase keeps the existing workflow: a `phase/N-name` branch, a closing document in `docs/`,
 and all four quality checks passing before merge.
@@ -54,5 +55,6 @@ set, and whether a fragmentation layer is needed.
 
 ## Out of scope
 
-Inner IPv6, more than one server per client, dynamic address assignment, a status socket, non-Linux
-platforms, the backend API, and the website. These follow the multi-peer server.
+Inner IPv6, more than one server per client, dynamic address assignment, non-Linux platforms, a
+management API that changes a running tunnel, the backend API, and the website. The status socket
+from this list was built in phase 23.
