@@ -1,0 +1,385 @@
+//! What one tunnel process is told to do.
+//!
+//! [`Config`] is a plain value. A program that embeds the tunnel can build
+//! one in code; the `rvpn` binary builds one from a TOML file with
+//! [`Config::load`]. Either way [`Config::validate`] applies the same rules
+//! before a socket or a device is opened, and every error names the key
+//! that caused it.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::{error::Error, fmt, io};
+
+use crate::net::cidr::{Ipv4Cidr, Ipv4Interface};
+
+mod file;
+
+/// Interface name used when a configuration does not choose one.
+pub const DEFAULT_INTERFACE_NAME: &str = "rvpn0";
+
+/// Longest interface name Linux accepts, not counting the terminator.
+pub const MAX_INTERFACE_NAME_LENGTH: usize = 15;
+
+/// Why a configuration could not be used.
+#[derive(Debug)]
+pub enum ConfigError {
+    /// The configuration file could not be read.
+    Read {
+        /// File that was being read.
+        path: PathBuf,
+        /// What the operating system reported.
+        source: io::Error,
+    },
+    /// The file is not valid TOML or has a key this version does not know.
+    Syntax(String),
+    /// A value is missing, malformed, or conflicts with another.
+    Invalid {
+        /// The offending key, such as `interface.address` or `peer[1].name`.
+        key: String,
+        /// What is wrong with it.
+        reason: String,
+    },
+}
+
+impl ConfigError {
+    pub(crate) fn invalid(key: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self::Invalid {
+            key: key.into(),
+            reason: reason.into(),
+        }
+    }
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read { path, source } => {
+                write!(formatter, "could not read {}: {source}", path.display())
+            }
+            Self::Syntax(message) => write!(formatter, "{message}"),
+            Self::Invalid { key, reason } => write!(formatter, "{key}: {reason}"),
+        }
+    }
+}
+
+impl Error for ConfigError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Read { source, .. } => Some(source),
+            Self::Syntax(_) | Self::Invalid { .. } => None,
+        }
+    }
+}
+
+/// The complete configuration of one tunnel process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    /// The local interface, identity, and UDP socket.
+    pub interface: InterfaceConfig,
+    /// Whether this process is a client or a server, and its peers.
+    pub role: RoleConfig,
+}
+
+/// The local end of the tunnel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceConfig {
+    /// Name of the network interface to create.
+    pub name: String,
+    /// Address of this host inside the tunnel, with its network size.
+    pub address: Ipv4Interface,
+    /// File holding this host's private identity.
+    pub private_key: PathBuf,
+    /// Local UDP address to bind.
+    pub listen: SocketAddr,
+}
+
+/// The two kinds of tunnel process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoleConfig {
+    /// Initiates handshakes with one server.
+    Client(ClientConfig),
+    /// Answers handshakes from configured peers.
+    Server(ServerConfig),
+}
+
+impl RoleConfig {
+    /// Returns `"client"` or `"server"`.
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::Client(_) => "client",
+            Self::Server(_) => "server",
+        }
+    }
+}
+
+/// What a client needs beyond its interface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientConfig {
+    /// The one server this client connects to.
+    pub server: RemoteServer,
+    /// Route every IPv4 destination through the tunnel.
+    pub full_tunnel: bool,
+    /// Resolvers that receive every DNS query through the tunnel.
+    pub dns: Vec<Ipv4Addr>,
+}
+
+/// The server as a client sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteServer {
+    /// File holding the server's pinned public identity.
+    pub public_key: PathBuf,
+    /// UDP address of the server.
+    pub endpoint: SocketAddr,
+    /// Inner source networks the server may send from.
+    pub allowed_ips: Vec<Ipv4Cidr>,
+}
+
+/// What a server needs beyond its interface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerConfig {
+    /// Every peer allowed to connect.
+    pub peers: Vec<PeerConfig>,
+}
+
+/// One client as a server sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerConfig {
+    /// A label for logs; unique among the server's peers.
+    pub name: String,
+    /// File holding the peer's pinned public identity.
+    pub public_key: PathBuf,
+    /// Inner source networks this peer may send from.
+    pub allowed_ips: Vec<Ipv4Cidr>,
+    /// UDP address the peer connects from.
+    ///
+    /// Required for now: until the multi-peer server arrives, a server talks
+    /// to one fixed address.
+    pub endpoint: Option<SocketAddr>,
+}
+
+/// Rejects an endpoint nobody could send a datagram to.
+fn validate_endpoint(key: &str, endpoint: SocketAddr) -> Result<(), ConfigError> {
+    if endpoint.port() == 0 {
+        return Err(ConfigError::invalid(key, "port 0 is not a destination"));
+    }
+
+    if endpoint.ip().is_unspecified() {
+        return Err(ConfigError::invalid(
+            key,
+            format!("{} is not a destination address", endpoint.ip()),
+        ));
+    }
+
+    Ok(())
+}
+
+fn validate_allowed_ips(key: &str, allowed_ips: &[Ipv4Cidr]) -> Result<(), ConfigError> {
+    if allowed_ips.is_empty() {
+        return Err(ConfigError::invalid(
+            key,
+            "at least one network is required; with none, every inner packet from the peer \
+             would be dropped",
+        ));
+    }
+
+    Ok(())
+}
+
+/// Requires the local socket and the remote address to be the same IP version.
+fn validate_same_family(
+    key: &str,
+    listen: SocketAddr,
+    endpoint: SocketAddr,
+) -> Result<(), ConfigError> {
+    if listen.is_ipv4() != endpoint.is_ipv4() {
+        return Err(ConfigError::invalid(
+            key,
+            format!("{endpoint} and interface.listen {listen} must both be IPv4 or both be IPv6"),
+        ));
+    }
+
+    Ok(())
+}
+
+impl InterfaceConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        let name = &self.name;
+        let acceptable = |character: char| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
+        };
+
+        if name.is_empty() || name.len() > MAX_INTERFACE_NAME_LENGTH {
+            return Err(ConfigError::invalid(
+                "interface.name",
+                format!("must be 1 to {MAX_INTERFACE_NAME_LENGTH} characters"),
+            ));
+        }
+
+        if !name.chars().all(acceptable) || name == "." || name == ".." {
+            return Err(ConfigError::invalid(
+                "interface.name",
+                "may contain only letters, digits, '_', '-' and '.'",
+            ));
+        }
+
+        if self.address.prefix_length() == 0 {
+            return Err(ConfigError::invalid(
+                "interface.address",
+                "a /0 network would claim every address",
+            ));
+        }
+
+        if !self.address.is_usable_host() {
+            return Err(ConfigError::invalid(
+                "interface.address",
+                format!(
+                    "{} is the network or broadcast address of {}",
+                    self.address.address(),
+                    self.address.network()
+                ),
+            ));
+        }
+
+        if self.private_key.as_os_str().is_empty() {
+            return Err(ConfigError::invalid("interface.private_key", "is empty"));
+        }
+
+        Ok(())
+    }
+}
+
+impl ClientConfig {
+    fn validate(&self, interface: &InterfaceConfig) -> Result<(), ConfigError> {
+        if self.server.public_key.as_os_str().is_empty() {
+            return Err(ConfigError::invalid("peer.public_key", "is empty"));
+        }
+
+        validate_endpoint("peer.endpoint", self.server.endpoint)?;
+        validate_same_family("peer.endpoint", interface.listen, self.server.endpoint)?;
+        validate_allowed_ips("peer.allowed_ips", &self.server.allowed_ips)?;
+
+        if self.full_tunnel && !self.server.endpoint.is_ipv4() {
+            return Err(ConfigError::invalid(
+                "client.full_tunnel",
+                "requires an IPv4 peer.endpoint",
+            ));
+        }
+
+        if !self.dns.is_empty() && !self.full_tunnel {
+            return Err(ConfigError::invalid(
+                "client.dns",
+                "requires client.full_tunnel = true, otherwise queries to these resolvers \
+                 could leave outside the tunnel",
+            ));
+        }
+
+        if let Some(resolver) = self.dns.iter().find(|resolver| resolver.is_unspecified()) {
+            return Err(ConfigError::invalid(
+                "client.dns",
+                format!("{resolver} is not a resolver address"),
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+impl ServerConfig {
+    fn validate(&self, interface: &InterfaceConfig) -> Result<(), ConfigError> {
+        if interface.listen.port() == 0 {
+            return Err(ConfigError::invalid(
+                "interface.listen",
+                "a server needs a fixed port that clients can be given",
+            ));
+        }
+
+        if self.peers.is_empty() {
+            return Err(ConfigError::invalid(
+                "peer",
+                "a server needs at least one [[peer]]",
+            ));
+        }
+
+        for (index, peer) in self.peers.iter().enumerate() {
+            let key = |field: &str| format!("peer[{index}].{field}");
+
+            if peer.name.is_empty() {
+                return Err(ConfigError::invalid(key("name"), "is empty"));
+            }
+
+            if peer.public_key.as_os_str().is_empty() {
+                return Err(ConfigError::invalid(key("public_key"), "is empty"));
+            }
+
+            validate_allowed_ips(&key("allowed_ips"), &peer.allowed_ips)?;
+
+            if let Some(endpoint) = peer.endpoint {
+                validate_endpoint(&key("endpoint"), endpoint)?;
+                validate_same_family(&key("endpoint"), interface.listen, endpoint)?;
+            }
+
+            for (earlier_index, earlier) in self.peers[..index].iter().enumerate() {
+                if earlier.name == peer.name {
+                    return Err(ConfigError::invalid(
+                        key("name"),
+                        format!("{:?} is already used by peer[{earlier_index}]", peer.name),
+                    ));
+                }
+
+                let overlap = peer.allowed_ips.iter().find_map(|network| {
+                    earlier
+                        .allowed_ips
+                        .iter()
+                        .find(|other| network.overlaps(other))
+                        .map(|other| (network, other))
+                });
+
+                if let Some((network, other)) = overlap {
+                    return Err(ConfigError::invalid(
+                        key("allowed_ips"),
+                        format!(
+                            "{network} overlaps {other} of peer[{earlier_index}] ({:?}); an \
+                             inner address must belong to exactly one peer",
+                            earlier.name
+                        ),
+                    ));
+                }
+            }
+        }
+
+        // Lifted when the server tracks many peers and learns their addresses.
+        if self.peers.len() > 1 {
+            return Err(ConfigError::invalid(
+                "peer[1]",
+                "this version serves one peer; remove the others",
+            ));
+        }
+
+        if self.peers[0].endpoint.is_none() {
+            return Err(ConfigError::invalid(
+                "peer[0].endpoint",
+                "is required in this version: the server talks to one fixed client address",
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+impl Config {
+    /// Checks every rule that can be checked without touching the system.
+    ///
+    /// Returns the first problem found. Key files are not opened here; they
+    /// are checked when they are loaded.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        self.interface.validate()?;
+
+        match &self.role {
+            RoleConfig::Client(client) => client.validate(&self.interface),
+            RoleConfig::Server(server) => server.validate(&self.interface),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

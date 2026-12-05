@@ -9,8 +9,10 @@ getrandom = "0.4.3"
 hkdf = "0.13.0"
 log = { version = "0.4", features = ["std"] }
 ml-kem = { version = "0.3.4", features = ["getrandom", "zeroize"] }
+serde = { version = "1.0.229", features = ["derive"] }
 sha2 = "0.11.0"
 tokio = { version = "1", features = ["macros", "net", "rt", "signal", "sync", "time"] }
+toml = "1.2.3"
 tun = { version = "0.8.14", features = ["async"] }
 x25519-dalek = { version = "3.0.0", features = ["getrandom", "static_secrets"] }
 zeroize = { version = "1.9.1", features = ["zeroize_derive"] }
