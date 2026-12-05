@@ -12,3 +12,5 @@ pub mod messages;
 pub mod state;
 /// Runs the handshake over a connected UDP socket with bounded retransmission.
 pub mod udp;
+/// The v2 hybrid post-quantum handshake state machines, added beside v1.
+pub mod v2;
