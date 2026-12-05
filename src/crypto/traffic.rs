@@ -1,8 +1,8 @@
 //! Traffic protection for an established version 2 session.
 //!
-//! A session has two independent halves. [`TrafficSender`] owns the sending
+//! A session has two independent halves. `TrafficSender` owns the sending
 //! key, the peer's receiver ID, and the counter that keeps nonces unique.
-//! [`TrafficReceiver`] owns the receiving key, the local receiver ID, and the
+//! `TrafficReceiver` owns the receiving key, the local receiver ID, and the
 //! replay window. Splitting them lets an event loop hand each half to the code
 //! path that needs it without sharing mutable state.
 //!

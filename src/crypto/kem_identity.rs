@@ -11,7 +11,7 @@
 //! identity ID (32 bytes):        SHA-256("rust_vpn v2 identity" || public identity)
 //! ```
 //!
-//! The v1 Ed25519 identities in [`super::identity`] remain until the tunnel
+//! The v1 Ed25519 identities in `crypto::identity` remain until the tunnel
 //! switches to the v2 handshake.
 
 use std::{error::Error, fmt};
