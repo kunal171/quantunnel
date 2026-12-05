@@ -1,0 +1,218 @@
+//! What a client and a server do identically once a session exists:
+//! protect inner packets, authenticate incoming traffic, enforce allowed
+//! addresses, answer keepalives, and notice a peer that went quiet.
+
+use std::time::Instant;
+
+use super::Action;
+use super::liveness::{LivenessAction, LivenessTracker};
+use super::sessions::{Opened, SessionSlots};
+use super::timers::Timers;
+use crate::handshake::v2::EstablishedSession;
+use crate::net::cidr::Ipv4Cidr;
+use crate::net::ipv4::decode_ipv4_header;
+use crate::wire::v2::header::{Header, MessageType};
+
+/// Why the link lost its sessions during a timer check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinkLoss {
+    /// The current session reached its hard expiry without being replaced.
+    SessionExpired,
+    /// The peer left every keepalive probe unanswered.
+    PeerUnreachable,
+}
+
+pub(crate) struct Link {
+    slots: SessionSlots,
+    liveness: LivenessTracker,
+    /// When to probe next; `None` while there is no session to probe with.
+    next_probe: Option<Instant>,
+    allowed_ips: Vec<Ipv4Cidr>,
+    timers: Timers,
+}
+
+impl Link {
+    pub(crate) fn new(allowed_ips: Vec<Ipv4Cidr>, timers: Timers) -> Self {
+        Self {
+            slots: SessionSlots::new(timers.session_hard_expiry, timers.previous_session_grace),
+            liveness: LivenessTracker::new(timers.max_missed_keepalives),
+            next_probe: None,
+            allowed_ips,
+            timers,
+        }
+    }
+
+    /// Makes a freshly confirmed session current. Returns whether it
+    /// replaced a live one, which is what distinguishes a rekey.
+    pub(crate) fn install(&mut self, session: EstablishedSession, now: Instant) -> bool {
+        let replaced = self.slots.install(session, now);
+
+        self.record_activity(now);
+
+        replaced
+    }
+
+    pub(crate) fn has_session(&mut self, now: Instant) -> bool {
+        self.slots.expire(now);
+        self.slots.has_current()
+    }
+
+    pub(crate) fn current_established(&self) -> Option<Instant> {
+        self.slots.current_established()
+    }
+
+    pub(crate) fn rekey_due(&self, now: Instant) -> bool {
+        self.slots
+            .current_age(now)
+            .is_some_and(|age| age >= self.timers.rekey_after)
+    }
+
+    fn record_activity(&mut self, now: Instant) {
+        self.liveness.record_authenticated_activity();
+        self.next_probe = Some(now + self.timers.keepalive_interval);
+    }
+
+    /// Offers a traffic datagram to the sessions. Returns whether a session
+    /// owned its receiver ID, so the caller knows not to look elsewhere.
+    pub(crate) fn handle_traffic(
+        &mut self,
+        header: &Header,
+        payload: &[u8],
+        now: Instant,
+        actions: &mut Vec<Action>,
+    ) -> bool {
+        match self.slots.open(header, payload, now) {
+            Opened::UnknownReceiver => false,
+            Opened::Rejected(error) => {
+                log::debug!(
+                    "dropped {:?} counter={}: {error}",
+                    header.message_type(),
+                    header.counter()
+                );
+                true
+            }
+            Opened::Plaintext(plaintext) => {
+                self.handle_authenticated(header.message_type(), plaintext, now, actions);
+                true
+            }
+        }
+    }
+
+    /// Acts on a message that has already authenticated under a session of
+    /// this link. Nothing before this point may refresh liveness.
+    pub(crate) fn handle_authenticated(
+        &mut self,
+        message_type: MessageType,
+        plaintext: Vec<u8>,
+        now: Instant,
+        actions: &mut Vec<Action>,
+    ) {
+        self.record_activity(now);
+
+        match message_type {
+            MessageType::Data => self.deliver(plaintext, actions),
+            MessageType::Keepalive if plaintext.is_empty() => {
+                self.send(MessageType::KeepaliveResponse, &[], now, actions);
+            }
+            MessageType::KeepaliveResponse if plaintext.is_empty() => {}
+            other => log::debug!("dropped {other:?} with an unexpected payload"),
+        }
+    }
+
+    /// Passes an inner packet on only if it is IPv4 from an allowed address.
+    fn deliver(&self, packet: Vec<u8>, actions: &mut Vec<Action>) {
+        let source = match decode_ipv4_header(&packet) {
+            Ok(header) => header.source(),
+            Err(error) => {
+                log::debug!("dropped inbound inner packet: {error}");
+                return;
+            }
+        };
+
+        if !self
+            .allowed_ips
+            .iter()
+            .any(|network| network.contains(source))
+        {
+            log::debug!("dropped inbound inner packet: source {source} is not an allowed IP");
+            return;
+        }
+
+        actions.push(Action::DeliverPacket(packet));
+    }
+
+    fn send(
+        &mut self,
+        message_type: MessageType,
+        plaintext: &[u8],
+        now: Instant,
+        actions: &mut Vec<Action>,
+    ) {
+        match self.slots.seal(message_type, plaintext, now) {
+            Some(Ok(datagram)) => actions.push(Action::SendDatagram(datagram)),
+            Some(Err(error)) => log::debug!("could not send {message_type:?}: {error}"),
+            None => log::trace!("dropped outbound {message_type:?}: no session"),
+        }
+    }
+
+    /// Protects one inner packet read from the local network device.
+    pub(crate) fn send_inner_packet(
+        &mut self,
+        packet: &[u8],
+        now: Instant,
+        actions: &mut Vec<Action>,
+    ) {
+        // The peer would discard anything else; do not spend bandwidth on it.
+        if let Err(error) = decode_ipv4_header(packet) {
+            log::trace!("dropped outbound inner packet: {error}");
+            return;
+        }
+
+        self.send(MessageType::Data, packet, now, actions);
+    }
+
+    /// Expires sessions and probes a quiet peer. Reports the loss of the
+    /// link's sessions so the owner can react.
+    pub(crate) fn handle_timeout(
+        &mut self,
+        now: Instant,
+        actions: &mut Vec<Action>,
+    ) -> Option<LinkLoss> {
+        if self.slots.expire(now) {
+            self.slots.clear();
+            self.next_probe = None;
+
+            return Some(LinkLoss::SessionExpired);
+        }
+
+        if !self.slots.has_current() {
+            self.next_probe = None;
+
+            return None;
+        }
+
+        if self.next_probe.is_some_and(|probe| now >= probe) {
+            match self.liveness.on_interval_elapsed() {
+                LivenessAction::SendKeepalive => {
+                    self.send(MessageType::Keepalive, &[], now, actions);
+                    self.next_probe = Some(now + self.timers.keepalive_interval);
+                }
+                LivenessAction::PeerTimedOut => {
+                    self.slots.clear();
+                    self.next_probe = None;
+
+                    return Some(LinkLoss::PeerUnreachable);
+                }
+            }
+        }
+
+        None
+    }
+
+    pub(crate) fn next_timeout(&self) -> Option<Instant> {
+        match (self.slots.next_deadline(), self.next_probe) {
+            (Some(deadline), Some(probe)) => Some(deadline.min(probe)),
+            (deadline, probe) => deadline.or(probe),
+        }
+    }
+}

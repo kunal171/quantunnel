@@ -22,6 +22,8 @@ pub enum TunnelEvent {
     HandshakeSucceeded,
     /// Bounded liveness probes received no authenticated peer activity.
     PeerTimedOut,
+    /// The session reached its hard expiry before a replacement was ready.
+    SessionExpired,
     /// The process was asked to terminate and release its resources.
     Shutdown,
 }
@@ -54,7 +56,11 @@ impl TunnelState {
         match (self, event) {
             (Self::Handshaking, TunnelEvent::HandshakeSucceeded) => Ok(Self::Established),
 
-            (Self::Established, TunnelEvent::PeerTimedOut) => Ok(Self::Reconnecting),
+            (Self::Established, TunnelEvent::PeerTimedOut | TunnelEvent::SessionExpired) => {
+                Ok(Self::Reconnecting)
+            }
+            // A rekey completes while the tunnel is already established.
+            (Self::Established, TunnelEvent::HandshakeSucceeded) => Ok(Self::Established),
 
             (Self::Reconnecting, TunnelEvent::HandshakeSucceeded) => Ok(Self::Established),
 
@@ -97,6 +103,22 @@ mod tests {
             .transition(TunnelEvent::HandshakeSucceeded)
             .unwrap();
 
+        assert_eq!(next, TunnelState::Established);
+    }
+
+    #[test]
+    fn session_expiry_starts_reconnection() {
+        let next = TunnelState::Established
+            .transition(TunnelEvent::SessionExpired)
+            .unwrap();
+        assert_eq!(next, TunnelState::Reconnecting);
+    }
+
+    #[test]
+    fn rekey_keeps_the_tunnel_established() {
+        let next = TunnelState::Established
+            .transition(TunnelEvent::HandshakeSucceeded)
+            .unwrap();
         assert_eq!(next, TunnelState::Established);
     }
 
