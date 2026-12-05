@@ -1,0 +1,21 @@
+# Status and roadmap
+
+| Area | State |
+|---|---|
+| Protocol v2: hybrid post-quantum handshake, rekeying, keepalives | Done |
+| Linux client: TUN, full-tunnel routes, DNS policy | Done |
+| Configuration file and the `quantunnel` command | Done |
+| Multi-peer server with roaming, cookies, and rate limiting | Done |
+| Kill switch and IPv6 leak blocking | Done |
+| Automated end-to-end test with real interfaces | Done |
+| systemd unit, readiness notification, capabilities | Next |
+| Inner IPv6, other platforms, management API | Later |
+
+The order of work and the reasoning behind it are in
+[v2-roadmap.md](https://github.com/kunal171/quantunnel/blob/master/docs/v2-roadmap.md). Each
+finished phase has a document in
+[docs/](https://github.com/kunal171/quantunnel/tree/master/docs) describing what was built and
+why.
+
+Changes between releases are listed in the
+[changelog](https://github.com/kunal171/quantunnel/blob/master/CHANGELOG.md).

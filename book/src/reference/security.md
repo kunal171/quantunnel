@@ -1,0 +1,37 @@
+# Security properties and limits
+
+## What the design provides
+
+- Confidentiality and authentication that hold if *either* X25519 or ML-KEM-768 is unbroken.
+- Forward secrecy: session keys come from ephemeral keys that are erased after the handshake.
+- Mutual authentication against pinned identities. There is no trust on first use.
+- The client's identity is encrypted in the handshake, so a passive observer cannot see which
+  client is connecting.
+- Replay protection for traffic, and a handshake in which nothing is trusted before it is
+  proven.
+- With the kill switch, no traffic leaves outside the tunnel while it reconnects or after the
+  client dies. IPv6 is blocked in every full tunnel.
+
+## What it does not provide
+
+- **No audit.** The protocol is this project's own design and has not been reviewed
+  independently. Do not rely on it for sensitive traffic yet.
+- An active attacker who impersonates the server can learn which identity ID is connecting. It
+  learns nothing else and cannot complete the handshake.
+- The kill switch starts with the tunnel. Traffic sent before `quantunnel up` is not covered.
+- `allow_lan` trusts every private IPv4 range, not only the network the host is attached to.
+- Inner IPv4 only; IPv6 is blocked, not tunnelled.
+- Linux only for the complete tunnel. The protocol core is portable.
+
+## Implementation notes
+
+- Private keys and shared secrets are erased from memory when they are dropped.
+- Key files must be readable by their owner only, or they are refused.
+- Keys, shared secrets, and inner packet contents are never logged.
+- The cryptographic primitives come from the RustCrypto and dalek crates; this project
+  implements none of them itself.
+
+## Reporting a problem
+
+Please open an issue on [GitHub](https://github.com/kunal171/quantunnel/issues). For anything
+that should not be public, use GitHub's private vulnerability reporting on the repository.

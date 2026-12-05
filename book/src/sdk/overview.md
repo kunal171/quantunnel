@@ -1,0 +1,61 @@
+# SDK overview
+
+The `quantunnel` crate is the product; the `quantunnel` program is one consumer of it. Anything
+the program does, your program can do through the same public API.
+
+## Add the dependency
+
+```toml
+[dependencies]
+quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.2.0", default-features = false }
+```
+
+`default-features = false` leaves out the command-line parser, which only the binary needs.
+
+## Three levels
+
+Use the highest level that fits; drop down when you need more control.
+
+| Level | You provide | The library does | Start here |
+|---|---|---|---|
+| 1 | A `Config` value | Keys, TUN interface, routes, DNS, firewall, event loop, cleanup | [The whole Linux tunnel](run.md) |
+| 2 | A UDP socket and a packet device | Handshakes, rekeying, keepalives, timers | [Your own socket and device](event-loops.md) |
+| 3 | Datagrams, packets, and the time | Decides what to send and deliver; no I/O at all | [No runtime at all](sans-io.md) |
+
+Level 1 is Linux only. Levels 2 and 3 use nothing from the operating system: level 2 needs
+`tokio`, and level 3 needs only a clock.
+
+## How the crate is organised
+
+| Module | Contents | Does I/O |
+|---|---|---|
+| `config` | What one tunnel should do, as a plain value or from TOML | reads one file |
+| `crypto` | Identities, X25519 and ML-KEM-768, key schedule, traffic protection | no |
+| `wire` | Datagram header and handshake message codecs | no |
+| `handshake` | Client and server handshake state machines, cookies | no |
+| `net` | Inner IPv4 packets, CIDR networks, allowed-IP routing table | no |
+| `tunnel` | `ClientTunnel` and `ServerTunnel`: complete endpoints as state machines | no |
+| `runtime` | `tokio` event loops, the `PacketDevice` trait, key files, `run` | yes |
+| `platform::linux` | TUN interface, routes, DNS policy, firewall | yes |
+
+Two rules hold everywhere and are safe to build on:
+
+- Nothing outside `runtime` and `platform` touches a socket, a file, a clock, or a thread.
+- Nothing outside `platform` runs an external command or changes host networking.
+
+## Runnable examples
+
+Each of these runs without privileges:
+
+```bash
+cargo run --example in_memory        # level 3: two tunnels in one process
+cargo run --example custom_device    # level 2: real UDP, your own packet device
+cargo run --example config_in_code   # level 1: a Config built in code
+```
+
+The complete type-level reference is the [API documentation](../api/quantunnel/index.html).
+
+## Stability
+
+The crate is at version 0.x. The public API and the wire protocol can still change between
+releases; each release lists what broke.
