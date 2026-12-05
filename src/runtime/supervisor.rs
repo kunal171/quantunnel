@@ -13,7 +13,9 @@ use super::event_loop::{drive_with_queries, serve_with_queries};
 use super::key_files::{load_private_identity, load_public_identity};
 use super::notify::{NOTIFY_SOCKET, Notifier, watchdog_interval};
 use super::queries::{self, QueryHandle};
-use super::status::{PeerReport, ServerReport, StatusReport, StatusSocket, state_label};
+use super::status::{
+    PeerReport, ServerReport, StatusReport, StatusSocket, TrafficReport, state_label,
+};
 use crate::config::{ClientConfig, Config, InterfaceConfig, RoleConfig};
 use crate::crypto::identity::{IdentityId, PrivateIdentity, PublicIdentity};
 use crate::net::cidr::Ipv4Cidr;
@@ -477,6 +479,7 @@ async fn run_client(
                         identity: server_identity,
                         state: state_label(client.state()).to_owned(),
                         endpoint: Some(endpoint),
+                        traffic: TrafficReport::new(&client.traffic(), Instant::now()),
                     }],
                     None,
                 )
@@ -618,6 +621,7 @@ async fn server_report(
     names: Arc<HashMap<IdentityId, String>>,
 ) -> Option<StatusReport> {
     ask.ask(move |server: &ServerTunnel| {
+        let now = Instant::now();
         let mut peers: Vec<PeerReport> = server
             .peers()
             .map(|peer| PeerReport {
@@ -625,6 +629,7 @@ async fn server_report(
                 identity: peer.identity.to_string(),
                 state: state_label(peer.state).to_owned(),
                 endpoint: peer.endpoint,
+                traffic: TrafficReport::new(&peer.traffic, now),
             })
             .collect();
 

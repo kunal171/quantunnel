@@ -15,14 +15,14 @@ use std::io::{self, Read};
 use std::net::SocketAddr;
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{fmt, fs};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixListener;
 
-use crate::tunnel::TunnelState;
+use crate::tunnel::{Traffic, TunnelState};
 
 /// The largest report a reader accepts; a server with thousands of peers
 /// stays far below it.
@@ -65,6 +65,119 @@ pub struct PeerReport {
     /// heard from the peer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<SocketAddr>,
+    /// What has been carried for the peer so far.
+    #[serde(default)]
+    pub traffic: TrafficReport,
+}
+
+/// A peer's [`Traffic`] as a report: totals, and times as seconds ago.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrafficReport {
+    /// Inner packets sent to the peer.
+    pub packets_sent: u64,
+    /// Their total length in bytes.
+    pub bytes_sent: u64,
+    /// Inner packets received from the peer and delivered.
+    pub packets_received: u64,
+    /// Their total length in bytes.
+    pub bytes_received: u64,
+    /// Traffic frames for a live session that did not authenticate.
+    pub frames_rejected: u64,
+    /// Sessions replaced without interrupting traffic.
+    pub rekeys: u64,
+    /// Seconds since the most recent session was installed; absent before
+    /// the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds_since_handshake: Option<u64>,
+    /// Seconds since the newest authenticated frame; absent before the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds_since_received: Option<u64>,
+}
+
+impl TrafficReport {
+    /// Turns a peer's counters into a report as of `now`.
+    pub fn new(traffic: &Traffic, now: Instant) -> Self {
+        let ago =
+            |then: Option<Instant>| then.map(|then| now.saturating_duration_since(then).as_secs());
+
+        Self {
+            packets_sent: traffic.packets_sent,
+            bytes_sent: traffic.bytes_sent,
+            packets_received: traffic.packets_received,
+            bytes_received: traffic.bytes_received,
+            frames_rejected: traffic.frames_rejected,
+            rekeys: traffic.rekeys,
+            seconds_since_handshake: ago(traffic.last_handshake),
+            seconds_since_received: ago(traffic.last_received),
+        }
+    }
+}
+
+impl fmt::Display for TrafficReport {
+    /// One line: what was sent and received, rekeys, and how long ago the
+    /// peer was last heard.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "sent {} ({}), received {} ({}), {}",
+            count(self.packets_sent, "packet"),
+            bytes(self.bytes_sent),
+            count(self.packets_received, "packet"),
+            bytes(self.bytes_received),
+            count(self.rekeys, "rekey"),
+        )?;
+
+        if self.frames_rejected > 0 {
+            write!(
+                formatter,
+                ", {} rejected",
+                count(self.frames_rejected, "frame")
+            )?;
+        }
+
+        match self.seconds_since_handshake {
+            Some(seconds) => write!(formatter, ", handshake {} ago", uptime(seconds))?,
+            None => write!(formatter, ", no handshake yet")?,
+        }
+
+        if let Some(seconds) = self.seconds_since_received {
+            write!(formatter, ", heard {} ago", uptime(seconds))?;
+        }
+
+        Ok(())
+    }
+}
+
+/// `1 packet`, `2 packets`.
+fn count(value: u64, noun: &str) -> String {
+    if value == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{value} {noun}s")
+    }
+}
+
+/// Bytes with a decimal unit: `512 B`, `1.5 kB`, `2.0 GB`.
+fn bytes(value: u64) -> String {
+    const UNITS: [&str; 5] = ["kB", "MB", "GB", "TB", "PB"];
+
+    if value < 1_000 {
+        return format!("{value} B");
+    }
+
+    let mut scaled = value as f64 / 1_000.0;
+    let mut unit = UNITS[0];
+
+    for next in &UNITS[1..] {
+        if scaled < 1_000.0 {
+            break;
+        }
+
+        scaled /= 1_000.0;
+        unit = next;
+    }
+
+    format!("{scaled:.1} {unit}")
 }
 
 /// What a server knows beyond its peers.
@@ -179,6 +292,7 @@ impl fmt::Display for StatusReport {
                 "peer       {} {}, {}{endpoint}",
                 peer.name, peer.identity, peer.state
             )?;
+            writeln!(formatter, "           {}", peer.traffic)?;
         }
 
         Ok(())
@@ -271,8 +385,13 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
 
-    use super::{PeerReport, ServerReport, StatusReport, StatusSocket, state_label, uptime};
-    use crate::tunnel::TunnelState;
+    use std::time::Instant;
+
+    use super::{
+        PeerReport, ServerReport, StatusReport, StatusSocket, TrafficReport, bytes, state_label,
+        uptime,
+    };
+    use crate::tunnel::{Traffic, TunnelState};
 
     /// A socket path that is unique in this process and removed afterwards.
     struct SocketPath(PathBuf);
@@ -309,12 +428,23 @@ mod tests {
                     identity: "01".repeat(32),
                     state: state_label(TunnelState::Established).to_owned(),
                     endpoint: Some("198.51.100.7:40000".parse().unwrap()),
+                    traffic: TrafficReport {
+                        packets_sent: 8_421,
+                        bytes_sent: 12_345_678,
+                        packets_received: 1,
+                        bytes_received: 24,
+                        frames_rejected: 2,
+                        rekeys: 3,
+                        seconds_since_handshake: Some(42),
+                        seconds_since_received: Some(1),
+                    },
                 },
                 PeerReport {
                     name: "phone".to_owned(),
                     identity: "02".repeat(32),
                     state: state_label(TunnelState::Handshaking).to_owned(),
                     endpoint: None,
+                    traffic: TrafficReport::default(),
                 },
             ],
             server: Some(ServerReport {
@@ -363,9 +493,52 @@ mod tests {
         );
         assert_eq!(
             lines[6],
+            "           sent 8421 packets (12.3 MB), received 1 packet (24 B), 3 rekeys, \
+             2 frames rejected, handshake 42s ago, heard 1s ago"
+        );
+        assert_eq!(
+            lines[7],
             format!("peer       phone {}, handshaking", "02".repeat(32))
         );
-        assert_eq!(lines.len(), 7);
+        assert_eq!(
+            lines[8],
+            "           sent 0 packets (0 B), received 0 packets (0 B), 0 rekeys, no handshake yet"
+        );
+        assert_eq!(lines.len(), 9);
+    }
+
+    #[test]
+    fn traffic_report_turns_instants_into_seconds_ago() {
+        let now = Instant::now();
+        let traffic = Traffic {
+            packets_sent: 5,
+            bytes_sent: 500,
+            last_handshake: Some(now - std::time::Duration::from_secs(90)),
+            last_received: None,
+            ..Traffic::default()
+        };
+        let report = TrafficReport::new(&traffic, now);
+
+        assert_eq!(report.packets_sent, 5);
+        assert_eq!(report.seconds_since_handshake, Some(90));
+        assert_eq!(report.seconds_since_received, None);
+        // A time in the future, from a clock that moved, is "now", not a panic.
+        assert_eq!(
+            TrafficReport::new(&traffic, now - std::time::Duration::from_secs(1_000))
+                .seconds_since_handshake,
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn byte_counts_get_a_decimal_unit() {
+        assert_eq!(bytes(0), "0 B");
+        assert_eq!(bytes(999), "999 B");
+        assert_eq!(bytes(1_000), "1.0 kB");
+        assert_eq!(bytes(1_536), "1.5 kB");
+        assert_eq!(bytes(12_345_678), "12.3 MB");
+        assert_eq!(bytes(2_000_000_000), "2.0 GB");
+        assert_eq!(bytes(7_000_000_000_000_000), "7.0 PB");
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use quantunnel::runtime::StatusReport;
-use quantunnel::runtime::status::PeerReport;
+use quantunnel::runtime::status::{PeerReport, TrafficReport};
 
 /// A directory that is removed when the test ends.
 struct TempDir(PathBuf);
@@ -517,6 +517,16 @@ fn status_prints_what_the_running_tunnel_reports() {
             identity: "cd".repeat(32),
             state: "established".to_owned(),
             endpoint: Some("127.0.0.1:51820".parse().unwrap()),
+            traffic: TrafficReport {
+                packets_sent: 10,
+                bytes_sent: 1_200,
+                packets_received: 7,
+                bytes_received: 900,
+                frames_rejected: 0,
+                rekeys: 1,
+                seconds_since_handshake: Some(5),
+                seconds_since_received: Some(2),
+            },
         }],
         server: None,
     };
@@ -544,6 +554,13 @@ fn status_prints_what_the_running_tunnel_reports() {
             "peer       server {}, established at 127.0.0.1:51820",
             "cd".repeat(32)
         )),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(
+            "           sent 10 packets (1.2 kB), received 7 packets (900 B), 1 rekey, \
+             handshake 5s ago, heard 2s ago"
+        ),
         "{printed}"
     );
 
