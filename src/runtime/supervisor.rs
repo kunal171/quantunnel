@@ -1,6 +1,6 @@
 //! Starts one tunnel on Linux, runs it, and undoes every system change.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::future::Future;
 use std::net::IpAddr;
@@ -11,6 +11,7 @@ use tokio::net::UdpSocket;
 
 use super::event_loop::{drive, serve};
 use super::key_files::{load_private_identity, load_public_identity};
+use super::notify::{NOTIFY_SOCKET, Notifier};
 use crate::config::{ClientConfig, Config, InterfaceConfig, RoleConfig};
 use crate::crypto::identity::{PrivateIdentity, PublicIdentity};
 use crate::net::cidr::Ipv4Cidr;
@@ -29,6 +30,42 @@ pub const TUN_MTU: u16 = 1440;
 /// The error type of [`run`] and [`load_keys`]: any failure while starting,
 /// running, or cleaning up a tunnel.
 pub type RunError = Box<dyn Error + Send + Sync>;
+
+/// Reports to the service manager when there is one, and never fails: a
+/// manager that has gone away is logged, not a reason to stop the tunnel.
+struct Reporter(Option<Notifier>);
+
+impl Reporter {
+    fn from_environment() -> Self {
+        match Notifier::from_environment() {
+            Ok(notifier) => Self(notifier),
+            Err(error) => {
+                log::warn!("ignoring {NOTIFY_SOCKET}: {error}");
+                Self(None)
+            }
+        }
+    }
+
+    fn send(&self, what: &str, send: impl FnOnce(&Notifier) -> std::io::Result<()>) {
+        if let Some(notifier) = &self.0
+            && let Err(error) = send(notifier)
+        {
+            log::debug!("could not report {what} to the service manager: {error}");
+        }
+    }
+
+    fn ready(&self) {
+        self.send("readiness", Notifier::ready);
+    }
+
+    fn stopping(&self) {
+        self.send("stopping", Notifier::stopping);
+    }
+
+    fn status(&self, text: &str) {
+        self.send("status", |notifier| notifier.status(text));
+    }
+}
 
 /// A peer's identity together with what the configuration says about it.
 pub struct LoadedPeer {
@@ -127,11 +164,18 @@ fn create_device(interface: &InterfaceConfig) -> Result<TunDevice, RunError> {
 /// [`remove_kill_switch`](crate::platform::linux::firewall::remove_kill_switch)
 /// clears it.
 ///
+/// When the process was started by a service manager with a notification
+/// socket (`systemd`'s `Type=notify`), the tunnel reports that it is ready
+/// once it can carry traffic: a client after its first handshake, a server
+/// as soon as it listens. It also reports a status line and that it is
+/// stopping. Without such a socket nothing is reported.
+///
 /// Must be called from inside a `tokio` runtime, and needs `CAP_NET_ADMIN`.
 pub async fn run(config: &Config, shutdown: impl Future<Output = ()>) -> Result<(), RunError> {
     let LoadedKeys { identity, peers } = load_keys(config)?;
     let identity = Arc::new(identity);
     let listen = config.interface.listen;
+    let reporter = Reporter::from_environment();
 
     log::info!(
         "{} identity {}",
@@ -161,11 +205,20 @@ pub async fn run(config: &Config, shutdown: impl Future<Output = ()>) -> Result<
                 server,
                 socket,
                 shutdown,
+                &reporter,
             )
             .await
         }
         RoleConfig::Server(_) => {
-            run_server(&config.interface, identity, peers, socket, shutdown).await
+            run_server(
+                &config.interface,
+                identity,
+                peers,
+                socket,
+                shutdown,
+                &reporter,
+            )
+            .await
         }
     }
 }
@@ -177,6 +230,7 @@ async fn run_client(
     server: LoadedPeer,
     socket: UdpSocket,
     shutdown: impl Future<Output = ()>,
+    reporter: &Reporter,
 ) -> Result<(), RunError> {
     let name = interface.name.as_str();
     let endpoint = client.server.endpoint;
@@ -273,8 +327,38 @@ async fn run_client(
         Timers::default(),
         Instant::now(),
     );
-    let outcome = drive(&mut tunnel, &socket, &mut device, shutdown, |_| {}).await;
+    // Ready means able to carry traffic, which for a client is the first
+    // completed handshake. Before that the service is still starting.
+    let mut ready = false;
 
+    reporter.status(&format!("connecting to {endpoint}"));
+
+    let outcome = drive(
+        &mut tunnel,
+        &socket,
+        &mut device,
+        shutdown,
+        |event| match event {
+            Event::Established { .. } => {
+                if !ready {
+                    ready = true;
+                    reporter.ready();
+                }
+
+                reporter.status(&format!("connected to {endpoint}"));
+            }
+            Event::PeerUnreachable | Event::SessionExpired => {
+                reporter.status(&format!("reconnecting to {endpoint}"));
+            }
+            Event::HandshakeTimedOut => {
+                reporter.status(&format!("no answer from {endpoint} yet; retrying"));
+            }
+            Event::Rekeyed | Event::Roamed { .. } => {}
+        },
+    )
+    .await;
+
+    reporter.stopping();
     log::info!("stopping");
 
     // A requested stop opens the host again. A failure does not: that is
@@ -315,6 +399,7 @@ async fn run_server(
     peers: Vec<LoadedPeer>,
     socket: UdpSocket,
     shutdown: impl Future<Output = ()>,
+    reporter: &Reporter,
 ) -> Result<(), RunError> {
     let mut tunnel = ServerTunnel::new(
         identity,
@@ -344,6 +429,13 @@ async fn run_server(
         socket.local_addr()?,
     );
 
+    // A server never initiates, so it is ready as soon as it listens.
+    let peer_count = names.len();
+    let mut connected = HashSet::new();
+
+    reporter.ready();
+    reporter.status(&format!("0 of {peer_count} peers connected"));
+
     let outcome = serve(
         &mut tunnel,
         &socket,
@@ -351,15 +443,32 @@ async fn run_server(
         shutdown,
         |peer, event| {
             let name = names.get(&peer).map_or("?", String::as_str);
+            let changed = match event {
+                Event::Established { .. } => {
+                    log::info!("peer {name:?}: session established");
+                    connected.insert(peer)
+                }
+                Event::PeerUnreachable | Event::SessionExpired => {
+                    log::info!("peer {name:?}: {event}");
+                    connected.remove(&peer)
+                }
+                event => {
+                    log::info!("peer {name:?}: {event}");
+                    false
+                }
+            };
 
-            match event {
-                Event::Established { .. } => log::info!("peer {name:?}: session established"),
-                event => log::info!("peer {name:?}: {event}"),
+            if changed {
+                reporter.status(&format!(
+                    "{} of {peer_count} peers connected",
+                    connected.len()
+                ));
             }
         },
     )
     .await;
 
+    reporter.stopping();
     log::info!("stopping");
 
     outcome.map_err(Into::into)
