@@ -7,6 +7,10 @@
 
 /// Long-term Ed25519 identities used to authenticate peers.
 pub mod identity;
+/// X25519 and ML-KEM-768 wrappers for the v2 hybrid handshake.
+pub mod kem;
+/// Long-term X25519 plus ML-KEM-768 identities for the v2 handshake.
+pub mod kem_identity;
 /// Turns one shared secret into separate client-to-server and server-to-client keys.
 pub mod key_derivation;
 /// Ephemeral X25519 key agreement for creating fresh session secrets.
@@ -15,6 +19,8 @@ pub mod key_exchange;
 pub mod packet_crypto;
 /// Detects duplicate and excessively old authenticated packets.
 pub mod replay_window;
+/// Transcript and chained key schedule for the v2 hybrid handshake.
+pub mod schedule;
 /// Allocates unique packet counters for one sending key.
 pub mod send_counter;
 /// Combines keys, send counters, and replay state into a session API.
