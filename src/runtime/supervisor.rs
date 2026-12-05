@@ -3,17 +3,19 @@
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::future::{Future, pending};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::net::UdpSocket;
 
-use super::event_loop::{drive, serve};
+use super::event_loop::{drive_with_queries, serve_with_queries};
 use super::key_files::{load_private_identity, load_public_identity};
 use super::notify::{NOTIFY_SOCKET, Notifier, watchdog_interval};
+use super::queries::{self, QueryHandle};
+use super::status::{PeerReport, ServerReport, StatusReport, StatusSocket, state_label};
 use crate::config::{ClientConfig, Config, InterfaceConfig, RoleConfig};
-use crate::crypto::identity::{PrivateIdentity, PublicIdentity};
+use crate::crypto::identity::{IdentityId, PrivateIdentity, PublicIdentity};
 use crate::net::cidr::Ipv4Cidr;
 use crate::net::full_tunnel::FullTunnelPlan;
 use crate::platform::linux::dns::InstalledDnsConfiguration;
@@ -21,7 +23,7 @@ use crate::platform::linux::firewall::{InstalledIpv6Block, InstalledKillSwitch, 
 use crate::platform::linux::route_discovery::discover_physical_route;
 use crate::platform::linux::routes::InstalledFullTunnelRoutes;
 use crate::platform::linux::tun::TunDevice;
-use crate::tunnel::{ClientTunnel, Event, Limits, ServerPeer, ServerTunnel, Timers};
+use crate::tunnel::{ClientTunnel, Endpoint, Event, Limits, ServerPeer, ServerTunnel, Timers};
 
 /// Link MTU (1500) minus outer IPv4 (20), UDP (8), datagram header (16),
 /// and authentication tag (16), avoiding outer IP fragmentation.
@@ -96,6 +98,51 @@ impl Reporter {
 
     fn status(&self, text: &str) {
         self.send("status", |notifier| notifier.status(text));
+    }
+}
+
+/// What every status report of this process says, whatever the tunnel is
+/// doing at the moment.
+#[derive(Clone)]
+struct ReportBase {
+    role: &'static str,
+    interface: String,
+    identity: String,
+    listen: SocketAddr,
+    started: Instant,
+}
+
+impl ReportBase {
+    fn report(&self, peers: Vec<PeerReport>, server: Option<ServerReport>) -> StatusReport {
+        StatusReport {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            role: self.role.to_owned(),
+            interface: self.interface.clone(),
+            identity: self.identity.clone(),
+            listen: self.listen,
+            uptime_seconds: self.started.elapsed().as_secs(),
+            peers,
+            server,
+        }
+    }
+}
+
+/// What the client and the server event loops share: the service manager,
+/// the status socket, and the facts every report repeats.
+struct Service {
+    reporter: Reporter,
+    status: Option<StatusSocket>,
+    base: ReportBase,
+}
+
+impl Service {
+    /// Answers status requests for as long as it is polled, with `report`
+    /// asked for each one; waits forever when there is no status socket.
+    async fn serve_status(&self, report: impl AsyncFnMut() -> Option<StatusReport>) {
+        match &self.status {
+            Some(status) => status.serve(report).await,
+            None => pending().await,
+        }
     }
 }
 
@@ -207,7 +254,6 @@ pub async fn run(config: &Config, shutdown: impl Future<Output = ()>) -> Result<
     let LoadedKeys { identity, peers } = load_keys(config)?;
     let identity = Arc::new(identity);
     let listen = config.interface.listen;
-    let reporter = Reporter::from_environment();
 
     log::info!(
         "{} identity {}",
@@ -222,6 +268,31 @@ pub async fn run(config: &Config, shutdown: impl Future<Output = ()>) -> Result<
     let socket = UdpSocket::bind(listen)
         .await
         .map_err(|error| format!("could not bind UDP {listen}: {error}"))?;
+    let status = match &config.interface.status_socket {
+        Some(path) => Some(StatusSocket::bind(path).map_err(|error| {
+            format!(
+                "could not bind the status socket {}: {error}",
+                path.display()
+            )
+        })?),
+        None => None,
+    };
+
+    if let Some(status) = &status {
+        log::info!("answering status requests on {}", status.path().display());
+    }
+
+    let service = Service {
+        reporter: Reporter::from_environment(),
+        status,
+        base: ReportBase {
+            role: config.role.label(),
+            interface: config.interface.name.clone(),
+            identity: identity.public().id().to_string(),
+            listen: socket.local_addr()?,
+            started: Instant::now(),
+        },
+    };
 
     match &config.role {
         RoleConfig::Client(client) => {
@@ -237,7 +308,7 @@ pub async fn run(config: &Config, shutdown: impl Future<Output = ()>) -> Result<
                 server,
                 socket,
                 shutdown,
-                &reporter,
+                &service,
             )
             .await
         }
@@ -248,7 +319,7 @@ pub async fn run(config: &Config, shutdown: impl Future<Output = ()>) -> Result<
                 peers,
                 socket,
                 shutdown,
-                &reporter,
+                &service,
             )
             .await
         }
@@ -262,10 +333,12 @@ async fn run_client(
     server: LoadedPeer,
     socket: UdpSocket,
     shutdown: impl Future<Output = ()>,
-    reporter: &Reporter,
+    service: &Service,
 ) -> Result<(), RunError> {
+    let reporter = &service.reporter;
     let name = interface.name.as_str();
     let endpoint = client.server.endpoint;
+    let server_identity = server.identity.id().to_string();
 
     // Connecting restricts the socket to one network address. Who is at that
     // address is decided by the handshake, not by this.
@@ -362,10 +435,11 @@ async fn run_client(
     // Ready means able to carry traffic, which for a client is the first
     // completed handshake. Before that the service is still starting.
     let mut ready = false;
+    let (ask, queries) = queries::channel(8);
 
     reporter.status(&format!("connecting to {endpoint}"));
 
-    let tunnel = drive(
+    let tunnel = drive_with_queries(
         &mut tunnel,
         &socket,
         &mut device,
@@ -387,10 +461,28 @@ async fn run_client(
             }
             Event::Rekeyed | Event::Roamed { .. } => {}
         },
+        queries,
     );
     let outcome = tokio::select! {
         outcome = tunnel => outcome,
         () = reporter.keep_alive() => unreachable!("the watchdog loop never ends"),
+        () = service.serve_status(async || {
+            let base = service.base.clone();
+            let server_identity = server_identity.clone();
+
+            ask.ask(move |client: &ClientTunnel| {
+                base.report(
+                    vec![PeerReport {
+                        name: "server".to_owned(),
+                        identity: server_identity,
+                        state: state_label(client.state()).to_owned(),
+                        endpoint: Some(endpoint),
+                    }],
+                    None,
+                )
+            })
+            .await
+        }) => unreachable!("the status socket never closes on its own"),
     };
 
     reporter.stopping();
@@ -434,8 +526,9 @@ async fn run_server(
     peers: Vec<LoadedPeer>,
     socket: UdpSocket,
     shutdown: impl Future<Output = ()>,
-    reporter: &Reporter,
+    service: &Service,
 ) -> Result<(), RunError> {
+    let reporter = &service.reporter;
     let mut tunnel = ServerTunnel::new(
         identity,
         Timers::default(),
@@ -466,12 +559,14 @@ async fn run_server(
 
     // A server never initiates, so it is ready as soon as it listens.
     let peer_count = names.len();
+    let names = Arc::new(names);
     let mut connected = HashSet::new();
+    let (ask, queries) = queries::channel(8);
 
     reporter.ready();
     reporter.status(&format!("0 of {peer_count} peers connected"));
 
-    let tunnel = serve(
+    let tunnel = serve_with_queries(
         &mut tunnel,
         &socket,
         &mut device,
@@ -500,14 +595,48 @@ async fn run_server(
                 ));
             }
         },
+        queries,
     );
     let outcome = tokio::select! {
         outcome = tunnel => outcome,
         () = reporter.keep_alive() => unreachable!("the watchdog loop never ends"),
+        () = service.serve_status(async || {
+            server_report(&ask, service.base.clone(), Arc::clone(&names)).await
+        }) => unreachable!("the status socket never closes on its own"),
     };
 
     reporter.stopping();
     log::info!("stopping");
 
     outcome.map_err(Into::into)
+}
+
+/// Asks the server event loop for a report on every peer, in name order.
+async fn server_report(
+    ask: &QueryHandle<ServerTunnel>,
+    base: ReportBase,
+    names: Arc<HashMap<IdentityId, String>>,
+) -> Option<StatusReport> {
+    ask.ask(move |server: &ServerTunnel| {
+        let mut peers: Vec<PeerReport> = server
+            .peers()
+            .map(|peer| PeerReport {
+                name: names.get(&peer.identity).cloned().unwrap_or_default(),
+                identity: peer.identity.to_string(),
+                state: state_label(peer.state).to_owned(),
+                endpoint: peer.endpoint,
+            })
+            .collect();
+
+        peers.sort_by(|a, b| a.name.cmp(&b.name));
+
+        base.report(
+            peers,
+            Some(ServerReport {
+                pending_handshakes: server.pending_handshakes(),
+                under_load: server.is_under_load(),
+            }),
+        )
+    })
+    .await
 }
