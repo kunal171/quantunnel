@@ -977,3 +977,32 @@ fn cookie_reply_after_the_handshake_finished_is_ignored() {
         IgnoreReason::Finished
     );
 }
+
+#[test]
+fn responder_treats_a_hello_with_a_cookie_as_the_same_hello() {
+    let peers = Peers::generate();
+    let (mut initiator, client_hello) = peers.start();
+    let reply = cookie_reply(initiator.local_receiver_id(), [3; COOKIE_LENGTH]);
+    let with_cookie = client_sends(initiator.handle_datagram(&reply));
+
+    for (first, repeat) in [(&client_hello, &with_cookie), (&with_cookie, &client_hello)] {
+        let (mut responder, server_hello) = peers.accept(first);
+
+        assert!(responder.started_by(first));
+        assert!(responder.started_by(repeat));
+        assert_eq!(
+            server_sends(peers.respond(&mut responder, repeat)),
+            server_hello
+        );
+    }
+
+    // A different hello is still a different handshake.
+    let (_, other) = peers.start();
+    let (mut responder, _) = peers.accept(&client_hello);
+
+    assert!(!responder.started_by(&other));
+    assert_eq!(
+        server_ignores(peers.respond(&mut responder, &other)),
+        IgnoreReason::DifferentHandshake
+    );
+}
