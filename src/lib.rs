@@ -8,6 +8,7 @@
 //! - [`net`] understands inner IPv4 packets, networks, and transport constants.
 //! - [`tunnel`] holds I/O-free tunnel logic: keepalives, liveness, lifecycle.
 //! - [`platform`] changes operating-system state such as routes and DNS.
+//! - [`runtime`] wires everything to sockets, threads, and the TUN device.
 //! - [`learning`] is teaching-only mathematics that never protects traffic.
 
 #![warn(missing_docs)]
@@ -22,6 +23,8 @@ pub mod learning;
 pub mod net;
 /// Operating-system integration that changes routes and resolver policy.
 pub mod platform;
+/// Threads, sockets, and the supervisor that run an established tunnel.
+pub mod runtime;
 /// I/O-free tunnel logic: keepalive semantics, liveness, lifecycle, outbound messages.
 pub mod tunnel;
 /// Binary frame definitions and validation for data received from the network.
