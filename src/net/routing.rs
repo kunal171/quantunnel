@@ -88,6 +88,24 @@ impl<T> RoutingTable<T> {
         Ok(())
     }
 
+    /// Removes `network` and returns its value, if it was present.
+    ///
+    /// Only that exact network is removed, not the networks inside it.
+    pub fn remove(&mut self, network: &Ipv4Cidr) -> Option<T> {
+        let length = network.prefix_length();
+        let networks = self.by_prefix_length.get_mut(&length)?;
+        let value = networks.remove(&network_bits(network.network(), length))?;
+
+        // An empty group would still cost every lookup a probe.
+        if networks.is_empty() {
+            self.by_prefix_length.remove(&length);
+        }
+
+        self.count -= 1;
+
+        Some(value)
+    }
+
     /// Returns the value of the most specific network containing `address`.
     pub fn lookup(&self, address: Ipv4Addr) -> Option<&T> {
         self.by_prefix_length
@@ -171,6 +189,31 @@ mod tests {
         assert!(table.lookup(address("192.168.4.0")).is_some());
         assert!(table.lookup(address("192.168.7.255")).is_some());
         assert!(table.lookup(address("192.168.8.0")).is_none());
+    }
+
+    #[test]
+    fn removing_a_network_uncovers_the_wider_one() {
+        let mut table = RoutingTable::new();
+
+        table.insert(network("10.0.0.0/8"), "wide").unwrap();
+        table.insert(network("10.1.0.0/16"), "narrow").unwrap();
+
+        assert_eq!(table.remove(&network("10.1.0.0/16")), Some("narrow"));
+        assert_eq!(table.len(), 1);
+        assert_eq!(table.lookup(address("10.1.2.3")), Some(&"wide"));
+
+        // Removing what is not there changes nothing.
+        assert_eq!(table.remove(&network("10.1.0.0/16")), None);
+        assert_eq!(table.remove(&network("10.0.0.0/9")), None);
+        assert_eq!(table.len(), 1);
+
+        assert_eq!(table.remove(&network("10.0.0.0/8")), Some("wide"));
+        assert!(table.is_empty());
+        assert_eq!(table.lookup(address("10.1.2.3")), None);
+
+        // A removed network can be added again.
+        table.insert(network("10.0.0.0/8"), "again").unwrap();
+        assert_eq!(table.lookup(address("10.9.9.9")), Some(&"again"));
     }
 
     #[test]
