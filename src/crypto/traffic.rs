@@ -163,6 +163,16 @@ impl TrafficReceiver {
         self.local_receiver_id
     }
 
+    /// Returns the largest counter of any datagram this receiver has opened.
+    ///
+    /// A datagram that opens with a larger counter is the newest the peer has
+    /// sent, which is what makes its source address trustworthy as the peer's
+    /// current address: an attacker replaying an older datagram from another
+    /// address cannot produce one.
+    pub const fn highest_counter(&self) -> Option<u64> {
+        self.window.highest()
+    }
+
     /// Authenticates, replay-checks, and decrypts one decoded datagram.
     ///
     /// The counter is recorded only after authentication succeeds, so forged
@@ -289,6 +299,26 @@ mod tests {
             open(&mut server_rx, &datagram),
             Err(TrafficError::Replayed(ReplayError::Duplicate))
         );
+    }
+
+    #[test]
+    fn highest_counter_ignores_forged_and_replayed_datagrams() {
+        let ((mut client_tx, _), (_, mut server_rx)) = pairs();
+        let first = client_tx.seal(MessageType::Data, b"one").unwrap();
+        let second = client_tx.seal(MessageType::Data, b"two").unwrap();
+        let mut forged = client_tx.seal(MessageType::Data, b"three").unwrap();
+
+        *forged.last_mut().unwrap() ^= 1;
+
+        assert_eq!(server_rx.highest_counter(), None);
+
+        open(&mut server_rx, &second).unwrap();
+        assert_eq!(server_rx.highest_counter(), Some(2));
+
+        open(&mut server_rx, &first).unwrap();
+        assert!(open(&mut server_rx, &forged).is_err());
+        assert!(open(&mut server_rx, &second).is_err());
+        assert_eq!(server_rx.highest_counter(), Some(2));
     }
 
     #[test]

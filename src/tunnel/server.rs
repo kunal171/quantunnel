@@ -1,261 +1,738 @@
-//! The server end of a tunnel with one configured peer, without I/O.
+//! The server end of the tunnel for any number of peers, without I/O.
 
+use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use std::{error::Error, fmt};
 
 use super::lifecycle::{TunnelEvent, TunnelState};
-use super::link::{Link, LinkLoss};
+use super::link::{Link, LinkLoss, Received};
+use super::rate_limit::HelloLimiter;
 use super::timers::Timers;
-use super::{Action, Endpoint, Event};
-use crate::crypto::identity::{PrivateIdentity, PublicIdentity};
-use crate::handshake::{AcceptError, Responder, ResponderEvent};
+use super::{Action, Event};
+use crate::crypto::identity::{IdentityId, PrivateIdentity, PublicIdentity};
+use crate::handshake::cookie::cookie_reply;
+use crate::handshake::{AcceptError, CookieJar, Responder, ResponderEvent};
 use crate::net::cidr::Ipv4Cidr;
-use crate::wire::header::{MessageType, decode_datagram};
+use crate::net::ipv4::decode_ipv4_header;
+use crate::net::routing::RoutingTable;
+use crate::wire::header::{
+    HANDSHAKE_COUNTER, Header, MessageType, UNASSIGNED_RECEIVER_ID, decode_datagram,
+};
+use crate::wire::messages::ClientHello;
 
-/// Handshakes one server keeps waiting at a time.
+/// Bounds on what clients that have not yet proven anything can make a
+/// server spend.
 ///
-/// Each costs the server public-key work and memory before the client has
-/// proven anything, so the number is bounded.
-pub const MAX_PENDING_HANDSHAKES: usize = 16;
+/// [`Limits::default`] suits a server with up to a few thousand peers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Handshakes the server keeps waiting at a time.
+    ///
+    /// Each costs public-key work and a few kilobytes before the client has
+    /// proven anything. When more than half are in use the server is *under
+    /// load* and makes every new client prove with a cookie that it receives
+    /// at the address it sends from.
+    pub max_pending_handshakes: usize,
+    /// Handshakes one source address may start at once.
+    ///
+    /// Clients behind one NAT share an address, so this should be at least
+    /// the largest number of them expected to reconnect at the same moment.
+    pub hello_burst: u32,
+    /// Time after which a source address may start one more handshake.
+    pub hello_refill_interval: Duration,
+    /// Source addresses whose handshake rate is tracked at a time.
+    pub max_tracked_sources: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_pending_handshakes: 1024,
+            hello_burst: 32,
+            hello_refill_interval: Duration::from_millis(100),
+            max_tracked_sources: 8192,
+        }
+    }
+}
+
+/// One client a server accepts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerPeer {
+    /// The peer's pinned public identity.
+    pub identity: PublicIdentity,
+    /// Inner networks that belong to this peer: it may send from them, and
+    /// packets addressed to them are sent to it.
+    pub allowed_ips: Vec<Ipv4Cidr>,
+}
+
+/// Why a peer could not be added to a server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerError {
+    /// The peer has the server's own identity.
+    OwnIdentity,
+    /// A peer with this identity is already present.
+    DuplicateIdentity(IdentityId),
+    /// One of the peer's networks already belongs to a peer, or is listed
+    /// twice.
+    DuplicateNetwork(Ipv4Cidr),
+}
+
+impl fmt::Display for PeerError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OwnIdentity => write!(formatter, "the peer has the server's own identity"),
+            Self::DuplicateIdentity(identity) => {
+                write!(formatter, "a peer with identity {identity} already exists")
+            }
+            Self::DuplicateNetwork(network) => {
+                write!(formatter, "allowed network {network} is already in use")
+            }
+        }
+    }
+}
+
+impl Error for PeerError {}
+
+/// What a server currently knows about one peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerStatus {
+    /// The peer's identity.
+    pub identity: IdentityId,
+    /// The UDP address the peer was last heard from; `None` without a session.
+    pub endpoint: Option<SocketAddr>,
+    /// Where the peer is in the tunnel lifecycle.
+    pub state: TunnelState,
+}
+
+/// One thing the caller must do on behalf of a [`ServerTunnel`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerAction {
+    /// Send this datagram to `destination` over UDP.
+    SendDatagram {
+        /// Where to send it.
+        destination: SocketAddr,
+        /// The bytes to send.
+        datagram: Vec<u8>,
+    },
+    /// Hand this authenticated inner IP packet to the local network device.
+    DeliverPacket(Vec<u8>),
+    /// Report this event about one peer; it requires no I/O.
+    Event {
+        /// The peer it happened to.
+        peer: IdentityId,
+        /// What happened.
+        event: Event,
+    },
+}
+
+struct Peer {
+    identity: PublicIdentity,
+    allowed_ips: Vec<Ipv4Cidr>,
+    link: Link,
+    /// Source address of the newest authenticated frame.
+    endpoint: Option<SocketAddr>,
+    state: TunnelState,
+    /// The receiver IDs this peer has in the session table.
+    registered: [Option<u32>; 2],
+}
+
+impl Peer {
+    fn transition(&mut self, event: TunnelEvent) {
+        if let Ok(next) = self.state.transition(event) {
+            self.state = next;
+        }
+    }
+}
 
 struct Pending {
     responder: Responder,
     created: Instant,
 }
 
-/// Answers a single configured peer's handshakes and carries its traffic.
+/// Answers handshakes from its configured peers and carries their traffic.
 ///
-/// The server never initiates: it replies to handshakes, installs a session
-/// once the client has proven itself, and drops the session when the client
-/// stops answering. A new handshake from the same client replaces the
-/// session, which is how both rekeys and client restarts arrive.
+/// The caller owns one unconnected UDP socket and one network device. It
+/// passes in every datagram with its source address, every inner packet the
+/// device produces, and the current time, and carries out the
+/// [`ServerAction`]s that come back. `crate::runtime::serve` does this with
+/// `tokio`.
+///
+/// The server never initiates. It answers handshakes, installs a session
+/// once a client has proven its identity, sends each inner packet to the
+/// peer that owns its destination address, and drops a peer's sessions when
+/// the peer stops answering. A new handshake from a connected peer replaces
+/// its session, which is how both rekeys and client restarts arrive.
+///
+/// A peer's address is never configured. It is the source of the newest
+/// frame that authenticated under the peer's current session, so a client
+/// that moves to another network keeps its session.
 pub struct ServerTunnel {
     identity: Arc<PrivateIdentity>,
-    peer: PublicIdentity,
     timers: Timers,
-    link: Link,
-    state: TunnelState,
-    pending: Vec<Pending>,
+    limits: Limits,
+    peers: HashMap<IdentityId, Peer>,
+    /// Receiver ID of every live session, and the peer it belongs to.
+    sessions: HashMap<u32, IdentityId>,
+    /// Inner network to the peer that owns it.
+    routes: RoutingTable<IdentityId>,
+    /// Handshakes that have not yet produced a session, by receiver ID.
+    pending: HashMap<u32, Pending>,
+    cookies: CookieJar,
+    limiter: HelloLimiter,
 }
 
-impl ServerTunnel {
-    /// Creates a server that accepts only `peer`.
-    ///
-    /// `allowed_ips` are the inner source networks that peer may send from.
-    pub fn new(
-        identity: Arc<PrivateIdentity>,
-        peer: PublicIdentity,
-        allowed_ips: Vec<Ipv4Cidr>,
-        timers: Timers,
-    ) -> Self {
-        Self {
-            identity,
-            peer,
-            timers,
-            link: Link::new(allowed_ips, timers),
-            state: TunnelState::Handshaking,
-            pending: Vec::new(),
+/// Brings the session table in line with the sessions `peer` holds now.
+fn sync_sessions(sessions: &mut HashMap<u32, IdentityId>, peer: &mut Peer) {
+    let live = peer.link.receiver_ids();
+
+    if live == peer.registered {
+        return;
+    }
+
+    for stale in peer.registered.into_iter().flatten() {
+        if !live.contains(&Some(stale)) {
+            sessions.remove(&stale);
         }
     }
 
-    /// Returns how many handshakes are waiting for the client to continue.
+    for id in live.into_iter().flatten() {
+        sessions.insert(id, peer.identity.id());
+    }
+
+    peer.registered = live;
+}
+
+/// Turns what a peer's link wants done into actions that name an address.
+///
+/// An inner packet is delivered only if its source address routes back to
+/// the peer it came from. With nested networks a peer's own list is not
+/// enough: a peer that owns `10.0.0.0/8` must not send as `10.1.2.3` when
+/// another peer owns `10.1.2.3/32`.
+fn address_actions(
+    peer: &Peer,
+    routes: &RoutingTable<IdentityId>,
+    link_actions: Vec<Action>,
+    actions: &mut Vec<ServerAction>,
+) {
+    let identity = peer.identity.id();
+
+    for action in link_actions {
+        match action {
+            Action::SendDatagram(datagram) => match peer.endpoint {
+                Some(destination) => actions.push(ServerAction::SendDatagram {
+                    destination,
+                    datagram,
+                }),
+                None => log::debug!("dropped a datagram for {identity}: no known address"),
+            },
+            Action::DeliverPacket(packet) => {
+                let owner = decode_ipv4_header(&packet)
+                    .ok()
+                    .and_then(|header| routes.lookup(header.source()));
+
+                if owner == Some(&identity) {
+                    actions.push(ServerAction::DeliverPacket(packet));
+                } else {
+                    log::debug!(
+                        "dropped inbound inner packet from {identity}: its source address \
+                         belongs to another peer"
+                    );
+                }
+            }
+            Action::Event(event) => actions.push(ServerAction::Event {
+                peer: identity,
+                event,
+            }),
+        }
+    }
+}
+
+impl ServerTunnel {
+    /// Creates a server with no peers; add them with [`Self::add_peer`].
+    ///
+    /// Fails only if the operating system cannot supply the randomness for
+    /// the cookie secret.
+    pub fn new(
+        identity: Arc<PrivateIdentity>,
+        timers: Timers,
+        limits: Limits,
+        now: Instant,
+    ) -> Result<Self, getrandom::Error> {
+        Ok(Self {
+            identity,
+            timers,
+            limits,
+            peers: HashMap::new(),
+            sessions: HashMap::new(),
+            routes: RoutingTable::new(),
+            pending: HashMap::new(),
+            cookies: CookieJar::new(now)?,
+            limiter: HelloLimiter::new(
+                limits.hello_burst,
+                limits.hello_refill_interval,
+                limits.max_tracked_sources,
+            ),
+        })
+    }
+
+    /// Starts accepting `peer`. On an error nothing has changed.
+    ///
+    /// Networks of different peers may nest; an address then belongs to the
+    /// peer with the most specific network. The same network cannot belong
+    /// to two peers.
+    pub fn add_peer(&mut self, peer: ServerPeer) -> Result<(), PeerError> {
+        let identity = peer.identity.id();
+
+        if identity == self.identity.public().id() {
+            return Err(PeerError::OwnIdentity);
+        }
+
+        if self.peers.contains_key(&identity) {
+            return Err(PeerError::DuplicateIdentity(identity));
+        }
+
+        for (index, network) in peer.allowed_ips.iter().enumerate() {
+            if let Err(duplicate) = self.routes.insert(*network, identity) {
+                for added in &peer.allowed_ips[..index] {
+                    self.routes.remove(added);
+                }
+
+                return Err(PeerError::DuplicateNetwork(duplicate.0));
+            }
+        }
+
+        self.peers.insert(
+            identity,
+            Peer {
+                link: Link::new(peer.allowed_ips.clone(), self.timers),
+                identity: peer.identity,
+                allowed_ips: peer.allowed_ips,
+                endpoint: None,
+                state: TunnelState::Handshaking,
+                registered: [None; 2],
+            },
+        );
+
+        Ok(())
+    }
+
+    /// Stops accepting the peer with `identity` and drops its sessions at
+    /// once. Returns whether there was such a peer.
+    ///
+    /// A handshake the peer has in progress can no longer complete.
+    pub fn remove_peer(&mut self, identity: &IdentityId) -> bool {
+        let Some(peer) = self.peers.remove(identity) else {
+            return false;
+        };
+
+        for network in &peer.allowed_ips {
+            self.routes.remove(network);
+        }
+
+        for id in peer.registered.into_iter().flatten() {
+            self.sessions.remove(&id);
+        }
+
+        true
+    }
+
+    /// Returns what the server knows about the peer with `identity`.
+    pub fn peer(&self, identity: &IdentityId) -> Option<PeerStatus> {
+        self.peers.get(identity).map(|peer| PeerStatus {
+            identity: *identity,
+            endpoint: peer.endpoint,
+            state: peer.state,
+        })
+    }
+
+    /// Returns what the server knows about every peer, in no particular order.
+    pub fn peers(&self) -> impl Iterator<Item = PeerStatus> + '_ {
+        self.peers.iter().map(|(identity, peer)| PeerStatus {
+            identity: *identity,
+            endpoint: peer.endpoint,
+            state: peer.state,
+        })
+    }
+
+    /// Returns how many handshakes are waiting for a client to continue.
     pub fn pending_handshakes(&self) -> usize {
         self.pending.len()
     }
 
-    fn transition(&mut self, event: TunnelEvent) {
-        if let Ok(next) = self.state.transition(event) {
-            self.state = next;
-        }
+    /// Returns how many receiver IDs the session table holds.
+    #[cfg(test)]
+    pub(crate) fn session_table_len(&self) -> usize {
+        self.sessions.len()
+    }
+
+    /// Reports whether new clients currently have to present a cookie.
+    pub fn is_under_load(&self) -> bool {
+        self.pending.len().saturating_mul(2) > self.limits.max_pending_handshakes
     }
 
     fn expire_pending(&mut self, now: Instant) {
         let lifetime = self.timers.pending_handshake_lifetime;
 
         self.pending
-            .retain(|pending| now.saturating_duration_since(pending.created) < lifetime);
+            .retain(|_, pending| now.saturating_duration_since(pending.created) < lifetime);
     }
 
-    fn handle_client_hello(&mut self, datagram: &[u8], now: Instant, actions: &mut Vec<Action>) {
-        // A repeated hello gets the reply it got before instead of a second
-        // handshake.
-        if let Some(pending) = self
-            .pending
-            .iter_mut()
-            .find(|pending| pending.responder.started_by(datagram))
-        {
-            Self::respond(&self.peer, &mut pending.responder, datagram, actions);
+    fn handle_client_hello(
+        &mut self,
+        source: SocketAddr,
+        header: &Header,
+        payload: &[u8],
+        datagram: &[u8],
+        now: Instant,
+        actions: &mut Vec<ServerAction>,
+    ) {
+        // Everything that costs nothing is checked before anything that
+        // costs something.
+        if header.receiver_id() != UNASSIGNED_RECEIVER_ID || header.counter() != HANDSHAKE_COUNTER {
+            log::debug!("dropped ClientHello from {source}: malformed header");
             return;
         }
 
-        if self.pending.len() >= MAX_PENDING_HANDSHAKES {
-            log::debug!("dropped ClientHello: too many pending handshakes");
+        let hello = match ClientHello::decode(payload) {
+            Ok(hello) if hello.sender_id != UNASSIGNED_RECEIVER_ID => hello,
+            Ok(_) => {
+                log::debug!("dropped ClientHello from {source}: reserved receiver ID");
+                return;
+            }
+            Err(error) => {
+                log::debug!("dropped ClientHello from {source}: {error}");
+                return;
+            }
+        };
+
+        // A repeated hello gets the reply it got before instead of a second
+        // handshake. The reply is no larger than the hello, so answering a
+        // forged source address amplifies nothing.
+        if let Some(pending) = self
+            .pending
+            .values_mut()
+            .find(|pending| pending.responder.started_by(datagram))
+        {
+            match pending.responder.handle_datagram(datagram, |_| None) {
+                ResponderEvent::Send(server_hello) => actions.push(ServerAction::SendDatagram {
+                    destination: source,
+                    datagram: server_hello,
+                }),
+                ResponderEvent::Ignored(reason) => {
+                    log::debug!("ignored repeated ClientHello from {source}: {reason}");
+                }
+                ResponderEvent::Established { .. } => {
+                    unreachable!("a ClientHello never completes a handshake")
+                }
+            }
+
+            return;
+        }
+
+        if self.is_under_load() {
+            let proven = hello
+                .cookie
+                .is_some_and(|cookie| self.cookies.is_valid(source, &cookie, now));
+
+            if !proven {
+                log::debug!("under load: asked {source} for a cookie");
+                actions.push(ServerAction::SendDatagram {
+                    destination: source,
+                    datagram: cookie_reply(hello.sender_id, self.cookies.issue(source, now)),
+                });
+                return;
+            }
+        }
+
+        if self.pending.len() >= self.limits.max_pending_handshakes {
+            log::debug!("dropped ClientHello from {source}: too many pending handshakes");
+            return;
+        }
+
+        if !self.limiter.allow(source.ip(), now) {
+            log::debug!("dropped ClientHello from {source}: too many handshakes from this address");
             return;
         }
 
         match Responder::accept(Arc::clone(&self.identity), datagram) {
             Ok((responder, server_hello)) => {
-                self.pending.push(Pending {
-                    responder,
-                    created: now,
+                let id = responder.local_receiver_id();
+
+                // Receiver IDs are random, so two can collide. The client
+                // retransmits and the next attempt draws another.
+                if self.sessions.contains_key(&id) || self.pending.contains_key(&id) {
+                    log::debug!("dropped ClientHello from {source}: receiver ID collision");
+                    return;
+                }
+
+                self.pending.insert(
+                    id,
+                    Pending {
+                        responder,
+                        created: now,
+                    },
+                );
+                actions.push(ServerAction::SendDatagram {
+                    destination: source,
+                    datagram: server_hello,
                 });
-                actions.push(Action::SendDatagram(server_hello));
             }
-            Err(AcceptError::Ignored(reason)) => log::debug!("ignored ClientHello: {reason}"),
+            Err(AcceptError::Ignored(reason)) => {
+                log::debug!("ignored ClientHello from {source}: {reason}");
+            }
             Err(AcceptError::Random(error)) => {
                 log::error!("could not answer a ClientHello: {error}");
             }
         }
     }
 
-    /// Gives a datagram to one pending handshake and returns the session it
-    /// produced, if the datagram was the client's proof.
-    fn respond(
-        peer: &PublicIdentity,
-        responder: &mut Responder,
-        datagram: &[u8],
-        actions: &mut Vec<Action>,
-    ) -> Option<ResponderEvent> {
-        let event =
-            responder.handle_datagram(datagram, |claimed| (*claimed == peer.id()).then_some(peer));
-
-        match event {
-            ResponderEvent::Ignored(reason) => {
-                log::debug!("ignored handshake message: {reason}");
-                None
-            }
-            ResponderEvent::Send(reply) => {
-                actions.push(Action::SendDatagram(reply));
-                None
-            }
-            established @ ResponderEvent::Established { .. } => Some(established),
-        }
-    }
-
-    /// Routes a datagram to the pending handshake that owns its receiver ID.
+    /// Gives a datagram to the pending handshake that owns its receiver ID.
+    /// Returns whether there was one.
     fn handle_pending(
         &mut self,
+        source: SocketAddr,
         receiver_id: u32,
         datagram: &[u8],
         now: Instant,
-        actions: &mut Vec<Action>,
+        actions: &mut Vec<ServerAction>,
     ) -> bool {
-        let Some(index) = self
-            .pending
-            .iter()
-            .position(|pending| pending.responder.local_receiver_id() == receiver_id)
+        let Some(pending) = self.pending.get_mut(&receiver_id) else {
+            return false;
+        };
+        let peers = &self.peers;
+        let event = pending.responder.handle_datagram(datagram, |claimed| {
+            peers.get(claimed).map(|peer| &peer.identity)
+        });
+
+        let (session, message_type, plaintext) = match event {
+            ResponderEvent::Ignored(reason) => {
+                log::debug!("ignored handshake message from {source}: {reason}");
+                return true;
+            }
+            ResponderEvent::Send(reply) => {
+                actions.push(ServerAction::SendDatagram {
+                    destination: source,
+                    datagram: reply,
+                });
+                return true;
+            }
+            ResponderEvent::Established {
+                session,
+                message_type,
+                plaintext,
+            } => (session, message_type, plaintext),
+        };
+
+        self.pending.remove(&receiver_id);
+
+        let identity = session.peer;
+        let Some(peer) = self.peers.get_mut(&identity) else {
+            // Removed while its handshake was in flight.
+            log::debug!("dropped a completed handshake: peer {identity} no longer exists");
+            return true;
+        };
+
+        let previous_endpoint = peer.endpoint;
+        let rekeyed = peer.link.install(session, now);
+
+        // The frame that completes a handshake is by definition the newest
+        // on the new session, so its source is where the peer is.
+        peer.endpoint = Some(source);
+        peer.transition(TunnelEvent::HandshakeSucceeded);
+
+        actions.push(ServerAction::Event {
+            peer: identity,
+            event: if rekeyed {
+                Event::Rekeyed
+            } else {
+                Event::Established { peer: identity }
+            },
+        });
+
+        if rekeyed && previous_endpoint != Some(source) {
+            actions.push(ServerAction::Event {
+                peer: identity,
+                event: Event::Roamed { endpoint: source },
+            });
+        }
+
+        let mut link_actions = Vec::new();
+
+        peer.link
+            .handle_authenticated(message_type, plaintext, now, &mut link_actions);
+        sync_sessions(&mut self.sessions, peer);
+        address_actions(peer, &self.routes, link_actions, actions);
+
+        true
+    }
+
+    /// Gives a traffic datagram to the session that owns its receiver ID.
+    /// Returns whether there was one.
+    fn handle_session_traffic(
+        &mut self,
+        source: SocketAddr,
+        header: &Header,
+        payload: &[u8],
+        now: Instant,
+        actions: &mut Vec<ServerAction>,
+    ) -> bool {
+        let Some(peer) = self
+            .sessions
+            .get(&header.receiver_id())
+            .and_then(|identity| self.peers.get_mut(identity))
         else {
             return false;
         };
 
-        let established = Self::respond(
-            &self.peer,
-            &mut self.pending[index].responder,
-            datagram,
-            actions,
-        );
+        let mut link_actions = Vec::new();
+        let received = peer
+            .link
+            .handle_traffic(header, payload, now, &mut link_actions);
 
-        if let Some(ResponderEvent::Established {
-            session,
-            message_type,
-            plaintext,
-        }) = established
-        {
-            self.pending.swap_remove(index);
-
-            let peer = session.peer;
-            let rekeyed = self.link.install(session, now);
-
-            self.transition(TunnelEvent::HandshakeSucceeded);
-            actions.push(Action::Event(if rekeyed {
-                Event::Rekeyed
-            } else {
-                Event::Established { peer }
-            }));
-            self.link
-                .handle_authenticated(message_type, plaintext, now, actions);
+        // Only the newest authenticated frame moves the address. A replayed
+        // or delayed one cannot, so an attacker who records a frame and
+        // sends it from elsewhere does not capture the peer's traffic.
+        if received == (Received::Authenticated { newest: true }) && peer.endpoint != Some(source) {
+            peer.endpoint = Some(source);
+            actions.push(ServerAction::Event {
+                peer: peer.identity.id(),
+                event: Event::Roamed { endpoint: source },
+            });
         }
 
-        true
-    }
-}
+        // The session may have expired the moment it was looked at.
+        sync_sessions(&mut self.sessions, peer);
+        address_actions(peer, &self.routes, link_actions, actions);
 
-impl Endpoint for ServerTunnel {
-    fn handle_datagram(&mut self, datagram: &[u8], now: Instant) -> Vec<Action> {
+        received != Received::UnknownReceiver
+    }
+
+    /// Processes one datagram received from `source`.
+    pub fn handle_datagram(
+        &mut self,
+        source: SocketAddr,
+        datagram: &[u8],
+        now: Instant,
+    ) -> Vec<ServerAction> {
         let mut actions = Vec::new();
         let (header, payload) = match decode_datagram(datagram) {
             Ok(decoded) => decoded,
             Err(error) => {
-                log::debug!("dropped malformed datagram: {error}");
+                log::debug!("dropped malformed datagram from {source}: {error}");
                 return actions;
             }
         };
+        let receiver_id = header.receiver_id();
 
         self.expire_pending(now);
 
         let handled = match header.message_type() {
             MessageType::ClientHello => {
-                self.handle_client_hello(datagram, now, &mut actions);
+                self.handle_client_hello(source, &header, payload, datagram, now, &mut actions);
                 true
             }
             message_type if message_type.is_traffic() => {
-                self.link
-                    .handle_traffic(&header, payload, now, &mut actions)
-                    || self.handle_pending(header.receiver_id(), datagram, now, &mut actions)
+                self.handle_session_traffic(source, &header, payload, now, &mut actions)
+                    || self.handle_pending(source, receiver_id, datagram, now, &mut actions)
             }
-            _ => self.handle_pending(header.receiver_id(), datagram, now, &mut actions),
+            MessageType::ClientAuth => {
+                self.handle_pending(source, receiver_id, datagram, now, &mut actions)
+            }
+            // Messages only a server sends.
+            _ => false,
         };
 
         if !handled {
             log::debug!(
-                "dropped {:?} for unknown receiver {:#010x}",
+                "dropped {:?} from {source} for unknown receiver {receiver_id:#010x}",
                 header.message_type(),
-                header.receiver_id()
             );
         }
 
         actions
     }
 
-    fn handle_inner_packet(&mut self, packet: &[u8], now: Instant) -> Vec<Action> {
+    /// Processes one inner IP packet read from the local network device.
+    ///
+    /// The packet goes to the peer whose networks contain its destination
+    /// address. It is dropped if no peer owns that address or the owner has
+    /// no session.
+    pub fn handle_inner_packet(&mut self, packet: &[u8], now: Instant) -> Vec<ServerAction> {
         let mut actions = Vec::new();
+        let destination = match decode_ipv4_header(packet) {
+            Ok(header) => header.destination(),
+            Err(error) => {
+                log::trace!("dropped outbound inner packet: {error}");
+                return actions;
+            }
+        };
+        let Some(peer) = self
+            .routes
+            .lookup(destination)
+            .and_then(|identity| self.peers.get_mut(identity))
+        else {
+            log::trace!("dropped outbound inner packet: no peer owns {destination}");
+            return actions;
+        };
 
-        self.link.send_inner_packet(packet, now, &mut actions);
+        let mut link_actions = Vec::new();
+
+        peer.link.send_inner_packet(packet, now, &mut link_actions);
+        sync_sessions(&mut self.sessions, peer);
+        address_actions(peer, &self.routes, link_actions, &mut actions);
 
         actions
     }
 
-    fn handle_timeout(&mut self, now: Instant) -> Vec<Action> {
+    /// Performs whatever became due: keepalives and expiry. Calling it early
+    /// is harmless.
+    pub fn handle_timeout(&mut self, now: Instant) -> Vec<ServerAction> {
         let mut actions = Vec::new();
 
         self.expire_pending(now);
 
-        match self.link.handle_timeout(now, &mut actions) {
-            Some(LinkLoss::SessionExpired) => {
-                self.transition(TunnelEvent::SessionExpired);
-                actions.push(Action::Event(Event::SessionExpired));
-            }
-            Some(LinkLoss::PeerUnreachable) => {
-                self.transition(TunnelEvent::PeerTimedOut);
-                actions.push(Action::Event(Event::PeerUnreachable));
-            }
-            None => {}
+        for peer in self.peers.values_mut() {
+            let mut link_actions = Vec::new();
+            let loss = peer.link.handle_timeout(now, &mut link_actions);
+
+            sync_sessions(&mut self.sessions, peer);
+            address_actions(peer, &self.routes, link_actions, &mut actions);
+
+            let (transition, event) = match loss {
+                Some(LinkLoss::SessionExpired) => {
+                    (TunnelEvent::SessionExpired, Event::SessionExpired)
+                }
+                Some(LinkLoss::PeerUnreachable) => {
+                    (TunnelEvent::PeerTimedOut, Event::PeerUnreachable)
+                }
+                None => continue,
+            };
+
+            peer.endpoint = None;
+            peer.transition(transition);
+            actions.push(ServerAction::Event {
+                peer: peer.identity.id(),
+                event,
+            });
         }
 
         actions
     }
 
-    fn next_timeout(&self) -> Option<Instant> {
+    /// Returns when [`Self::handle_timeout`] next has work to do.
+    pub fn next_timeout(&self) -> Option<Instant> {
         let lifetime = self.timers.pending_handshake_lifetime;
 
         self.pending
-            .iter()
+            .values()
             .map(|pending| pending.created + lifetime)
-            .chain(self.link.next_timeout())
+            .chain(
+                self.peers
+                    .values()
+                    .filter_map(|peer| peer.link.next_timeout()),
+            )
             .min()
-    }
-
-    fn state(&self) -> TunnelState {
-        self.state
     }
 }

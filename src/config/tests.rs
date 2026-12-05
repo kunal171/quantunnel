@@ -32,7 +32,6 @@ listen = "0.0.0.0:51820"
 name = "laptop"
 public_key = "laptop.pub"
 allowed_ips = ["10.210.0.2/32"]
-endpoint = "198.51.100.7:40000"
 "#;
 
 fn parse(text: &str) -> Result<Config, ConfigError> {
@@ -78,6 +77,7 @@ fn example_files_are_valid() {
     assert!(client(&client_config).full_tunnel);
     assert_eq!(client(&client_config).dns, [Ipv4Addr::new(10, 210, 0, 1)]);
     assert_eq!(server(&server_config).peers[0].name, "laptop");
+    assert_eq!(server(&server_config).peers[1].name, "phone");
     assert_eq!(server_config.interface.name, "rvpn0");
 }
 
@@ -114,7 +114,6 @@ fn server_is_parsed() {
     assert_eq!(config.interface.listen, address("0.0.0.0:51820"));
     assert_eq!(peers.len(), 1);
     assert_eq!(peers[0].name, "laptop");
-    assert_eq!(peers[0].endpoint, Some(address("198.51.100.7:40000")));
 }
 
 #[test]
@@ -291,10 +290,6 @@ fn endpoints_must_be_reachable_destinations() {
         invalid_key(&CLIENT.replace("203.0.113.10:51820", "0.0.0.0:51820")),
         "peer.endpoint"
     );
-    assert_eq!(
-        invalid_key(&SERVER.replace("198.51.100.7:40000", "198.51.100.7:0")),
-        "peer[0].endpoint"
-    );
 }
 
 #[test]
@@ -305,10 +300,6 @@ fn listen_and_endpoint_must_share_an_address_family() {
     );
 
     assert_eq!(invalid_key(&text), "peer.endpoint");
-    assert_eq!(
-        invalid_key(&SERVER.replace("198.51.100.7:40000", "[2001:db8::7]:40000")),
-        "peer[0].endpoint"
-    );
 }
 
 #[test]
@@ -383,7 +374,7 @@ fn a_server_needs_a_fixed_port_and_a_peer() {
 fn second_peer(name: &str, allowed_ips: &str) -> String {
     format!(
         "{SERVER}\n[[peer]]\nname = {name:?}\npublic_key = \"other.pub\"\n\
-         allowed_ips = [{allowed_ips:?}]\nendpoint = \"198.51.100.8:40000\"\n"
+         allowed_ips = [{allowed_ips:?}]\n"
     )
 }
 
@@ -406,15 +397,47 @@ fn peers_must_not_share_inner_addresses() {
 }
 
 #[test]
-fn this_version_serves_one_peer_with_a_fixed_endpoint() {
-    assert_eq!(
-        invalid_key(&second_peer("phone", "10.210.0.3/32")),
-        "peer[1]"
+fn a_server_takes_any_number_of_peers() {
+    let text = format!(
+        "{}\n[[peer]]\nname = \"tablet\"\npublic_key = \"tablet.pub\"\n\
+         allowed_ips = [\"10.210.0.4/32\", \"192.168.50.0/24\"]\n",
+        second_peer("phone", "10.210.0.3/32")
     );
-    assert_eq!(
-        invalid_key(&SERVER.replace("endpoint = \"198.51.100.7:40000\"", "")),
-        "peer[0].endpoint"
+    let config = parse(&text).unwrap();
+    let peers = &server(&config).peers;
+    let names: Vec<&str> = peers.iter().map(|peer| peer.name.as_str()).collect();
+
+    assert_eq!(names, ["laptop", "phone", "tablet"]);
+    assert_eq!(peers[1].public_key, Path::new("/etc/rvpn/other.pub"));
+    assert_eq!(peers[2].allowed_ips.len(), 2);
+}
+
+#[test]
+fn a_later_peer_is_checked_against_every_earlier_one() {
+    let text = format!(
+        "{}\n[[peer]]\nname = \"tablet\"\npublic_key = \"tablet.pub\"\n\
+         allowed_ips = [\"10.210.0.4/32\", \"10.210.0.3/32\"]\n",
+        second_peer("phone", "10.210.0.3/32")
     );
+    let (key, reason) = invalid(&text);
+
+    assert_eq!(key, "peer[2].allowed_ips");
+    assert!(
+        reason.contains("peer[1]") && reason.contains("phone"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_server_peer_has_no_endpoint() {
+    let text = SERVER.replace(
+        "name = \"laptop\"",
+        "name = \"laptop\"\nendpoint = \"198.51.100.7:40000\"",
+    );
+    let (key, reason) = invalid(&text);
+
+    assert_eq!(key, "peer[0].endpoint");
+    assert!(reason.contains("learns each peer's address"), "{reason}");
 }
 
 #[test]
@@ -431,7 +454,6 @@ fn a_configuration_built_in_code_is_validated_the_same_way() {
                 name: "laptop".to_owned(),
                 public_key: PathBuf::from("laptop.pub"),
                 allowed_ips: vec!["10.210.0.2/32".parse().unwrap()],
-                endpoint: Some(address("198.51.100.7:40000")),
             }],
         }),
     };

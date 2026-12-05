@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use super::initiator::MAX_SERVER_HELLOS;
+use super::cookie::cookie_reply;
+use super::initiator::{MAX_COOKIES, MAX_SERVER_HELLOS};
 use super::{
     AcceptError, EstablishedSession, IgnoreReason, Initiator, InitiatorEvent, Responder,
     ResponderEvent, plain_handshake_datagram,
@@ -11,8 +12,8 @@ use crate::crypto::identity::{PrivateIdentity, PublicIdentity};
 use crate::crypto::kem::{KemError, X25519Secret};
 use crate::wire::header::{HEADER_SIZE, MessageType, decode_datagram};
 use crate::wire::messages::{
-    CLIENT_AUTH_SEALED_LENGTH, CLIENT_HELLO_LENGTH, SERVER_AUTH_SEALED_LENGTH, SERVER_HELLO_LENGTH,
-    ServerHello,
+    CLIENT_AUTH_SEALED_LENGTH, CLIENT_HELLO_LENGTH, CLIENT_HELLO_WITH_COOKIE_LENGTH, COOKIE_LENGTH,
+    SERVER_AUTH_SEALED_LENGTH, SERVER_HELLO_LENGTH, ServerHello,
 };
 
 struct Peers {
@@ -431,7 +432,12 @@ fn retransmit_follows_the_handshake() {
     let (mut responder, server_hello) = peers.accept(&client_hello);
     let client_auth = client_sends(initiator.handle_datagram(&server_hello));
 
-    assert_eq!(initiator.retransmit(), vec![client_auth.clone()]);
+    // The hello is still repeated: a server that dropped the handshake
+    // would otherwise never hear of it again.
+    assert_eq!(
+        initiator.retransmit(),
+        vec![client_hello.clone(), client_auth.clone()]
+    );
 
     let server_auth = server_sends(peers.respond(&mut responder, &client_auth));
 
@@ -849,12 +855,189 @@ fn forged_server_hellos_are_bounded_and_do_not_block_the_real_server() {
 
     let client_auth = client_sends(initiator.handle_datagram(&server_hello));
 
-    assert_eq!(initiator.retransmit().len(), MAX_SERVER_HELLOS);
+    // The hello and one ClientAuth per answered ServerHello.
+    assert_eq!(initiator.retransmit().len(), 1 + MAX_SERVER_HELLOS);
     assert_eq!(
         client_ignores(initiator.handle_datagram(&forged_hello(&initiator, 99))),
         IgnoreReason::TooManyServerHellos
     );
 
+    let server_auth = server_sends(peers.respond(&mut responder, &client_auth));
+    let (mut client, confirmation) = client_establishes(initiator.handle_datagram(&server_auth));
+    let (mut server, _, _) = server_establishes(peers.respond(&mut responder, &confirmation));
+
+    assert_sessions_interoperate(&mut client, &mut server);
+}
+
+/// Finishes a handshake whose ClientHello the caller already has.
+fn finish(peers: &Peers, initiator: &mut Initiator, client_hello: &[u8]) {
+    let (mut responder, server_hello) = peers.accept(client_hello);
+    let client_auth = client_sends(initiator.handle_datagram(&server_hello));
+    let server_auth = server_sends(peers.respond(&mut responder, &client_auth));
+    let (mut client, confirmation) = client_establishes(initiator.handle_datagram(&server_auth));
+    let (mut server, _, _) = server_establishes(peers.respond(&mut responder, &confirmation));
+
+    assert_sessions_interoperate(&mut client, &mut server);
+}
+
+#[test]
+fn cookie_reply_makes_the_client_repeat_its_hello_with_the_cookie() {
+    let peers = Peers::generate();
+    let (mut initiator, client_hello) = peers.start();
+    let reply = cookie_reply(initiator.local_receiver_id(), [0x5a; COOKIE_LENGTH]);
+    let with_cookie = client_sends(initiator.handle_datagram(&reply));
+
+    let (_, plain) = decode_datagram(&client_hello).unwrap();
+    let (header, payload) = decode_datagram(&with_cookie).unwrap();
+
+    assert_eq!(header.message_type(), MessageType::ClientHello);
+    assert_eq!(payload.len(), CLIENT_HELLO_WITH_COOKIE_LENGTH);
+    // Same ephemeral keys and receiver ID; only the cookie is appended.
+    assert_eq!(&payload[..CLIENT_HELLO_LENGTH], plain);
+    assert_eq!(&payload[CLIENT_HELLO_LENGTH..], [0x5a; COOKIE_LENGTH]);
+    assert_eq!(initiator.retransmit(), vec![with_cookie.clone()]);
+
+    finish(&peers, &mut initiator, &with_cookie);
+}
+
+#[test]
+fn hello_with_and_without_a_cookie_produce_the_same_keys() {
+    // The server may answer either copy; the transcript must not depend on
+    // which one it saw.
+    let peers = Peers::generate();
+    let (mut initiator, client_hello) = peers.start();
+    let reply = cookie_reply(initiator.local_receiver_id(), [7; COOKIE_LENGTH]);
+
+    client_sends(initiator.handle_datagram(&reply));
+    finish(&peers, &mut initiator, &client_hello);
+}
+
+#[test]
+fn repeated_and_misaddressed_cookie_replies_are_ignored() {
+    let peers = Peers::generate();
+    let (mut initiator, _) = peers.start();
+    let id = initiator.local_receiver_id();
+    let reply = cookie_reply(id, [1; COOKIE_LENGTH]);
+
+    assert_eq!(
+        client_ignores(initiator.handle_datagram(&cookie_reply(id ^ 1, [1; COOKIE_LENGTH]))),
+        IgnoreReason::WrongReceiver
+    );
+    assert_eq!(
+        client_ignores(initiator.handle_datagram(&cookie_reply(0, [1; COOKIE_LENGTH]))),
+        IgnoreReason::WrongReceiver
+    );
+
+    let mut short = plain_handshake_datagram(MessageType::CookieReply, id, &[1; 31]);
+
+    assert!(matches!(
+        client_ignores(initiator.handle_datagram(&short)),
+        IgnoreReason::InvalidPayload(_)
+    ));
+
+    short[6] = 1;
+    assert!(matches!(
+        client_ignores(initiator.handle_datagram(&short)),
+        IgnoreReason::UnexpectedCounter
+    ));
+
+    client_sends(initiator.handle_datagram(&reply));
+    assert_eq!(
+        client_ignores(initiator.handle_datagram(&reply)),
+        IgnoreReason::RepeatedCookie
+    );
+}
+
+#[test]
+fn distinct_cookies_are_bounded_per_handshake() {
+    let peers = Peers::generate();
+    let (mut initiator, _) = peers.start();
+    let id = initiator.local_receiver_id();
+
+    for round in 0..MAX_COOKIES {
+        client_sends(initiator.handle_datagram(&cookie_reply(id, [round as u8; COOKIE_LENGTH])));
+    }
+
+    let last = initiator.retransmit();
+
+    assert_eq!(
+        client_ignores(initiator.handle_datagram(&cookie_reply(id, [0xff; COOKIE_LENGTH]))),
+        IgnoreReason::TooManyCookies
+    );
+    assert_eq!(initiator.retransmit(), last);
+
+    // The handshake still completes with the last cookie it adopted.
+    finish(&peers, &mut initiator, &last[0]);
+}
+
+#[test]
+fn cookie_reply_after_the_handshake_finished_is_ignored() {
+    let peers = Peers::generate();
+    let (mut initiator, client_hello) = peers.start();
+    let id = initiator.local_receiver_id();
+
+    finish(&peers, &mut initiator, &client_hello);
+
+    assert_eq!(
+        client_ignores(initiator.handle_datagram(&cookie_reply(id, [1; COOKIE_LENGTH]))),
+        IgnoreReason::Finished
+    );
+}
+
+#[test]
+fn responder_treats_a_hello_with_a_cookie_as_the_same_hello() {
+    let peers = Peers::generate();
+    let (mut initiator, client_hello) = peers.start();
+    let reply = cookie_reply(initiator.local_receiver_id(), [3; COOKIE_LENGTH]);
+    let with_cookie = client_sends(initiator.handle_datagram(&reply));
+
+    for (first, repeat) in [(&client_hello, &with_cookie), (&with_cookie, &client_hello)] {
+        let (mut responder, server_hello) = peers.accept(first);
+
+        assert!(responder.started_by(first));
+        assert!(responder.started_by(repeat));
+        assert_eq!(
+            server_sends(peers.respond(&mut responder, repeat)),
+            server_hello
+        );
+    }
+
+    // A different hello is still a different handshake.
+    let (_, other) = peers.start();
+    let (mut responder, _) = peers.accept(&client_hello);
+
+    assert!(!responder.started_by(&other));
+    assert_eq!(
+        server_ignores(peers.respond(&mut responder, &other)),
+        IgnoreReason::DifferentHandshake
+    );
+}
+
+#[test]
+fn client_recovers_when_the_server_lost_the_handshake_after_its_hello() {
+    // The server answers the hello and then forgets the handshake, as after
+    // a restart. The retransmitted hello starts a second one and the client,
+    // which answers a new ServerHello while it waits, completes it.
+    let peers = Peers::generate();
+    let (mut initiator, client_hello) = peers.start();
+    let (lost, server_hello) = peers.accept(&client_hello);
+    let stale_auth = client_sends(initiator.handle_datagram(&server_hello));
+
+    drop(lost);
+
+    let resent = initiator.retransmit();
+
+    assert_eq!(resent, vec![client_hello.clone(), stale_auth.clone()]);
+
+    let (mut responder, second_hello) = peers.accept(&resent[0]);
+
+    // The ClientAuth for the forgotten handshake means nothing to the new one.
+    assert_eq!(
+        server_ignores(peers.respond(&mut responder, &stale_auth)),
+        IgnoreReason::WrongReceiver
+    );
+
+    let client_auth = client_sends(initiator.handle_datagram(&second_hello));
     let server_auth = server_sends(peers.respond(&mut responder, &client_auth));
     let (mut client, confirmation) = client_establishes(initiator.handle_datagram(&server_auth));
     let (mut server, _, _) = server_establishes(peers.respond(&mut responder, &confirmation));

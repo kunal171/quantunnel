@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::lifecycle::{TunnelEvent, TunnelState};
-use super::link::{Link, LinkLoss};
+use super::link::{Link, LinkLoss, Received};
 use super::timers::{Backoff, Timers};
 use super::{Action, Endpoint, Event};
 use crate::crypto::identity::{PrivateIdentity, PublicIdentity};
@@ -25,9 +25,16 @@ struct Attempt {
 /// The server accepts the client only when it sees a frame under the new
 /// keys, and that frame can be lost. Until the server answers with those
 /// keys the client keeps sending keepalives and sends no data with them.
+///
+/// The server keeps its half only for the pending-handshake lifetime. Once
+/// that has passed since the server proved itself, nobody is left to answer,
+/// so the session is abandoned then instead of at the attempt limit.
 struct Unconfirmed {
     session: EstablishedSession,
+    /// When the handshake attempt that produced the session began.
     started: Instant,
+    /// When the server proved itself and the wait for its answer began.
+    since: Instant,
     next_keepalive: Instant,
     backoff: Backoff,
 }
@@ -130,6 +137,7 @@ impl ClientTunnel {
                 self.unconfirmed = Some(Unconfirmed {
                     session,
                     started,
+                    since: now,
                     next_keepalive: now + backoff.next(),
                     backoff,
                 });
@@ -184,6 +192,14 @@ impl ClientTunnel {
         true
     }
 
+    /// Returns when the unconfirmed session, if there is one, is given up.
+    fn unconfirmed_deadline(&self) -> Option<Instant> {
+        self.unconfirmed.as_ref().map(|unconfirmed| {
+            (unconfirmed.started + self.timers.handshake_attempt_limit)
+                .min(unconfirmed.since + self.timers.pending_handshake_lifetime)
+        })
+    }
+
     fn handle_attempt_timeout(&mut self, now: Instant, actions: &mut Vec<Action>) {
         let limit = self.timers.handshake_attempt_limit;
 
@@ -203,8 +219,10 @@ impl ClientTunnel {
             }
         }
 
+        let deadline = self.unconfirmed_deadline();
+
         if let Some(unconfirmed) = self.unconfirmed.as_mut() {
-            if now.saturating_duration_since(unconfirmed.started) >= limit {
+            if deadline.is_some_and(|deadline| now >= deadline) {
                 self.unconfirmed = None;
                 actions.push(Action::Event(Event::HandshakeTimedOut));
             } else if now >= unconfirmed.next_keepalive {
@@ -235,9 +253,10 @@ impl Endpoint for ClientTunnel {
         if !header.message_type().is_traffic() {
             self.handle_handshake_datagram(datagram, now, &mut actions);
         } else if !self.handle_unconfirmed_traffic(datagram, now, &mut actions)
-            && !self
+            && self
                 .link
                 .handle_traffic(&header, payload, now, &mut actions)
+                == Received::UnknownReceiver
         {
             log::debug!(
                 "dropped {:?} for unknown receiver {:#010x}",
@@ -304,7 +323,8 @@ impl Endpoint for ClientTunnel {
                 .map(|attempt| attempt.next_retransmit.min(attempt.started + limit)),
             self.unconfirmed
                 .as_ref()
-                .map(|unconfirmed| unconfirmed.next_keepalive.min(unconfirmed.started + limit)),
+                .map(|unconfirmed| unconfirmed.next_keepalive)
+                .min(self.unconfirmed_deadline()),
             self.link.next_timeout(),
             self.retry_at,
             rekey,

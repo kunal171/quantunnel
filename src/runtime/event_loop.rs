@@ -1,5 +1,9 @@
 //! The single task that connects a tunnel endpoint to a socket, a device,
 //! a clock, and a shutdown signal.
+//!
+//! `drive` runs an endpoint that has one fixed peer address, which is what a
+//! client is. `serve` runs a server, whose peers come and go at addresses it
+//! learns.
 
 use std::future::{Future, pending};
 use std::io;
@@ -8,7 +12,8 @@ use std::time::Instant;
 use tokio::net::UdpSocket;
 
 use super::device::PacketDevice;
-use crate::tunnel::{Action, Endpoint, Event};
+use crate::crypto::identity::IdentityId;
+use crate::tunnel::{Action, Endpoint, Event, ServerAction, ServerTunnel};
 use crate::wire::header::MAX_DATAGRAM_SIZE;
 
 /// The largest possible IPv4 packet: its total-length field is 16 bits.
@@ -89,6 +94,82 @@ where
                     log::info!("{event}");
                     on_event(event);
                 }
+            }
+        }
+    }
+}
+
+/// Runs `server` until `shutdown` completes.
+///
+/// `socket` must be bound and must not be connected: datagrams arrive from
+/// every peer and each reply goes to the address the server learned for that
+/// peer. All server state lives in `server` and is touched only by this
+/// task. `on_event` is called for every [`Event`] with the peer it concerns.
+///
+/// Returns an error only when the socket or the device fails in a way that
+/// cannot be retried. A datagram that cannot be sent, a packet the device
+/// refuses, and anything a peer sends are logged and skipped.
+pub async fn serve<D>(
+    server: &mut ServerTunnel,
+    socket: &UdpSocket,
+    device: &mut D,
+    shutdown: impl Future<Output = ()>,
+    mut on_event: impl FnMut(IdentityId, Event),
+) -> io::Result<()>
+where
+    D: PacketDevice,
+{
+    let mut datagram = vec![0_u8; MAX_DATAGRAM_SIZE + 1];
+    let mut packet = vec![0_u8; PACKET_BUFFER_SIZE];
+
+    tokio::pin!(shutdown);
+
+    loop {
+        let actions = tokio::select! {
+            () = &mut shutdown => return Ok(()),
+
+            received = socket.recv_from(&mut datagram) => match received {
+                Ok((length, source)) => {
+                    server.handle_datagram(source, &datagram[..length], Instant::now())
+                }
+                // Some systems report an ICMP error for an earlier send on
+                // the next receive. One peer being gone is not a failure of
+                // the socket.
+                Err(error) if matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset
+                ) => {
+                    log::trace!("a peer is not accepting datagrams: {error}");
+                    continue;
+                }
+                Err(error) => return Err(error),
+            },
+
+            read = device.recv(&mut packet) => {
+                let length = read?;
+
+                server.handle_inner_packet(&packet[..length], Instant::now())
+            }
+
+            () = sleep_until(server.next_timeout()) => server.handle_timeout(Instant::now()),
+        };
+
+        for action in actions {
+            match action {
+                ServerAction::SendDatagram {
+                    destination,
+                    datagram,
+                } => {
+                    if let Err(error) = socket.send_to(&datagram, destination).await {
+                        log::debug!("could not send a datagram to {destination}: {error}");
+                    }
+                }
+                ServerAction::DeliverPacket(bytes) => {
+                    if let Err(error) = device.send(&bytes).await {
+                        log::debug!("device refused an inner packet: {error}");
+                    }
+                }
+                ServerAction::Event { peer, event } => on_event(peer, event),
             }
         }
     }

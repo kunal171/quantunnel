@@ -6,8 +6,8 @@ work is in [v2-roadmap.md](v2-roadmap.md).
 
 ## Where the code is today
 
-After phase 19 the tunnel runs protocol v2 on one `tokio` task per endpoint and is configured by
-a TOML file through the `rvpn` binary:
+After phase 20 the tunnel runs protocol v2 on one `tokio` task per endpoint, is configured by a
+TOML file through the `rvpn` binary, and a server carries any number of peers:
 
 ```text
 src/
@@ -15,9 +15,9 @@ src/
   wire/          header, messages
   crypto/        identity, kem, schedule, session_keys, packet_crypto, traffic,
                  replay_window, send_counter
-  handshake/     initiator, responder
-  net/           ipv4, cidr, full_tunnel
-  tunnel/        client, server, link, sessions, timers, liveness, lifecycle
+  handshake/     initiator, responder, cookie
+  net/           ipv4, cidr, routing, full_tunnel
+  tunnel/        client, server, link, sessions, rate_limit, timers, liveness, lifecycle
   platform/linux/  tun, route_discovery, routes, dns
   runtime/       device, event_loop, shutdown, supervisor, key_files
   learning/      modular, diffie_hellman
@@ -27,7 +27,6 @@ examples/        tun_reader, config/
 
 What is still to come:
 
-- The server accepts one configured peer at a fixed endpoint and uses a connected UDP socket.
 - There is no kill switch, and IPv6 is not blocked in full-tunnel mode.
 - There is no systemd unit or readiness notification.
 
@@ -163,8 +162,7 @@ backend work.
 As built in phase 19: the configuration lives in `config/` rather than `runtime/config.rs`,
 because it is a plain value that embedding programs construct without any runtime. `kill_switch`
 and `allow_lan` are not accepted until the kill switch exists, since unknown keys are errors and
-a key that is accepted but not enforced would be worse than a rejected one. Until the multi-peer
-server, a server takes exactly one `[[peer]]` and that peer needs an `endpoint`.
+a key that is accepted but not enforced would be worse than a rejected one.
 
 ## Command line
 
@@ -207,6 +205,14 @@ routes:   inner address -> peer                         (longest allowed-IP pref
 1. Validate the IPv4 header and look the destination up in `routes`.
 2. No peer, or a peer with no current session: drop and count.
 3. Protect with the peer's current session and send to its endpoint.
+
+As built in phase 20: the tables live in `tunnel/server.rs`, beside the client, instead of
+`runtime/peers.rs`, because they need no I/O and are tested on a simulated network. The peer
+table is keyed by identity ID, and each peer owns a `Link`, the same session, keepalive, and
+allowed-address logic a client uses. The endpoint moves only on the newest authenticated frame
+of the *current* session, and an inbound inner packet must route back to the peer that sent it.
+Peers can be added and removed at run time. See
+[phase20-multi-peer-server.md](phase20-multi-peer-server.md).
 
 The server socket is unconnected and uses `recv_from` and `send_to`. Forwarding between the
 tunnel network and other networks, and NAT, remain host configuration; the documentation gains a

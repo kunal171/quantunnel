@@ -22,6 +22,21 @@ pub(crate) enum LinkLoss {
     PeerUnreachable,
 }
 
+/// What became of a traffic datagram offered to a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Received {
+    /// No session of this link answers to the datagram's receiver ID.
+    UnknownReceiver,
+    /// A session owns the receiver ID but the datagram did not open.
+    Rejected,
+    /// The datagram opened and was acted on.
+    Authenticated {
+        /// Whether it is the newest frame on the current session, and so
+        /// shows the peer's present address.
+        newest: bool,
+    },
+}
+
 pub(crate) struct Link {
     slots: SessionSlots,
     liveness: LivenessTracker,
@@ -72,30 +87,34 @@ impl Link {
         self.next_probe = Some(now + self.timers.keepalive_interval);
     }
 
-    /// Offers a traffic datagram to the sessions. Returns whether a session
-    /// owned its receiver ID, so the caller knows not to look elsewhere.
+    /// Offers a traffic datagram to the sessions and acts on it if it opens.
     pub(crate) fn handle_traffic(
         &mut self,
         header: &Header,
         payload: &[u8],
         now: Instant,
         actions: &mut Vec<Action>,
-    ) -> bool {
+    ) -> Received {
         match self.slots.open(header, payload, now) {
-            Opened::UnknownReceiver => false,
+            Opened::UnknownReceiver => Received::UnknownReceiver,
             Opened::Rejected(error) => {
                 log::debug!(
                     "dropped {:?} counter={}: {error}",
                     header.message_type(),
                     header.counter()
                 );
-                true
+                Received::Rejected
             }
-            Opened::Plaintext(plaintext) => {
+            Opened::Plaintext { plaintext, newest } => {
                 self.handle_authenticated(header.message_type(), plaintext, now, actions);
-                true
+                Received::Authenticated { newest }
             }
         }
+    }
+
+    /// Returns the receiver IDs of the live sessions.
+    pub(crate) fn receiver_ids(&self) -> [Option<u32>; 2] {
+        self.slots.receiver_ids()
     }
 
     /// Acts on a message that has already authenticated under a session of

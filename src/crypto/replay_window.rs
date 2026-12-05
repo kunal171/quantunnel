@@ -54,6 +54,11 @@ impl ReplayWindow {
         }
     }
 
+    /// Returns the largest counter accepted so far.
+    pub const fn highest(&self) -> Option<u64> {
+        self.highest
+    }
+
     /// Checks whether `counter` is fresh and records it atomically when accepted.
     pub fn check_and_record(&mut self, counter: u64) -> Result<(), ReplayError> {
         let Some(highest) = self.highest else {
@@ -112,6 +117,23 @@ mod tests {
         let mut window = ReplayWindow::new();
 
         assert_eq!(window.check_and_record(1), Ok(()));
+    }
+
+    #[test]
+    fn highest_follows_the_largest_accepted_counter_only() {
+        let mut window = ReplayWindow::new();
+
+        assert_eq!(window.highest(), None);
+
+        window.check_and_record(5).unwrap();
+        window.check_and_record(3).unwrap();
+        assert_eq!(window.highest(), Some(5));
+
+        assert!(window.check_and_record(5).is_err());
+        assert_eq!(window.highest(), Some(5));
+
+        window.check_and_record(9).unwrap();
+        assert_eq!(window.highest(), Some(9));
     }
 
     #[test]

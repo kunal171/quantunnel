@@ -23,6 +23,7 @@ chacha20poly1305 = "0.11.0"
 clap = { version = "4.6.10", features = ["derive", "env"], optional = true }
 getrandom = "0.4.3"
 hkdf = "0.13.0"
+hmac = "0.13.0"
 log = { version = "0.4", features = ["std"] }
 ml-kem = { version = "0.3.4", features = ["getrandom", "zeroize"] }
 serde = { version = "1.0.229", features = ["derive"] }

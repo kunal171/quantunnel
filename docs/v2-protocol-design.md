@@ -95,7 +95,7 @@ supports it, otherwise in expanded form.
 ```text
  0      version = 2
  1      message type
- 2..6   receiver ID   (the ID the *recipient* chose; 0 only in ClientHello and CookieReply)
+ 2..6   receiver ID   (the ID the *recipient* chose; 0 only in ClientHello)
  6..14  counter       (0 in handshake messages; starts at 1 for traffic)
 14..16  payload length
 ```
@@ -135,6 +135,10 @@ rejected before use.
 | CookieReply | cookie (32) | 32 | 48 |
 
 A full handshake is four datagrams and about 4.6 KB.
+
+CookieReply carries the client's `I_c` as its receiver ID, like every other reply, so a client
+drops one that was not provoked by its own hello. The cookie is not part of the transcript: the
+hello with and without it lead to the same keys.
 
 ## Handshake
 
@@ -244,7 +248,7 @@ dropped without changing state.
 | State | Accepts | On accept | Retransmits |
 |---|---|---|---|
 | `AwaitServerHello` | ServerHello for `I_c`; CookieReply | derive `hk_c`, send ClientAuth; on cookie, resend hello with cookie | ClientHello |
-| `AwaitServerAuth` | ServerAuth for `I_c` | derive traffic keys, send Keepalive | ClientAuth |
+| `AwaitServerAuth` | ServerAuth for `I_c` | derive traffic keys, send Keepalive | ClientHello and ClientAuth |
 | `AwaitConfirmation` | any traffic frame for `I_c` | install session | Keepalive (new counter each time) |
 | `Established` | traffic frames | — | — |
 
@@ -255,6 +259,15 @@ identical ServerHello gets the cached ClientAuth again. The ServerAuth that open
 pending schedules selects the authenticated one, and the rest are discarded. A client that has
 used all four and still has no ServerAuth abandons the attempt and starts again with new ephemeral
 keys.
+
+The ClientHello stays in every retransmission after a ServerHello has been answered. A server
+that still holds the handshake repeats its cached ServerHello, and the client repeats its cached
+ClientAuth. A server that has dropped it, because it restarted or the handshake outlived the
+pending lifetime, starts a new one, which the client completes as one of its four.
+
+`AwaitConfirmation` ends without a session when the pending handshake lifetime has passed since
+ServerAuth was accepted, or at the attempt limit if that comes first: by then the server has
+dropped its half and nobody can answer. The client starts a new handshake at once.
 
 ### Server (per pending handshake)
 
@@ -288,8 +301,9 @@ the grace period so in-flight packets still decrypt), and *pending*. Counters an
 are per session, so a new session starts at counter 1 with fresh keys.
 
 The server records a peer's endpoint as the source address of the most recent authenticated frame
-with a counter higher than any seen before on that session. A client that changes network keeps
-its session; the next frame it sends moves the endpoint. A client's server address is fixed by
+with a counter higher than any seen before on the peer's current session. A frame under the
+previous session, which is only kept to drain packets in flight, does not move it. A client that
+changes network keeps its session; the next frame it sends moves the endpoint. A client's server address is fixed by
 configuration.
 
 ## Denial-of-service limits
@@ -300,9 +314,17 @@ configuration.
   load* and answers a hello that lacks a valid cookie with CookieReply instead of ServerHello.
 - A cookie is `HMAC-SHA-256(rotating secret, source IP || source port)`. It proves the sender can
   receive at its claimed address, which stops spoofed-source floods from filling the table.
+- The secret is replaced every 120 s and the one before it stays valid for one more period, so a
+  cookie works for between two and four minutes.
+- CookieReply is not authenticated. A client adopts at most four distinct cookies per handshake
+  attempt and ignores a repeat of the one it is already sending, so a forged reply costs the
+  client at most a few extra hellos and a delay; it cannot complete or redirect a handshake.
 - Handshake messages for an unknown receiver ID, with a wrong length, or failing AEAD are dropped
   before any expensive operation where possible.
-- Per-source-address rate limiting of hellos is added with the multi-peer server.
+- Each source address may start a burst of handshakes and then one per refill interval (32 and
+  100 ms by default). An IPv6 source is counted as its /64. A repeated hello is answered from
+  the cache and does not count. The check comes after the cookie check, so under load only
+  addresses that proved themselves are counted.
 
 ## Traffic frames
 

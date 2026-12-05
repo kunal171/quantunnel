@@ -759,6 +759,7 @@ dependencies = [
  "clap",
  "getrandom",
  "hkdf",
+ "hmac",
  "log",
  "ml-kem",
  "serde",

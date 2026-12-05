@@ -32,8 +32,16 @@ impl Slot {
 
 /// The result of offering a traffic datagram to the slots.
 pub(crate) enum Opened {
-    /// The datagram authenticated; this is its plaintext.
-    Plaintext(Vec<u8>),
+    /// The datagram authenticated.
+    Plaintext {
+        /// The decrypted contents.
+        plaintext: Vec<u8>,
+        /// Whether this is the newest frame the peer has sent on the current
+        /// session: only such a frame says where the peer is now. A late
+        /// frame, or one on the session being retired, may have been sent
+        /// from an address the peer has since left.
+        newest: bool,
+    },
     /// No live session answers to the datagram's receiver ID.
     UnknownReceiver,
     /// A session owns the receiver ID but rejected the datagram.
@@ -141,18 +149,34 @@ impl SessionSlots {
     pub(crate) fn open(&mut self, header: &Header, payload: &[u8], now: Instant) -> Opened {
         self.expire(now);
 
-        let slot = [&mut self.current, &mut self.previous]
+        let slot = [(&mut self.current, true), (&mut self.previous, false)]
             .into_iter()
-            .flatten()
-            .find(|slot| slot.owns(header.receiver_id()));
+            .find_map(|(slot, is_current)| {
+                slot.as_mut()
+                    .filter(|slot| slot.owns(header.receiver_id()))
+                    .map(|slot| (slot, is_current))
+            });
+        let Some((slot, is_current)) = slot else {
+            return Opened::UnknownReceiver;
+        };
+        let highest = slot.session.receiver.highest_counter();
 
-        match slot {
-            None => Opened::UnknownReceiver,
-            Some(slot) => match slot.session.receiver.open(header, payload) {
-                Ok(plaintext) => Opened::Plaintext(plaintext),
-                Err(error) => Opened::Rejected(error),
+        match slot.session.receiver.open(header, payload) {
+            Ok(plaintext) => Opened::Plaintext {
+                plaintext,
+                newest: is_current && highest.is_none_or(|highest| header.counter() > highest),
             },
+            Err(error) => Opened::Rejected(error),
         }
+    }
+
+    /// Returns the receiver IDs the live sessions answer to: current first,
+    /// then previous.
+    pub(crate) fn receiver_ids(&self) -> [Option<u32>; 2] {
+        [&self.current, &self.previous].map(|slot| {
+            slot.as_ref()
+                .map(|slot| slot.session.receiver.local_receiver_id())
+        })
     }
 
     /// Protects a message with the current session, if there is a live one.
@@ -214,7 +238,68 @@ mod tests {
     fn opens(slots: &mut SessionSlots, datagram: &[u8], now: Instant) -> bool {
         let (header, payload) = decode_datagram(datagram).unwrap();
 
-        matches!(slots.open(&header, payload, now), Opened::Plaintext(_))
+        matches!(slots.open(&header, payload, now), Opened::Plaintext { .. })
+    }
+
+    /// Opens a datagram that must authenticate and says whether it was the
+    /// newest frame on the current session.
+    fn newest(slots: &mut SessionSlots, datagram: &[u8], now: Instant) -> bool {
+        let (header, payload) = decode_datagram(datagram).unwrap();
+
+        match slots.open(&header, payload, now) {
+            Opened::Plaintext { newest, .. } => newest,
+            _ => panic!("the datagram should have opened"),
+        }
+    }
+
+    #[test]
+    fn only_a_frame_ahead_of_every_earlier_one_on_the_current_session_is_newest() {
+        let start = Instant::now();
+        let mut slots = slots();
+        let (mut old_remote, old_local) = session_pair(1);
+        let (mut new_remote, new_local) = session_pair(2);
+
+        slots.install(old_local, start);
+
+        let first = old_remote.sender.seal(MessageType::Data, b"1").unwrap();
+        let second = old_remote.sender.seal(MessageType::Data, b"2").unwrap();
+        let third = old_remote.sender.seal(MessageType::Data, b"3").unwrap();
+
+        assert!(newest(&mut slots, &second, start));
+        // Arrives late: authentic, but not where the peer is now.
+        assert!(!newest(&mut slots, &first, start));
+        assert!(newest(&mut slots, &third, start));
+
+        // After a rekey the old session no longer says where the peer is.
+        slots.install(new_local, start);
+
+        let late = old_remote.sender.seal(MessageType::Data, b"4").unwrap();
+        let fresh = new_remote.sender.seal(MessageType::Data, b"1").unwrap();
+
+        assert!(!newest(&mut slots, &late, start));
+        assert!(newest(&mut slots, &fresh, start));
+    }
+
+    #[test]
+    fn receiver_ids_follow_the_live_sessions() {
+        let start = Instant::now();
+        let mut slots = slots();
+        let (_, first) = session_pair(1);
+        let (_, second) = session_pair(2);
+
+        assert_eq!(slots.receiver_ids(), [None, None]);
+
+        slots.install(first, start);
+        assert_eq!(slots.receiver_ids(), [Some(0x2001), None]);
+
+        slots.install(second, start);
+        assert_eq!(slots.receiver_ids(), [Some(0x2002), Some(0x2001)]);
+
+        slots.expire(start + GRACE);
+        assert_eq!(slots.receiver_ids(), [Some(0x2002), None]);
+
+        slots.clear();
+        assert_eq!(slots.receiver_ids(), [None, None]);
     }
 
     #[test]

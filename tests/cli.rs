@@ -130,7 +130,6 @@ listen = "127.0.0.1:51820"
 name = "laptop"
 public_key = "client.pub"
 allowed_ips = ["10.210.0.2/32"]
-endpoint = "127.0.0.1:40000"
 "#,
     )
     .unwrap();
@@ -273,6 +272,91 @@ fn check_refuses_a_peer_with_this_hosts_own_identity() {
     let message = fail(&["check", text(&client)]);
 
     assert!(message.contains("own identity"), "{message}");
+}
+
+/// Adds a `[[peer]]` section to a server configuration file.
+fn add_peer(server: &Path, name: &str, public_key: &str, allowed_ips: &str) {
+    let mut config = fs::read_to_string(server).unwrap();
+
+    config.push_str(&format!(
+        "\n[[peer]]\nname = {name:?}\npublic_key = {public_key:?}\nallowed_ips = [{allowed_ips:?}]\n"
+    ));
+    fs::write(server, config).unwrap();
+}
+
+#[test]
+fn check_lists_every_peer_of_a_server() {
+    let directory = TempDir::new();
+    let (_, server) = provision(&directory);
+
+    succeed(&[
+        "keygen",
+        text(&directory.file("phone.key")),
+        text(&directory.file("phone.pub")),
+    ]);
+    add_peer(&server, "phone", "phone.pub", "10.210.0.3/32");
+
+    let report = succeed(&["check", text(&server)]);
+    let phone_id = succeed(&["id", text(&directory.file("phone.pub"))]);
+    let peers: Vec<&str> = report
+        .lines()
+        .filter(|line| line.starts_with("peer "))
+        .collect();
+
+    assert_eq!(peers.len(), 2, "{report}");
+    assert!(peers[0].contains("laptop") && peers[0].contains("10.210.0.2/32"));
+    assert!(peers[1].contains("phone") && peers[1].contains("10.210.0.3/32"));
+    assert!(peers[1].contains(phone_id.trim()), "{report}");
+    // A server does not know where its peers are until they connect.
+    assert!(!report.contains(" at "), "{report}");
+}
+
+#[test]
+fn check_refuses_two_peers_with_one_identity_or_one_address() {
+    let directory = TempDir::new();
+    let (_, server) = provision(&directory);
+    let original = fs::read_to_string(&server).unwrap();
+
+    add_peer(&server, "copy", "client.pub", "10.210.0.3/32");
+
+    let message = fail(&["check", text(&server)]);
+
+    assert!(message.contains("same identity"), "{message}");
+    assert!(
+        message.contains("laptop") && message.contains("copy"),
+        "{message}"
+    );
+
+    fs::write(&server, &original).unwrap();
+    succeed(&[
+        "keygen",
+        text(&directory.file("phone.key")),
+        text(&directory.file("phone.pub")),
+    ]);
+    add_peer(&server, "phone", "phone.pub", "10.210.0.2/32");
+
+    assert!(fail(&["check", text(&server)]).starts_with("error: peer[1].allowed_ips:"));
+}
+
+#[test]
+fn check_explains_that_a_server_peer_has_no_endpoint() {
+    let directory = TempDir::new();
+    let (_, server) = provision(&directory);
+    let original = fs::read_to_string(&server).unwrap();
+
+    fs::write(
+        &server,
+        original.replace(
+            "name = \"laptop\"",
+            "name = \"laptop\"\nendpoint = \"198.51.100.7:40000\"",
+        ),
+    )
+    .unwrap();
+
+    let message = fail(&["check", text(&server)]);
+
+    assert!(message.starts_with("error: peer[0].endpoint:"), "{message}");
+    assert!(message.contains("remove this key"), "{message}");
 }
 
 #[test]

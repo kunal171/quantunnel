@@ -1,8 +1,11 @@
-# A server for one client.
+# A server for several clients.
 #
 # Create the keys with:
 #   rvpn keygen server.key server.pub
-# and give server.pub to the client.
+# and give server.pub to every client.
+#
+# A peer has no address here. The server learns where each client is when it
+# connects, and follows it if it moves to another network.
 
 [interface]
 role        = "server"
@@ -13,5 +16,16 @@ listen      = "0.0.0.0:51820"
 [[peer]]
 name        = "laptop"
 public_key  = "peers/laptop.pub"
-allowed_ips = ["10.210.0.2/32"]  # the only inner addresses this peer may use
-endpoint    = "198.51.100.7:51820"   # required in this version; see the README
+allowed_ips = ["10.210.0.2/32"]  # the inner addresses that belong to this peer
+
+[[peer]]
+name        = "phone"
+public_key  = "peers/phone.pub"
+allowed_ips = ["10.210.0.3/32"]
+
+# A peer may also stand for a whole network behind it:
+#
+# [[peer]]
+# name        = "branch-office"
+# public_key  = "peers/branch.pub"
+# allowed_ips = ["10.210.0.4/32", "192.168.50.0/24"]

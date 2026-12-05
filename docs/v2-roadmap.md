@@ -17,7 +17,7 @@ do while the codebase is small.
 | 17 | v2 handshake (done): wire codecs, traffic protection, and in-memory client and server state machines, tested on a simulated lossy network | no (additive) |
 | 18 | v2 runtime (done): client and single-peer server run v2 on one `tokio` event loop, with retransmission timers, rekeying, levelled logging, and v1 removed | **yes** |
 | 19 | Configuration (done): TOML file, validation, key-file permission check, and the single `rvpn` binary with subcommands | no |
-| 20 | Multi-peer server: unconnected socket, peer and session tables, allowed-IP routing, cookies, roaming | no |
+| 20 | Multi-peer server (done): unconnected socket, peer and session tables, allowed-IP routing, cookies, per-address rate limit, roaming | no |
 | 21 | Kill switch and IPv6 blocking | no |
 | 22 | Daemon mode: systemd unit, readiness notification, capabilities; namespace end-to-end script | no |
 

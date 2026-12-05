@@ -189,6 +189,16 @@ fn server_role(
         .enumerate()
         .map(|(index, raw)| {
             let prefix = format!("peer[{index}]");
+            // Said plainly, because configurations written for earlier
+            // versions have this key.
+            if raw.endpoint.is_some() {
+                return Err(ConfigError::invalid(
+                    format!("{prefix}.endpoint"),
+                    "is not used by a server, which learns each peer's address when the peer \
+                     connects; remove this key",
+                ));
+            }
+
             let peer = parse_peer(&prefix, raw, base)?;
             let name = peer.name.ok_or_else(|| {
                 ConfigError::invalid(format!("{prefix}.name"), "is required for a server's peer")
@@ -198,7 +208,6 @@ fn server_role(
                 name,
                 public_key: peer.public_key,
                 allowed_ips: peer.allowed_ips,
-                endpoint: peer.endpoint,
             })
         })
         .collect::<Result<_, ConfigError>>()?;

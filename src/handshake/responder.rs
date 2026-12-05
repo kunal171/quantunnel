@@ -12,7 +12,23 @@ use crate::crypto::schedule::{EphemeralKeysAgreed, HandshakeStart};
 use crate::crypto::session_keys::SessionRole;
 use crate::crypto::traffic::traffic_pair;
 use crate::wire::header::{Header, MessageType, UNASSIGNED_RECEIVER_ID, decode_datagram};
-use crate::wire::messages::{ClientAuthBody, ClientHello, ServerAuthBody, ServerHello};
+use crate::wire::messages::{
+    CLIENT_HELLO_LENGTH, CLIENT_HELLO_WITH_COOKIE_LENGTH, ClientAuthBody, ClientHello,
+    ServerAuthBody, ServerHello,
+};
+
+/// Returns the part of a ClientHello payload that identifies a handshake:
+/// everything except the optional cookie.
+///
+/// A client that is asked for a cookie repeats the same hello with the cookie
+/// appended. Both copies belong to one handshake and lead to the same keys.
+fn hello_without_cookie(payload: &[u8]) -> Option<&[u8]> {
+    matches!(
+        payload.len(),
+        CLIENT_HELLO_LENGTH | CLIENT_HELLO_WITH_COOKIE_LENGTH
+    )
+    .then(|| &payload[..CLIENT_HELLO_LENGTH])
+}
 
 /// Why a datagram did not start a handshake.
 #[derive(Debug)]
@@ -94,7 +110,7 @@ pub struct Responder {
     identity: Arc<PrivateIdentity>,
     local_receiver_id: u32,
     remote_receiver_id: u32,
-    /// The ClientHello payload, kept to recognise a repeat.
+    /// The ClientHello payload without its cookie, kept to recognise a repeat.
     client_hello: Vec<u8>,
     /// The ServerHello datagram sent in answer, resent on a repeat.
     server_hello: Vec<u8>,
@@ -160,7 +176,7 @@ impl Responder {
                 identity,
                 local_receiver_id,
                 remote_receiver_id: client_hello.sender_id,
-                client_hello: payload.to_vec(),
+                client_hello: payload[..CLIENT_HELLO_LENGTH].to_vec(),
                 server_hello: server_hello.clone(),
                 client_ephemeral_x25519: client_hello.ephemeral_x25519,
                 state: State::AwaitClientAuth {
@@ -185,10 +201,12 @@ impl Responder {
     /// Reports whether `datagram` is the ClientHello that started this handshake.
     ///
     /// A server uses this to route a repeated ClientHello to the handshake it
-    /// already has instead of starting another.
+    /// already has instead of starting another. A copy that differs only in
+    /// its cookie is the same hello.
     pub fn started_by(&self, datagram: &[u8]) -> bool {
         decode_datagram(datagram).is_ok_and(|(header, payload)| {
-            header.message_type() == MessageType::ClientHello && payload == self.client_hello
+            header.message_type() == MessageType::ClientHello
+                && hello_without_cookie(payload) == Some(self.client_hello.as_slice())
         })
     }
 
@@ -233,7 +251,7 @@ impl Responder {
     ) -> Result<ResponderEvent, IgnoreReason> {
         check_handshake_header(header, UNASSIGNED_RECEIVER_ID)?;
 
-        if payload != self.client_hello {
+        if hello_without_cookie(payload) != Some(self.client_hello.as_slice()) {
             return Err(IgnoreReason::DifferentHandshake);
         }
 
