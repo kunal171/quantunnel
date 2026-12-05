@@ -1,8 +1,8 @@
 //! What one tunnel process is told to do.
 //!
-//! [`Config`] is a plain value. A program that embeds the tunnel can build
+//! `Config` is a plain value. A program that embeds the tunnel can build
 //! one in code; the `rvpn` binary builds one from a TOML file with
-//! [`Config::load`]. Either way [`Config::validate`] applies the same rules
+//! `Config::load`. Either way `Config::validate` applies the same rules
 //! before a socket or a device is opened, and every error names the key
 //! that caused it.
 

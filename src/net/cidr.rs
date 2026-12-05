@@ -2,7 +2,7 @@
 //!
 //! The tunnel uses these as a peer's allowed source addresses: an inner
 //! packet from the peer is accepted only if its source falls inside one.
-//! [`Ipv4Interface`] is the related notion of one host address together with
+//! `Ipv4Interface` is the related notion of one host address together with
 //! the network it sits in, such as `10.210.0.2/24`.
 
 use std::fmt;
