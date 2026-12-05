@@ -3,18 +3,18 @@
 # Builds two network namespaces connected through a Linux bridge.
 #
 # Topology:
-#   rvpnb-client <== veth ==> rvpnb-br <== veth ==> rvpnb-server
+#   qtunb-client <== veth ==> qtunb-br <== veth ==> qtunb-server
 #   10.200.2.1/24                              10.200.2.2/24
 
 set -euo pipefail
 
-readonly CLIENT_NS="rvpnb-client"
-readonly SERVER_NS="rvpnb-server"
-readonly BRIDGE="rvpnb-br"
-readonly CLIENT_IF="rvpnb-c"
-readonly CLIENT_BRIDGE_IF="rvpnb-c-br"
-readonly SERVER_IF="rvpnb-s"
-readonly SERVER_BRIDGE_IF="rvpnb-s-br"
+readonly CLIENT_NS="qtunb-client"
+readonly SERVER_NS="qtunb-server"
+readonly BRIDGE="qtunb-br"
+readonly CLIENT_IF="qtunb-c"
+readonly CLIENT_BRIDGE_IF="qtunb-c-br"
+readonly SERVER_IF="qtunb-s"
+readonly SERVER_BRIDGE_IF="qtunb-s-br"
 readonly CLIENT_ADDR="10.200.2.1/24"
 readonly SERVER_ADDR="10.200.2.2/24"
 
@@ -41,7 +41,7 @@ link_exists() {
 }
 
 up() {
-    # Keep this topology independent from the direct `rvpn-*` lab.
+    # Keep this topology independent from the direct `qtun-*` lab.
     if namespace_exists "${CLIENT_NS}" || namespace_exists "${SERVER_NS}" \
         || link_exists "${BRIDGE}" || link_exists "${CLIENT_IF}" \
         || link_exists "${CLIENT_BRIDGE_IF}" || link_exists "${SERVER_IF}" \
@@ -89,11 +89,11 @@ up() {
 status() {
     # The bridge stays in the host namespace; its endpoints live in the peers.
     echo "Namespaces:"
-    ip netns list | awk '{print $1}' | grep -E '^rvpnb-(client|server)$' || true
+    ip netns list | awk '{print $1}' | grep -E '^qtunb-(client|server)$' || true
 
     echo
     echo "Host bridge and ports:"
-    ip -brief link | grep -E '^(rvpnb-br|rvpnb-c-br|rvpnb-s-br)' || true
+    ip -brief link | grep -E '^(qtunb-br|qtunb-c-br|qtunb-s-br)' || true
     bridge link show master "${BRIDGE}" 2>/dev/null || true
 
     if namespace_exists "${CLIENT_NS}"; then
@@ -114,7 +114,7 @@ status() {
 }
 
 down() {
-    # Remove only resources owned by this `rvpnb-*` topology.
+    # Remove only resources owned by this `qtunb-*` topology.
     if namespace_exists "${CLIENT_NS}"; then
         ip netns delete "${CLIENT_NS}"
     fi
