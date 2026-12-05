@@ -1,0 +1,316 @@
+//! Runs the built `rvpn` binary the way a user would.
+//!
+//! `rvpn up` needs privileges and is not exercised here beyond the point
+//! where it would create the interface.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// A directory that is removed when the test ends.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+
+        let path = std::env::temp_dir().join(format!(
+            "rust_vpn-cli-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+
+        fs::create_dir_all(&path).unwrap();
+
+        Self(path)
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn rvpn(arguments: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rvpn"))
+        .args(arguments)
+        .env_remove("RVPN_LOG")
+        .output()
+        .expect("rvpn should run")
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn text(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+/// Runs a command that must succeed and returns what it printed.
+fn succeed(arguments: &[&str]) -> String {
+    let output = rvpn(arguments);
+
+    assert!(
+        output.status.success(),
+        "rvpn {arguments:?} failed: {}",
+        stderr(&output)
+    );
+
+    stdout(&output)
+}
+
+/// Runs a command that must fail and returns its error message.
+fn fail(arguments: &[&str]) -> String {
+    let output = rvpn(arguments);
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "rvpn {arguments:?} should exit with 1; stdout: {}",
+        stdout(&output)
+    );
+
+    let message = stderr(&output);
+
+    assert!(message.starts_with("error: "), "{message}");
+
+    message
+}
+
+/// Creates client and server keys and both configuration files.
+fn provision(directory: &TempDir) -> (PathBuf, PathBuf) {
+    for name in ["client", "server"] {
+        succeed(&[
+            "keygen",
+            text(&directory.file(&format!("{name}.key"))),
+            text(&directory.file(&format!("{name}.pub"))),
+        ]);
+    }
+
+    let client = directory.file("client.toml");
+    let server = directory.file("server.toml");
+
+    fs::write(
+        &client,
+        r#"
+[interface]
+role = "client"
+address = "10.210.0.2/24"
+private_key = "client.key"
+
+[peer]
+public_key = "server.pub"
+endpoint = "127.0.0.1:51820"
+allowed_ips = ["10.210.0.1/32"]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        &server,
+        r#"
+[interface]
+role = "server"
+address = "10.210.0.1/24"
+private_key = "server.key"
+listen = "127.0.0.1:51820"
+
+[[peer]]
+name = "laptop"
+public_key = "client.pub"
+allowed_ips = ["10.210.0.2/32"]
+endpoint = "127.0.0.1:40000"
+"#,
+    )
+    .unwrap();
+
+    (client, server)
+}
+
+#[test]
+fn keygen_writes_both_files_and_id_matches() {
+    let directory = TempDir::new();
+    let (private, public) = (directory.file("a.key"), directory.file("a.pub"));
+    let printed = succeed(&["keygen", text(&private), text(&public)]);
+    let identity_id = succeed(&["id", text(&public)]);
+
+    assert_eq!(fs::metadata(&private).unwrap().len(), 96);
+    assert_eq!(fs::metadata(&public).unwrap().len(), 1216);
+    assert_eq!(
+        fs::metadata(&private).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(identity_id.trim().len(), 64);
+    assert!(identity_id.trim().chars().all(|c| c.is_ascii_hexdigit()));
+    assert!(printed.contains(identity_id.trim()));
+}
+
+#[test]
+fn keygen_refuses_to_overwrite() {
+    let directory = TempDir::new();
+    let (private, public) = (directory.file("a.key"), directory.file("a.pub"));
+
+    succeed(&["keygen", text(&private), text(&public)]);
+
+    let before = fs::read(&private).unwrap();
+    let message = fail(&["keygen", text(&private), text(&directory.file("b.pub"))]);
+
+    assert!(message.contains("a.key"), "{message}");
+    assert_eq!(fs::read(&private).unwrap(), before);
+}
+
+#[test]
+fn id_rejects_a_private_key_file() {
+    let directory = TempDir::new();
+    let (private, public) = (directory.file("a.key"), directory.file("a.pub"));
+
+    succeed(&["keygen", text(&private), text(&public)]);
+
+    let message = fail(&["id", text(&private)]);
+
+    assert!(message.contains("1216 bytes"), "{message}");
+}
+
+#[test]
+fn check_accepts_matching_client_and_server_configurations() {
+    let directory = TempDir::new();
+    let (client, server) = provision(&directory);
+    let client_report = succeed(&["check", text(&client)]);
+    let server_report = succeed(&["check", text(&server)]);
+    let client_id = succeed(&["id", text(&directory.file("client.pub"))]);
+    let server_id = succeed(&["id", text(&directory.file("server.pub"))]);
+
+    assert!(
+        client_report.contains("role       client"),
+        "{client_report}"
+    );
+    assert!(
+        client_report.contains("rvpn0 10.210.0.2/24"),
+        "{client_report}"
+    );
+    assert!(
+        server_report.contains("role       server"),
+        "{server_report}"
+    );
+    assert!(server_report.contains("laptop"), "{server_report}");
+
+    // Each side reports its own identity and the other's as its peer.
+    for report in [&client_report, &server_report] {
+        assert!(report.contains(client_id.trim()), "{report}");
+        assert!(report.contains(server_id.trim()), "{report}");
+    }
+}
+
+#[test]
+fn check_works_with_a_relative_configuration_path() {
+    let directory = TempDir::new();
+
+    provision(&directory);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_rvpn"))
+        .args(["check", "client.toml"])
+        .current_dir(&directory.0)
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn check_names_the_invalid_key() {
+    let directory = TempDir::new();
+    let (client, _) = provision(&directory);
+    let original = fs::read_to_string(&client).unwrap();
+
+    fs::write(&client, original.replace("10.210.0.2/24", "10.210.0.0/24")).unwrap();
+
+    assert!(fail(&["check", text(&client)]).starts_with("error: interface.address:"));
+
+    fs::write(
+        &client,
+        format!("{original}\n[client]\nkill_switch = true\n"),
+    )
+    .unwrap();
+
+    assert!(fail(&["check", text(&client)]).contains("unknown field `kill_switch`"));
+}
+
+#[test]
+fn check_refuses_a_private_key_other_users_can_read() {
+    let directory = TempDir::new();
+    let (client, _) = provision(&directory);
+
+    fs::set_permissions(
+        directory.file("client.key"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+
+    let message = fail(&["check", text(&client)]);
+
+    assert!(message.contains("chmod 600"), "{message}");
+}
+
+#[test]
+fn check_refuses_a_peer_with_this_hosts_own_identity() {
+    let directory = TempDir::new();
+    let (client, _) = provision(&directory);
+    let original = fs::read_to_string(&client).unwrap();
+
+    fs::write(&client, original.replace("server.pub", "client.pub")).unwrap();
+
+    let message = fail(&["check", text(&client)]);
+
+    assert!(message.contains("own identity"), "{message}");
+}
+
+#[test]
+fn check_reports_missing_files() {
+    let directory = TempDir::new();
+    let (client, _) = provision(&directory);
+
+    fs::remove_file(directory.file("server.pub")).unwrap();
+
+    assert!(fail(&["check", text(&client)]).contains("server.pub"));
+    assert!(fail(&["check", text(&directory.file("absent.toml"))]).contains("absent.toml"));
+}
+
+#[test]
+fn up_validates_before_it_touches_the_system() {
+    let directory = TempDir::new();
+    let (client, _) = provision(&directory);
+    let original = fs::read_to_string(&client).unwrap();
+
+    fs::write(&client, original.replace("127.0.0.1:51820", "127.0.0.1:0")).unwrap();
+
+    assert!(fail(&["up", text(&client)]).starts_with("error: peer.endpoint:"));
+}
+
+#[test]
+fn help_lists_every_command_and_bad_usage_exits_with_2() {
+    let help = succeed(&["--help"]);
+
+    for command in ["keygen", "id", "check", "up"] {
+        assert!(help.contains(command), "{help}");
+    }
+
+    assert_eq!(rvpn(&[]).status.code(), Some(2));
+    assert_eq!(rvpn(&["frobnicate"]).status.code(), Some(2));
+    assert_eq!(rvpn(&["keygen", "only-one"]).status.code(), Some(2));
+    assert_eq!(
+        rvpn(&["--log-level", "loud", "id", "x"]).status.code(),
+        Some(2)
+    );
+    assert!(succeed(&["--version"]).starts_with("rvpn "));
+}
