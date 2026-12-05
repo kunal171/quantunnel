@@ -20,6 +20,7 @@ guide, or go straight to the
 - **Many peers, one server**, with roaming between networks and automatic rekeying.
 - **Full tunnel**: all IPv4 and DNS through the tunnel, IPv6 blocked.
 - **Kill switch** that stays in place if the client crashes.
+- **Operable**: a systemd unit with readiness and watchdog, and `quantunnel status` to ask a running tunnel what it is doing.
 - **Hard to overload**: handshake limits, address cookies, and per-address rate limiting.
 - **Embeddable**: the protocol core does no I/O, so it runs on your sockets and event loop.
 

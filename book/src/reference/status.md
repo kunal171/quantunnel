@@ -8,7 +8,8 @@
 | Multi-peer server with roaming, cookies, and rate limiting | Done |
 | Kill switch and IPv6 leak blocking | Done |
 | Automated end-to-end test with real interfaces | Done |
-| systemd service with readiness notification | Done |
+| systemd service with readiness notification and watchdog | Done |
+| Status socket and `quantunnel status` | Done |
 | Inner IPv6, other platforms, management API | Later |
 
 The order of work and the reasoning behind it are in

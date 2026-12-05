@@ -22,12 +22,18 @@ pub mod event_loop;
 pub mod key_files;
 /// Readiness and status notifications for a service manager such as `systemd`.
 pub mod notify;
+/// Questions for a running tunnel, answered inside its event loop.
+pub mod queries;
 /// Shutdown signals.
 pub mod shutdown;
+/// What a running tunnel reports about itself, and the socket it reports on.
+pub mod status;
 /// Linux startup, the running tunnel, and orderly cleanup.
 pub mod supervisor;
 
 pub use device::PacketDevice;
-pub use event_loop::{drive, serve};
+pub use event_loop::{drive, drive_with_queries, serve, serve_with_queries};
 pub use notify::Notifier;
+pub use queries::{Queries, QueryHandle};
+pub use status::{StatusReport, StatusSocket};
 pub use supervisor::{LoadedKeys, LoadedPeer, RunError, load_keys, run};

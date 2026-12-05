@@ -6,7 +6,7 @@ work is in [v2-roadmap.md](v2-roadmap.md).
 
 ## Where the code is today
 
-After phase 22 the tunnel runs protocol v2 on one `tokio` task per endpoint, is configured by a
+After phase 23 the tunnel runs protocol v2 on one `tokio` task per endpoint, is configured by a
 TOML file through the `quantunnel` binary, and a server carries any number of peers:
 
 ```text
@@ -19,7 +19,7 @@ src/
   net/           ipv4, cidr, routing, full_tunnel
   tunnel/        client, server, link, sessions, rate_limit, timers, liveness, lifecycle
   platform/linux/  tun, route_discovery, routes, dns, firewall
-  runtime/       device, event_loop, shutdown, supervisor, key_files, notify
+  runtime/       device, event_loop, queries, shutdown, supervisor, key_files, notify, status
   learning/      modular, diffie_hellman
   bin/           quantunnel
 examples/        tun_reader, config/, SDK examples
@@ -281,6 +281,11 @@ gets a small table that rejects IPv6. See
 
 A local status socket for a future GUI is not part of this work; the event loop is structured so
 adding one is another branch of the `select!`.
+
+As built in phase 23: that branch exists. `runtime::queries` sends the event loop closures to run
+against the tunnel, and the status socket, `runtime::status`, builds its report through one. The
+unit also has a `WatchdogSec=` fed from the same task as the event loop. See
+[phase23-operations.md](phase23-operations.md).
 
 As built in phase 22: the unit runs as root with a reduced capability bounding set rather than
 as an unprivileged user, because `systemd-resolved` accepts DNS changes only from root or an

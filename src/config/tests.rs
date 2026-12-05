@@ -99,6 +99,38 @@ fn minimal_client_gets_defaults() {
 }
 
 #[test]
+fn status_socket_is_optional_and_resolved_like_the_key_files() {
+    assert_eq!(parse(CLIENT).unwrap().interface.status_socket, None);
+
+    let relative = CLIENT.replace(
+        "private_key = \"client.key\"",
+        "private_key = \"client.key\"\nstatus_socket = \"qtun0.sock\"",
+    );
+
+    assert_eq!(
+        parse(&relative).unwrap().interface.status_socket,
+        Some(PathBuf::from("/etc/quantunnel/qtun0.sock"))
+    );
+
+    let absolute = CLIENT.replace(
+        "private_key = \"client.key\"",
+        "private_key = \"client.key\"\nstatus_socket = \"/run/quantunnel/qtun0.sock\"",
+    );
+
+    assert_eq!(
+        parse(&absolute).unwrap().interface.status_socket,
+        Some(PathBuf::from("/run/quantunnel/qtun0.sock"))
+    );
+
+    let empty = CLIENT.replace(
+        "private_key = \"client.key\"",
+        "private_key = \"client.key\"\nstatus_socket = \"\"",
+    );
+
+    assert_eq!(invalid_key(&empty), "interface.status_socket");
+}
+
+#[test]
 fn client_listens_on_ipv6_by_default_when_the_server_is_ipv6() {
     let config = parse(&CLIENT.replace("203.0.113.10:51820", "[2001:db8::1]:51820")).unwrap();
 
@@ -507,6 +539,7 @@ fn a_configuration_built_in_code_is_validated_the_same_way() {
             address: "10.210.0.1/24".parse().unwrap(),
             private_key: PathBuf::from("server.key"),
             listen: address("0.0.0.0:51820"),
+            status_socket: None,
         },
         role: RoleConfig::Server(ServerConfig {
             peers: vec![PeerConfig {
@@ -532,6 +565,7 @@ fn a_configuration_built_in_code_is_validated_the_same_way() {
             address: "10.210.0.2/24".parse().unwrap(),
             private_key: PathBuf::from("client.key"),
             listen: address("0.0.0.0:0"),
+            status_socket: None,
         },
         role: RoleConfig::Client(ClientConfig {
             server: RemoteServer {

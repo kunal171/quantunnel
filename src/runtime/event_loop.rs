@@ -3,7 +3,8 @@
 //!
 //! `drive` runs an endpoint that has one fixed peer address, which is what a
 //! client is. `serve` runs a server, whose peers come and go at addresses it
-//! learns.
+//! learns. The `_with_queries` variants also answer questions about the
+//! tunnel from other tasks; see `super::queries`.
 
 use std::future::{Future, pending};
 use std::io;
@@ -12,6 +13,7 @@ use std::time::Instant;
 use tokio::net::UdpSocket;
 
 use super::device::PacketDevice;
+use super::queries::Queries;
 use crate::crypto::identity::IdentityId;
 use crate::tunnel::{Action, Endpoint, Event, ServerAction, ServerTunnel};
 use crate::wire::header::MAX_DATAGRAM_SIZE;
@@ -41,7 +43,32 @@ pub async fn drive<E, D>(
     socket: &UdpSocket,
     device: &mut D,
     shutdown: impl Future<Output = ()>,
+    on_event: impl FnMut(Event),
+) -> io::Result<()>
+where
+    E: Endpoint,
+    D: PacketDevice,
+{
+    drive_with_queries(
+        endpoint,
+        socket,
+        device,
+        shutdown,
+        on_event,
+        Queries::none(),
+    )
+    .await
+}
+
+/// [`drive`], and in addition answers each question from `queries` against
+/// `endpoint` between two steps of the loop.
+pub async fn drive_with_queries<E, D>(
+    endpoint: &mut E,
+    socket: &UdpSocket,
+    device: &mut D,
+    shutdown: impl Future<Output = ()>,
     mut on_event: impl FnMut(Event),
+    mut queries: Queries<E>,
 ) -> io::Result<()>
 where
     E: Endpoint,
@@ -76,6 +103,11 @@ where
             }
 
             () = sleep_until(endpoint.next_timeout()) => endpoint.handle_timeout(Instant::now()),
+
+            query = queries.next() => {
+                query(&*endpoint);
+                continue;
+            }
         };
 
         for action in actions {
@@ -114,7 +146,23 @@ pub async fn serve<D>(
     socket: &UdpSocket,
     device: &mut D,
     shutdown: impl Future<Output = ()>,
+    on_event: impl FnMut(IdentityId, Event),
+) -> io::Result<()>
+where
+    D: PacketDevice,
+{
+    serve_with_queries(server, socket, device, shutdown, on_event, Queries::none()).await
+}
+
+/// [`serve`], and in addition answers each question from `queries` against
+/// `server` between two steps of the loop.
+pub async fn serve_with_queries<D>(
+    server: &mut ServerTunnel,
+    socket: &UdpSocket,
+    device: &mut D,
+    shutdown: impl Future<Output = ()>,
     mut on_event: impl FnMut(IdentityId, Event),
+    mut queries: Queries<ServerTunnel>,
 ) -> io::Result<()>
 where
     D: PacketDevice,
@@ -152,6 +200,11 @@ where
             }
 
             () = sleep_until(server.next_timeout()) => server.handle_timeout(Instant::now()),
+
+            query = queries.next() => {
+                query(&*server);
+                continue;
+            }
         };
 
         for action in actions {

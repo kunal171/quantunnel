@@ -11,8 +11,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use quantunnel::crypto::identity::{IdentityId, PrivateIdentity};
-use quantunnel::runtime::{PacketDevice, drive, serve};
-use quantunnel::tunnel::{ClientTunnel, Event, Limits, ServerPeer, ServerTunnel, Timers};
+use quantunnel::runtime::queries;
+use quantunnel::runtime::{PacketDevice, drive, drive_with_queries, serve, serve_with_queries};
+use quantunnel::tunnel::{
+    ClientTunnel, Endpoint, Event, Limits, ServerPeer, ServerTunnel, Timers, TunnelState,
+};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -620,4 +623,129 @@ async fn client_that_changes_its_udp_address_keeps_its_session() {
     client.stop().await;
     other.stop().await;
     server.stop().await;
+}
+
+#[tokio::test]
+async fn running_tunnels_answer_questions_from_other_tasks() {
+    let identities = Identities::generate(1);
+    let (client_socket, server_socket) = socket_pair().await;
+    let (ask_client, client_queries) = queries::channel::<ClientTunnel>(4);
+    let (ask_server, server_queries) = queries::channel::<ServerTunnel>(4);
+
+    // Before either loop runs, the state is what `new` leaves behind.
+    let mut client_wiring = wiring::<Event>();
+    let mut client = ClientTunnel::new(
+        Arc::clone(&identities.clients[0]),
+        Arc::new(identities.server.public().clone()),
+        vec!["10.210.0.0/24".parse().unwrap()],
+        Timers::default(),
+        Instant::now(),
+    );
+    let client_events = client_wiring.events_tx;
+    let client_stopped = client_wiring.stopped;
+    let client_task = tokio::spawn(async move {
+        drive_with_queries(
+            &mut client,
+            &client_socket,
+            &mut client_wiring.device,
+            async {
+                let _ = client_stopped.await;
+            },
+            |event| {
+                let _ = client_events.send(event);
+            },
+            client_queries,
+        )
+        .await
+    });
+
+    let mut server_wiring = wiring::<(IdentityId, Event)>();
+    let mut server = ServerTunnel::new(
+        Arc::clone(&identities.server),
+        Timers::default(),
+        Limits::default(),
+        Instant::now(),
+    )
+    .unwrap();
+
+    server
+        .add_peer(ServerPeer {
+            identity: identities.clients[0].public().clone(),
+            allowed_ips: vec!["10.210.0.2/32".parse().unwrap()],
+        })
+        .unwrap();
+
+    let server_events = server_wiring.events_tx;
+    let server_stopped = server_wiring.stopped;
+    let server_task = tokio::spawn(async move {
+        serve_with_queries(
+            &mut server,
+            &server_socket,
+            &mut server_wiring.device,
+            async {
+                let _ = server_stopped.await;
+            },
+            |peer, event| {
+                let _ = server_events.send((peer, event));
+            },
+            server_queries,
+        )
+        .await
+    });
+
+    let mut client_running: Client = Running {
+        inject: client_wiring.inject,
+        delivered: client_wiring.delivered,
+        events: client_wiring.events,
+        stop: client_wiring.stop,
+        task: client_task,
+    };
+    let mut server_running: Server = Running {
+        inject: server_wiring.inject,
+        delivered: server_wiring.delivered,
+        events: server_wiring.events,
+        stop: server_wiring.stop,
+        task: server_task,
+    };
+
+    client_running.wait_for(established).await;
+    server_running
+        .wait_for(|(_, event)| established(event))
+        .await;
+
+    // Answered inside the event loops, so the view is consistent.
+    let client_state = timeout(STEP_LIMIT, ask_client.ask(|client| client.state()))
+        .await
+        .unwrap();
+    let peers = timeout(
+        STEP_LIMIT,
+        ask_server.ask(|server| server.peers().collect::<Vec<_>>()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(client_state, Some(TunnelState::Established));
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].identity, identities.client_id(0));
+    assert_eq!(peers[0].state, TunnelState::Established);
+    assert!(
+        peers[0].endpoint.is_some(),
+        "the server should know the client's address"
+    );
+
+    // Asking does not disturb the tunnel.
+    assert_traffic_flows(&mut client_running, 0, &mut server_running, b"asked").await;
+
+    client_running.stop().await;
+    server_running.stop().await;
+
+    // Once the loops have ended there is nobody to answer.
+    assert!(ask_client.ask(|client| client.state()).await.is_none());
+    assert!(
+        ask_server
+            .ask(|server| server.peers().count())
+            .await
+            .is_none()
+    );
 }

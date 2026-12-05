@@ -4,10 +4,15 @@
 //! where it would create the interface.
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
+
+use quantunnel::runtime::StatusReport;
+use quantunnel::runtime::status::PeerReport;
 
 /// A directory that is removed when the test ends.
 struct TempDir(PathBuf);
@@ -196,6 +201,10 @@ fn check_accepts_matching_client_and_server_configurations() {
     );
     assert!(
         client_report.contains("qtun0 10.210.0.2/24"),
+        "{client_report}"
+    );
+    assert!(
+        client_report.contains("status     no socket"),
         "{client_report}"
     );
     assert!(
@@ -429,7 +438,7 @@ fn up_validates_before_it_touches_the_system() {
 fn help_lists_every_command_and_bad_usage_exits_with_2() {
     let help = succeed(&["--help"]);
 
-    for command in ["keygen", "id", "check", "up"] {
+    for command in ["keygen", "id", "check", "up", "status", "kill-switch"] {
         assert!(help.contains(command), "{help}");
     }
 
@@ -443,4 +452,103 @@ fn help_lists_every_command_and_bad_usage_exits_with_2() {
         Some(2)
     );
     assert!(succeed(&["--version"]).starts_with("quantunnel "));
+}
+
+/// Adds a status socket under `directory` to the client configuration.
+fn with_status_socket(directory: &TempDir, client: &Path) -> PathBuf {
+    let socket = directory.file("qtun0.sock");
+    let original = fs::read_to_string(client).unwrap();
+
+    fs::write(
+        client,
+        original.replace(
+            "private_key = \"client.key\"",
+            &format!(
+                "private_key = \"client.key\"\nstatus_socket = \"{}\"",
+                socket.display()
+            ),
+        ),
+    )
+    .unwrap();
+
+    socket
+}
+
+#[test]
+fn status_without_a_socket_in_the_configuration_says_what_to_add() {
+    let directory = TempDir::new();
+    let (client, _) = provision(&directory);
+    let message = fail(&["status", text(&client)]);
+
+    assert!(message.contains("interface.status_socket"), "{message}");
+}
+
+#[test]
+fn status_when_nothing_listens_asks_whether_the_tunnel_runs() {
+    let directory = TempDir::new();
+    let (client, _) = provision(&directory);
+    let socket = with_status_socket(&directory, &client);
+
+    assert!(
+        succeed(&["check", text(&client)])
+            .contains(&format!("status     socket {}", socket.display()))
+    );
+
+    let message = fail(&["status", text(&client)]);
+
+    assert!(message.contains("is the tunnel running?"), "{message}");
+    assert!(message.contains("qtun0.sock"), "{message}");
+}
+
+#[test]
+fn status_prints_what_the_running_tunnel_reports() {
+    let directory = TempDir::new();
+    let (client, _) = provision(&directory);
+    let socket = with_status_socket(&directory, &client);
+    let report = StatusReport {
+        version: "9.9.9".to_owned(),
+        role: "client".to_owned(),
+        interface: "qtun0".to_owned(),
+        identity: "ab".repeat(32),
+        listen: "0.0.0.0:43210".parse().unwrap(),
+        uptime_seconds: 125,
+        peers: vec![PeerReport {
+            name: "server".to_owned(),
+            identity: "cd".repeat(32),
+            state: "established".to_owned(),
+            endpoint: Some("127.0.0.1:51820".parse().unwrap()),
+        }],
+        server: None,
+    };
+
+    // A stand-in for the running tunnel: answers two connections.
+    let listener = UnixListener::bind(&socket).unwrap();
+    let document = format!("{}\n", report.to_json());
+    let tunnel = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+
+            stream.write_all(document.as_bytes()).unwrap();
+        }
+    });
+
+    let printed = succeed(&["status", text(&client)]);
+
+    assert!(printed.contains("role       client"), "{printed}");
+    assert!(
+        printed.contains("uptime     2m 5s (version 9.9.9)"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(&format!(
+            "peer       server {}, established at 127.0.0.1:51820",
+            "cd".repeat(32)
+        )),
+        "{printed}"
+    );
+
+    let json = succeed(&["status", text(&client), "--json"]);
+
+    assert_eq!(StatusReport::from_json(&json).unwrap(), report);
+    tunnel.join().unwrap();
 }

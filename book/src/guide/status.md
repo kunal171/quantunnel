@@ -1,0 +1,98 @@
+# Asking a running tunnel
+
+A running tunnel can answer the question "what are you doing?" over a Unix socket. Name the
+socket in the configuration:
+
+```toml
+[interface]
+role          = "client"
+address       = "10.210.0.2/24"
+private_key   = "laptop.key"
+status_socket = "/run/quantunnel/office.sock"
+```
+
+and ask with the same configuration file:
+
+```bash
+sudo quantunnel status /etc/quantunnel/office.toml
+```
+
+```text
+role       client
+interface  qtun0, UDP 0.0.0.0:43210
+identity   9bff07d4…
+uptime     2h 14m 3s (version 0.4.0)
+peer       server 097ba05a…, established at 203.0.113.10:51820
+```
+
+On a server, every peer gets a line, with the address it was last heard from, and the number of
+handshakes waiting for a client to continue:
+
+```text
+role       server
+interface  qtun0, UDP 0.0.0.0:51820
+identity   097ba05a…
+uptime     3d 1h 0m 12s (version 0.4.0)
+handshakes 0 pending
+peer       laptop 9bff07d4…, established at 198.51.100.7:40123
+peer       phone  4c1e9a30…, handshaking
+```
+
+A peer is `handshaking` until its first session, `established` while it has one, and
+`reconnecting` after its sessions were dropped. A server peer that has never connected has no
+address.
+
+## JSON
+
+`--json` prints the same report as a JSON document:
+
+```bash
+quantunnel status --json /etc/quantunnel/office.toml
+```
+
+```json
+{
+  "version": "0.4.0",
+  "role": "server",
+  "interface": "qtun0",
+  "identity": "097ba05a…",
+  "listen": "0.0.0.0:51820",
+  "uptime_seconds": 262812,
+  "peers": [
+    { "name": "laptop", "identity": "9bff07d4…", "state": "established", "endpoint": "198.51.100.7:40123" },
+    { "name": "phone", "identity": "4c1e9a30…", "state": "handshaking" }
+  ],
+  "server": { "pending_handshakes": 0, "under_load": false }
+}
+```
+
+`endpoint` is left out while unknown, and `server` is only present for a server.
+
+## The protocol
+
+The socket speaks the simplest protocol that works: connect, read one JSON document, and the
+tunnel closes the connection. Nothing you send is read, so nothing a client sends can affect the
+tunnel. Any language can use it, and so can `nc`:
+
+```bash
+nc -U /run/quantunnel/office.sock
+```
+
+## Who can ask
+
+The socket file is owned by the user who runs the tunnel, root under `systemd`, and only a user
+who may connect to it, by default that owner, gets an answer. The report names identities and
+addresses, nothing secret, so you may widen that with `chmod` on the socket after the tunnel
+starts, or with a group-writable directory.
+
+## Under systemd
+
+The unit template creates `/run/quantunnel` for exactly this, so a service's configuration can
+say `status_socket = "/run/quantunnel/office.sock"`. The rest of the filesystem is read-only to
+the service. See [Running as a service](systemd.md).
+
+## Housekeeping
+
+The tunnel removes the socket file when it stops cleanly. A process that was killed leaves the
+file behind; the next start replaces it. A path that exists and is not a socket is never
+touched and is an error at startup.

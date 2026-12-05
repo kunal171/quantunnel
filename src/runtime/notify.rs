@@ -17,9 +17,16 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
+use std::time::Duration;
 
 /// The environment variable that names the service manager's socket.
 pub const NOTIFY_SOCKET: &str = "NOTIFY_SOCKET";
+
+/// The environment variable with the watchdog interval in microseconds.
+pub const WATCHDOG_USEC: &str = "WATCHDOG_USEC";
+
+/// The environment variable that says which process the watchdog watches.
+pub const WATCHDOG_PID: &str = "WATCHDOG_PID";
 
 /// A connection to the service manager's notification socket.
 ///
@@ -74,6 +81,14 @@ impl Notifier {
         self.send("STOPPING=1\n")
     }
 
+    /// Tells the manager that the service is still alive.
+    ///
+    /// A service with `WatchdogSec=` must send this more often than that
+    /// interval, or the manager treats it as hung; see [`watchdog_interval`].
+    pub fn watchdog(&self) -> io::Result<()> {
+        self.send("WATCHDOG=1\n")
+    }
+
     /// Gives the manager one line of human-readable status, shown by
     /// `systemctl status`.
     ///
@@ -95,6 +110,40 @@ impl Notifier {
             ))
         }
     }
+}
+
+/// Returns the interval within which the manager expects a
+/// [`Notifier::watchdog`] message, if it expects one at all.
+///
+/// `systemd` sets `WATCHDOG_USEC` for a service with `WatchdogSec=`, and
+/// `WATCHDOG_PID` to the process it means. The variable is meant for that
+/// process alone, so a value addressed to another process, as inherited by a
+/// child, is `None`. Send the message at about half the interval.
+pub fn watchdog_interval() -> Option<Duration> {
+    parse_watchdog(
+        env::var_os(WATCHDOG_USEC).as_deref(),
+        env::var_os(WATCHDOG_PID).as_deref(),
+        std::process::id(),
+    )
+}
+
+/// The decision behind [`watchdog_interval`], separated from the environment
+/// so it can be tested.
+fn parse_watchdog(usec: Option<&OsStr>, pid: Option<&OsStr>, own_pid: u32) -> Option<Duration> {
+    let micros: u64 = usec?
+        .to_str()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|&micros| micros > 0)?;
+
+    if let Some(pid) = pid
+        && pid.to_str()?.trim().parse::<u32>().ok()? != own_pid
+    {
+        return None;
+    }
+
+    Some(Duration::from_micros(micros))
 }
 
 /// Builds the `STATUS=` assignment for `text`, with every line break made
@@ -128,7 +177,9 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    use super::{Notifier, status_message};
+    use std::time::Duration;
+
+    use super::{Notifier, parse_watchdog, status_message};
 
     /// A socket path that is unique in this process and removed afterwards.
     struct SocketPath(PathBuf);
@@ -175,6 +226,7 @@ mod tests {
 
         notifier.ready().unwrap();
         notifier.status("connected to 203.0.113.10:51820").unwrap();
+        notifier.watchdog().unwrap();
         notifier.stopping().unwrap();
 
         assert_eq!(receive(&manager), "READY=1\n");
@@ -182,7 +234,28 @@ mod tests {
             receive(&manager),
             "STATUS=connected to 203.0.113.10:51820\n"
         );
+        assert_eq!(receive(&manager), "WATCHDOG=1\n");
         assert_eq!(receive(&manager), "STOPPING=1\n");
+    }
+
+    #[test]
+    fn watchdog_interval_comes_from_the_environment_systemd_sets() {
+        let usec = OsStr::new("30000000");
+
+        assert_eq!(
+            parse_watchdog(Some(usec), None, 42),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(
+            parse_watchdog(Some(usec), Some(OsStr::new("42")), 42),
+            Some(Duration::from_secs(30))
+        );
+        // Addressed to another process: a child must not pet its parent's watchdog.
+        assert_eq!(parse_watchdog(Some(usec), Some(OsStr::new("41")), 42), None);
+        assert_eq!(parse_watchdog(None, None, 42), None);
+        assert_eq!(parse_watchdog(Some(OsStr::new("")), None, 42), None);
+        assert_eq!(parse_watchdog(Some(OsStr::new("0")), None, 42), None);
+        assert_eq!(parse_watchdog(Some(OsStr::new("soon")), None, 42), None);
     }
 
     #[test]

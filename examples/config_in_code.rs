@@ -20,6 +20,8 @@ fn client_config() -> Result<Config, Box<dyn Error>> {
             address: "10.210.0.2/24".parse()?,
             private_key: PathBuf::from("client.key"),
             listen: "0.0.0.0:0".parse()?,
+            // Some(path) lets `quantunnel status` ask the running tunnel.
+            status_socket: None,
         },
         role: RoleConfig::Client(ClientConfig {
             server: RemoteServer {

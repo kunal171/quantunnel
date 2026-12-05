@@ -4,6 +4,27 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## Unreleased
+
+### Added
+
+- `quantunnel status <config>` asks a running tunnel what it is doing: its state, every peer
+  with its state and address, uptime, and on a server the pending handshakes. `--json` prints
+  the report as JSON. The tunnel answers on the Unix socket named by the new
+  `interface.status_socket` key, which `quantunnel check` also prints.
+- The `systemd` unit sets `WatchdogSec=30`, and the tunnel feeds the watchdog from the task that
+  runs its event loop, so a hung process is restarted. It also creates `/run/quantunnel` for the
+  status socket.
+- For programs that embed the runtime: `runtime::queries` to run closures against a tunnel
+  inside its event loop (`drive_with_queries`, `serve_with_queries`), `runtime::StatusReport`,
+  and `runtime::StatusSocket`.
+
+### Changed
+
+- `config::InterfaceConfig` has a new field, `status_socket`; code that builds one must set it
+  (`None` keeps the old behaviour).
+- `serde_json` is a direct dependency.
+
 ## 0.3.0
 
 ### Added

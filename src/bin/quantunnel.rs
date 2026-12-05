@@ -3,7 +3,7 @@
 //! This file only parses arguments, installs a logger, and prints results.
 //! Everything it does is a call into the `quantunnel` library.
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -13,7 +13,7 @@ use quantunnel::config::{Config, RoleConfig};
 use quantunnel::crypto::identity::PrivateIdentity;
 use quantunnel::platform::linux::firewall::remove_kill_switch;
 use quantunnel::runtime::key_files::{load_public_identity, write_identity};
-use quantunnel::runtime::{self, RunError, shutdown};
+use quantunnel::runtime::{self, RunError, StatusReport, shutdown};
 
 /// A post-quantum VPN tunnel.
 #[derive(Parser)]
@@ -56,6 +56,15 @@ enum Command {
     Up {
         /// The configuration file.
         config: PathBuf,
+    },
+    /// Ask a running tunnel what it is doing.
+    Status {
+        /// The configuration file of the running tunnel; its
+        /// interface.status_socket says where to ask.
+        config: PathBuf,
+        /// Print the report as JSON instead of text.
+        #[arg(long)]
+        json: bool,
     },
     /// Manage a kill switch left behind by a client that did not stop cleanly.
     KillSwitch {
@@ -136,6 +145,13 @@ fn check(path: &Path) -> Result<(), RunError> {
         interface.name, interface.address, interface.listen
     );
     println!("identity   {}", keys.identity.public().id());
+    println!(
+        "status     {}",
+        match &interface.status_socket {
+            Some(path) => format!("socket {}", path.display()),
+            None => "no socket".to_owned(),
+        }
+    );
 
     // A client's server has a fixed address; a server learns its peers'
     // addresses when they connect.
@@ -195,6 +211,38 @@ fn up(path: &Path) -> Result<(), RunError> {
         .block_on(async { runtime::run(&config, shutdown::signal_received()?).await })
 }
 
+fn status(path: &Path, json: bool) -> Result<(), RunError> {
+    let config = Config::load(path)?;
+    let Some(socket) = &config.interface.status_socket else {
+        return Err(format!(
+            "{}: interface.status_socket is not set; add it and restart the tunnel to be able \
+             to ask it",
+            path.display()
+        )
+        .into());
+    };
+    let report = StatusReport::read(socket).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
+            format!(
+                "nothing is listening on {}; is the tunnel running?",
+                socket.display()
+            )
+        }
+        _ => format!(
+            "could not read the status from {}: {error}",
+            socket.display()
+        ),
+    })?;
+
+    if json {
+        println!("{}", report.to_json_pretty());
+    } else {
+        print!("{report}");
+    }
+
+    Ok(())
+}
+
 fn kill_switch_off() -> Result<(), RunError> {
     if remove_kill_switch()? {
         println!("kill switch removed");
@@ -217,6 +265,7 @@ fn execute(cli: &Cli) -> Result<(), RunError> {
         Command::Id { public_key } => id(public_key),
         Command::Check { config } => check(config),
         Command::Up { config } => up(config),
+        Command::Status { config, json } => status(config, *json),
         Command::KillSwitch {
             action: KillSwitchAction::Off,
         } => kill_switch_off(),
