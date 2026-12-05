@@ -1,7 +1,9 @@
 //! IPv4 networks written in CIDR notation, such as `10.210.0.0/24`.
 //!
-//! `vpn_tunnel` uses these as a peer's allowed source addresses: an inner
+//! The tunnel uses these as a peer's allowed source addresses: an inner
 //! packet from the peer is accepted only if its source falls inside one.
+//! [`Ipv4Interface`] is the related notion of one host address together with
+//! the network it sits in, such as `10.210.0.2/24`.
 
 use std::fmt;
 use std::net::Ipv4Addr;
@@ -67,6 +69,100 @@ impl Ipv4Cidr {
         let mask = mask(self.prefix_length);
         u32::from(address) & mask == u32::from(self.network)
     }
+
+    /// Returns the network's base address.
+    pub const fn network(&self) -> Ipv4Addr {
+        self.network
+    }
+
+    /// Returns how many leading bits identify the network.
+    pub const fn prefix_length(&self) -> u8 {
+        self.prefix_length
+    }
+
+    /// Returns true when the two networks share at least one address.
+    ///
+    /// Two CIDR networks either do not touch or one lies wholly inside the
+    /// other, so it is enough to test each base address against the other.
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.contains(other.network) || other.contains(self.network)
+    }
+}
+
+/// One host address and the size of the network it belongs to, as assigned
+/// to a network interface: `10.210.0.2/24`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ipv4Interface {
+    address: Ipv4Addr,
+    prefix_length: u8,
+}
+
+impl Ipv4Interface {
+    /// Returns the host address.
+    pub const fn address(&self) -> Ipv4Addr {
+        self.address
+    }
+
+    /// Returns how many leading bits identify the network.
+    pub const fn prefix_length(&self) -> u8 {
+        self.prefix_length
+    }
+
+    /// Returns the dotted netmask, such as `255.255.255.0` for a `/24`.
+    pub fn netmask(&self) -> Ipv4Addr {
+        Ipv4Addr::from(mask(self.prefix_length))
+    }
+
+    /// Returns the network the address belongs to.
+    pub fn network(&self) -> Ipv4Cidr {
+        Ipv4Cidr {
+            network: Ipv4Addr::from(u32::from(self.address) & mask(self.prefix_length)),
+            prefix_length: self.prefix_length,
+        }
+    }
+
+    /// Reports whether the address is one a host may use in its network.
+    ///
+    /// In networks of `/30` and larger the first address names the network
+    /// and the last is the broadcast address; neither can be assigned.
+    pub fn is_usable_host(&self) -> bool {
+        if self.prefix_length >= 31 {
+            return true;
+        }
+
+        let host_bits = u32::from(self.address) & !mask(self.prefix_length);
+
+        host_bits != 0 && host_bits != !mask(self.prefix_length)
+    }
+}
+
+impl FromStr for Ipv4Interface {
+    type Err = CidrError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (address_text, prefix_text) = text.split_once('/').ok_or(CidrError::MissingPrefix)?;
+
+        let address: Ipv4Addr = address_text
+            .parse()
+            .map_err(|_| CidrError::InvalidAddress(address_text.to_owned()))?;
+
+        let prefix_length: u8 = prefix_text
+            .parse()
+            .ok()
+            .filter(|length| *length <= 32)
+            .ok_or_else(|| CidrError::InvalidPrefix(prefix_text.to_owned()))?;
+
+        Ok(Self {
+            address,
+            prefix_length,
+        })
+    }
+}
+
+impl fmt::Display for Ipv4Interface {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}/{}", self.address, self.prefix_length)
+    }
 }
 
 impl FromStr for Ipv4Cidr {
@@ -109,7 +205,7 @@ impl fmt::Display for Ipv4Cidr {
 mod tests {
     use std::net::Ipv4Addr;
 
-    use super::{CidrError, Ipv4Cidr};
+    use super::{CidrError, Ipv4Cidr, Ipv4Interface};
 
     fn cidr(text: &str) -> Ipv4Cidr {
         text.parse().unwrap()
@@ -185,6 +281,87 @@ mod tests {
                 address: Ipv4Addr::new(10, 200, 4, 7),
                 prefix_length: 24,
             })
+        );
+    }
+
+    #[test]
+    fn overlap_is_detected_in_both_directions() {
+        assert!(cidr("10.0.0.0/8").overlaps(&cidr("10.210.0.0/24")));
+        assert!(cidr("10.210.0.0/24").overlaps(&cidr("10.0.0.0/8")));
+        assert!(cidr("10.210.0.2/32").overlaps(&cidr("10.210.0.2/32")));
+        assert!(cidr("0.0.0.0/0").overlaps(&cidr("192.168.1.0/24")));
+    }
+
+    #[test]
+    fn disjoint_networks_do_not_overlap() {
+        assert!(!cidr("10.210.0.2/32").overlaps(&cidr("10.210.0.3/32")));
+        assert!(!cidr("10.210.0.0/24").overlaps(&cidr("10.210.1.0/24")));
+        assert!(!cidr("10.0.0.0/8").overlaps(&cidr("192.168.0.0/16")));
+    }
+
+    #[test]
+    fn exposes_network_and_prefix() {
+        let network = cidr("10.200.4.0/24");
+
+        assert_eq!(network.network(), Ipv4Addr::new(10, 200, 4, 0));
+        assert_eq!(network.prefix_length(), 24);
+    }
+
+    #[test]
+    fn interface_keeps_its_host_bits_and_knows_its_network() {
+        let interface: Ipv4Interface = "10.210.0.2/24".parse().unwrap();
+
+        assert_eq!(interface.address(), Ipv4Addr::new(10, 210, 0, 2));
+        assert_eq!(interface.prefix_length(), 24);
+        assert_eq!(interface.netmask(), Ipv4Addr::new(255, 255, 255, 0));
+        assert_eq!(interface.network(), cidr("10.210.0.0/24"));
+        assert_eq!(interface.to_string(), "10.210.0.2/24");
+    }
+
+    #[test]
+    fn interface_netmask_covers_the_extremes() {
+        let parse = |text: &str| text.parse::<Ipv4Interface>().unwrap();
+
+        assert_eq!(parse("10.0.0.1/0").netmask(), Ipv4Addr::new(0, 0, 0, 0));
+        assert_eq!(
+            parse("10.0.0.1/20").netmask(),
+            Ipv4Addr::new(255, 255, 240, 0)
+        );
+        assert_eq!(
+            parse("10.0.0.1/32").netmask(),
+            Ipv4Addr::new(255, 255, 255, 255)
+        );
+    }
+
+    #[test]
+    fn network_and_broadcast_addresses_are_not_usable_hosts() {
+        let usable = |text: &str| text.parse::<Ipv4Interface>().unwrap().is_usable_host();
+
+        assert!(usable("10.210.0.1/24"));
+        assert!(usable("10.210.0.254/24"));
+        assert!(!usable("10.210.0.0/24"));
+        assert!(!usable("10.210.0.255/24"));
+        assert!(!usable("10.210.0.4/30"));
+        assert!(!usable("10.210.0.7/30"));
+        // Point-to-point and single-address networks have no reserved addresses.
+        assert!(usable("10.210.0.0/31"));
+        assert!(usable("10.210.0.1/31"));
+        assert!(usable("10.210.0.5/32"));
+    }
+
+    #[test]
+    fn interface_rejects_malformed_text() {
+        assert_eq!(
+            "10.210.0.2".parse::<Ipv4Interface>(),
+            Err(CidrError::MissingPrefix)
+        );
+        assert_eq!(
+            "10.210.0.2/40".parse::<Ipv4Interface>(),
+            Err(CidrError::InvalidPrefix("40".to_owned()))
+        );
+        assert_eq!(
+            "ten/24".parse::<Ipv4Interface>(),
+            Err(CidrError::InvalidAddress("ten".to_owned()))
         );
     }
 }
