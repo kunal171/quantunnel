@@ -4,7 +4,7 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
-## Unreleased
+## 0.3.0
 
 ### Added
 
