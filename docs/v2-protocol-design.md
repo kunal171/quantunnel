@@ -248,7 +248,7 @@ dropped without changing state.
 | State | Accepts | On accept | Retransmits |
 |---|---|---|---|
 | `AwaitServerHello` | ServerHello for `I_c`; CookieReply | derive `hk_c`, send ClientAuth; on cookie, resend hello with cookie | ClientHello |
-| `AwaitServerAuth` | ServerAuth for `I_c` | derive traffic keys, send Keepalive | ClientAuth |
+| `AwaitServerAuth` | ServerAuth for `I_c` | derive traffic keys, send Keepalive | ClientHello and ClientAuth |
 | `AwaitConfirmation` | any traffic frame for `I_c` | install session | Keepalive (new counter each time) |
 | `Established` | traffic frames | — | — |
 
@@ -259,6 +259,15 @@ identical ServerHello gets the cached ClientAuth again. The ServerAuth that open
 pending schedules selects the authenticated one, and the rest are discarded. A client that has
 used all four and still has no ServerAuth abandons the attempt and starts again with new ephemeral
 keys.
+
+The ClientHello stays in every retransmission after a ServerHello has been answered. A server
+that still holds the handshake repeats its cached ServerHello, and the client repeats its cached
+ClientAuth. A server that has dropped it, because it restarted or the handshake outlived the
+pending lifetime, starts a new one, which the client completes as one of its four.
+
+`AwaitConfirmation` ends without a session when the pending handshake lifetime has passed since
+ServerAuth was accepted, or at the attempt limit if that comes first: by then the server has
+dropped its half and nobody can answer. The client starts a new handshake at once.
 
 ### Server (per pending handshake)
 
@@ -292,8 +301,9 @@ the grace period so in-flight packets still decrypt), and *pending*. Counters an
 are per session, so a new session starts at counter 1 with fresh keys.
 
 The server records a peer's endpoint as the source address of the most recent authenticated frame
-with a counter higher than any seen before on that session. A client that changes network keeps
-its session; the next frame it sends moves the endpoint. A client's server address is fixed by
+with a counter higher than any seen before on the peer's current session. A frame under the
+previous session, which is only kept to drain packets in flight, does not move it. A client that
+changes network keeps its session; the next frame it sends moves the endpoint. A client's server address is fixed by
 configuration.
 
 ## Denial-of-service limits
@@ -311,7 +321,10 @@ configuration.
   client at most a few extra hellos and a delay; it cannot complete or redirect a handshake.
 - Handshake messages for an unknown receiver ID, with a wrong length, or failing AEAD are dropped
   before any expensive operation where possible.
-- Per-source-address rate limiting of hellos is added with the multi-peer server.
+- Each source address may start a burst of handshakes and then one per refill interval (32 and
+  100 ms by default). An IPv6 source is counted as its /64. A repeated hello is answered from
+  the cache and does not count. The check comes after the cookie check, so under load only
+  addresses that proved themselves are counted.
 
 ## Traffic frames
 

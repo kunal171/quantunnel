@@ -14,7 +14,11 @@ carries TUN packets over UDP with authenticated encryption.
 - Handshake that survives loss, duplication, reordering, and stray datagrams
 - Rekeying every 120 seconds without interrupting traffic
 - Authenticated keepalives and automatic reconnection
-- Allowed-source validation for inner IPv4 packets
+- One server for many peers, each reached at an address the server learns and follows when the
+  peer changes network
+- Inner packets routed to, and accepted only from, the peer that owns their address
+- Bounded work for unauthenticated clients: address cookies under load and a per-address rate
+  limit
 - Optional full-tunnel routing and DNS policy that stay in place while reconnecting
 - A core with no I/O that can be embedded behind any socket and packet source
 
@@ -76,10 +80,18 @@ listen      = "0.0.0.0:51820"
 
 [[peer]]
 name        = "laptop"
-public_key  = "client.pub"
+public_key  = "laptop.pub"
 allowed_ips = ["10.210.0.2/32"]
-endpoint    = "198.51.100.7:51820"
+
+[[peer]]
+name        = "phone"
+public_key  = "phone.pub"
+allowed_ips = ["10.210.0.3/32"]
 ```
+
+A server lists every client it accepts. It is not told where they are: it learns each client's
+address when the client connects and follows it when it moves. `allowed_ips` are the inner
+addresses that belong to a peer, and no two peers may share one.
 
 Commented versions are in [`examples/config/`](examples/config/). Relative paths start at the
 configuration file's directory. Endpoints are IP addresses, not host names. Unknown keys are
@@ -98,9 +110,6 @@ key that other users can read is refused.
 the listed resolvers through it; both stay in place while the tunnel reconnects. Server
 forwarding and NAT remain separate host configuration.
 
-For now a server serves one peer and needs that peer's `endpoint`. Both limits go away with the
-multi-peer server.
-
 The tunnel logs to standard error. `--log-level` or `RVPN_LOG` selects `error`, `warn`, `info`
 (the default), `debug`, or `trace`.
 
@@ -108,7 +117,7 @@ The tunnel logs to standard error. `--log-level` or `RVPN_LOG` selects `error`, 
 
 The tunnel logic performs no I/O. `ClientTunnel` and `ServerTunnel` take datagrams, inner
 packets, and the current time, and return what to send and what to deliver. `runtime::drive`
-connects one to a `tokio` UDP socket and to anything that implements `PacketDevice`:
+connects a client to a `tokio` UDP socket and to anything that implements `PacketDevice`:
 
 ```rust
 use std::sync::Arc;
@@ -128,11 +137,30 @@ let mut client = ClientTunnel::new(
 drive(&mut client, &socket, &mut device, shutdown, |event| println!("{event}")).await?;
 ```
 
-`runtime::run` is the complete Linux tunnel built on the same call: it takes a `config::Config`,
+A server is built from the peers it accepts and runs on an unconnected socket:
+
+```rust
+use rust_vpn::runtime::serve;
+use rust_vpn::tunnel::{Limits, ServerPeer, ServerTunnel, Timers};
+
+let mut server = ServerTunnel::new(identity, Timers::default(), Limits::default(), Instant::now())?;
+
+server.add_peer(ServerPeer {
+    identity: laptop_public,                          // the peer's pinned PublicIdentity
+    allowed_ips: vec!["10.210.0.2/32".parse()?],
+})?;
+
+serve(&mut server, &socket, &mut device, shutdown, |peer, event| println!("{peer}: {event}")).await?;
+```
+
+Peers can be added and removed while the server exists, and `ServerTunnel::peers` reports where
+each one is.
+
+`runtime::run` is the complete Linux tunnel built on the same calls: it takes a `config::Config`,
 which can be built in code or loaded from TOML, and handles key files, the TUN interface, routes,
 and DNS. The `rvpn` program is a thin wrapper around it; a dependency with
-`default-features = false` leaves out the argument parser. A program that wants neither `tokio` nor Linux can call the
-`Endpoint` methods directly.
+`default-features = false` leaves out the argument parser. A program that wants neither `tokio`
+nor Linux can call the `ClientTunnel` and `ServerTunnel` methods directly.
 
 ## Layout
 
@@ -140,9 +168,9 @@ and DNS. The `rvpn` program is a thin wrapper around it; a dependency with
 src/
   wire/        datagram header and fixed-size handshake payloads
   crypto/      identities, X25519 and ML-KEM-768, key schedule, traffic protection, replay
-  handshake/   client and server handshake state machines
-  net/         inner IPv4 packets, CIDR networks, full-tunnel route plan
-  tunnel/      client and server endpoints: sessions, rekeying, keepalives, lifecycle
+  handshake/   client and server handshake state machines, address cookies
+  net/         inner IPv4 packets, CIDR networks, allowed-IP routing, full-tunnel route plan
+  tunnel/      client and multi-peer server: sessions, rekeying, keepalives, roaming, limits
   config/      configuration model, validation, TOML loader
   runtime/     tokio event loop, packet device trait, key files, Linux supervisor
   platform/    Linux TUN interface, routes, and systemd-resolved DNS policy
