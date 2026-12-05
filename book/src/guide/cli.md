@@ -5,6 +5,7 @@ quantunnel keygen <private-key-file> <public-key-file>
 quantunnel id <public-key-file>
 quantunnel check <config-file>
 quantunnel up <config-file>
+quantunnel status [--json] <config-file>
 quantunnel kill-switch off
 ```
 
@@ -14,6 +15,7 @@ quantunnel kill-switch off
 | `id` | Prints the identity ID of a public key file | no |
 | `check` | Validates a configuration and every key file it names, and prints a summary | no |
 | `up` | Runs the tunnel until `SIGINT` or `SIGTERM`, then undoes every system change | yes |
+| `status` | Asks the running tunnel described by the file what it is doing, through its `status_socket`; `--json` prints the report as JSON | the socket's owner |
 | `kill-switch off` | Removes a kill switch left behind by a client that did not stop cleanly | yes |
 
 Global option: `--log-level <LEVEL>`, or the `QUANTUNNEL_LOG` environment variable.
@@ -32,6 +34,9 @@ role       client
 interface  qtun0 10.210.0.2/24, UDP 0.0.0.0:0
 identity   9bff07d4…
 peer       server 097ba05a… at 203.0.113.10:51820, allowed 0.0.0.0/0
+status     socket /run/quantunnel/office.sock
 routing    full tunnel on, DNS 10.210.0.1
 firewall   kill switch on, IPv6 blocked
 ```
+
+What `status` prints is in [Asking a running tunnel](status.md).

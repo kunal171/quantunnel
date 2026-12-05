@@ -12,7 +12,13 @@ sudo systemctl daemon-reload
 ```
 
 The unit is a template: `quantunnel@office` runs `/etc/quantunnel/office.toml`. Put the
-configuration and the key files it names there, readable by root only:
+configuration and the key files it names there, readable by root only. The unit creates
+`/run/quantunnel`, so the configuration can name a status socket there:
+
+```toml
+[interface]
+status_socket = "/run/quantunnel/office.sock"
+```
 
 ```bash
 sudo mkdir -p /etc/quantunnel
@@ -60,7 +66,9 @@ at all, the start times out after `systemd`'s default of 90 seconds, the unit fa
 ```
 
 The status line becomes `reconnecting to …` when the server stops answering, and on a server it
-counts the connected peers: `3 of 5 peers connected`.
+counts the connected peers: `3 of 5 peers connected`. For the full picture, every peer with its
+state and address, use `quantunnel status` on the configuration file; see
+[Asking a running tunnel](status.md).
 
 ## Stopping and restarting
 
@@ -102,7 +110,7 @@ unit reduces what root can do:
 |---|---|
 | `CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE` | Every other capability is gone, also for the `ip`, `nft`, and `resolvectl` commands the tunnel runs |
 | `DevicePolicy=closed`, `DeviceAllow=/dev/net/tun rw` | The only device the service can open is the TUN interface |
-| `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes` | The filesystem is read-only to the service, and home directories are invisible |
+| `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `RuntimeDirectory=quantunnel` | The filesystem is read-only to the service except `/run/quantunnel`, and home directories are invisible |
 | `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK` | UDP, routes through netlink, and the notification socket; nothing else |
 | `NoNewPrivileges=yes`, `RestrictNamespaces`, `RestrictRealtime`, `RestrictSUIDSGID`, `LockPersonality`, `SystemCallArchitectures=native` | The usual hardening |
 

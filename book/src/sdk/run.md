@@ -39,6 +39,14 @@ let tunnel = quantunnel::runtime::run(&config, async { let _ = stopped.await; })
 When it completes, `run` removes the kill switch, the DNS policy, and the routes, in that
 order, and returns `Ok(())`.
 
+## The status socket
+
+With `interface.status_socket` set, `run` binds that Unix socket before the tunnel starts and
+answers every connection with a `runtime::StatusReport` as JSON; `quantunnel status` reads it.
+A program that drives its own event loop can do the same with `runtime::StatusSocket` and
+the query channel described in [Level 2](event-loops.md#asking-the-tunnel-questions), or build
+`StatusReport` values and show them any other way.
+
 ## Service managers
 
 When the process was started with `NOTIFY_SOCKET` set, `run` speaks the `sd_notify` protocol on

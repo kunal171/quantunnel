@@ -45,6 +45,31 @@ A client and a server on loopback UDP, with channel-backed devices:
 - A **server** socket must be *unconnected*. The server learns each peer's address from
   authenticated datagrams and follows a peer that moves.
 
+## Asking the tunnel questions
+
+All tunnel state belongs to the task that runs the loop, so another task cannot read it. To look
+at it anyway, send the loop a question: `drive_with_queries` and `serve_with_queries` take the
+receiving end of a query channel and run each question against the tunnel between two of their
+other steps.
+
+```rust,ignore
+use quantunnel::runtime::{queries, serve_with_queries};
+
+let (ask, queries) = queries::channel(8);
+
+tokio::spawn(async move {
+    serve_with_queries(&mut server, &socket, &mut device, shutdown, on_event, queries).await
+});
+
+// From any task, at any time; `None` once the loop has ended.
+let connected = ask
+    .ask(|server| server.peers().filter(|p| p.endpoint.is_some()).count())
+    .await;
+```
+
+The closure runs on the tunnel's task, so it must not block. This is how the status socket is
+built: `StatusSocket::serve` asks for a fresh `StatusReport` for every connection.
+
 ## Threads
 
 All tunnel state is owned by the task that calls `drive` or `serve`. There are no worker

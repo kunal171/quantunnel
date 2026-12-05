@@ -17,6 +17,7 @@ and
 | `private_key` | yes | This host's private identity file. It must be readable by its owner only. |
 | `listen` | server | Local UDP address and port. A client may omit it and get a free port. |
 | `name` | no | Interface name; `qtun0` by default |
+| `status_socket` | no | Unix socket on which the running tunnel answers [`quantunnel status`](status.md) |
 
 ## `[peer]` on a client, `[[peer]]` on a server
 
