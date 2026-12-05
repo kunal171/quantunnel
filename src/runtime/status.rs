@@ -1,0 +1,453 @@
+//! What a running tunnel says about itself, and the socket it says it on.
+//!
+//! A [`StatusReport`] is a plain value: one JSON document that names the
+//! role, the identity, and every peer with its state and address. The
+//! tunnel offers it on a Unix stream socket with the simplest protocol that
+//! works: connect, read the document, the tunnel closes. No request is
+//! parsed, so nothing a client sends can affect the tunnel, and any language
+//! or `nc -U` can read it.
+//!
+//! `quantunnel status` reads the socket a configuration names and prints
+//! the report. A program that embeds the runtime can bind a [`StatusSocket`]
+//! itself, or build reports and show them its own way.
+
+use std::io::{self, Read};
+use std::net::SocketAddr;
+use std::os::unix::fs::FileTypeExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use std::{fmt, fs};
+
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
+use tokio::net::UnixListener;
+
+use crate::tunnel::TunnelState;
+
+/// The largest report a reader accepts; a server with thousands of peers
+/// stays far below it.
+const MAX_REPORT_LENGTH: u64 = 16 * 1024 * 1024;
+
+/// A snapshot of one running tunnel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusReport {
+    /// The version of the program that produced the report.
+    pub version: String,
+    /// `"client"` or `"server"`.
+    pub role: String,
+    /// The tunnel interface's name.
+    pub interface: String,
+    /// This host's identity ID.
+    pub identity: String,
+    /// The local UDP address the tunnel uses.
+    pub listen: SocketAddr,
+    /// Seconds since the tunnel process started running.
+    pub uptime_seconds: u64,
+    /// Every configured peer. A client has one, its server.
+    pub peers: Vec<PeerReport>,
+    /// Figures only a server has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<ServerReport>,
+}
+
+/// One peer as the tunnel sees it now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerReport {
+    /// The configured name; `"server"` for a client's peer.
+    pub name: String,
+    /// The peer's identity ID.
+    pub identity: String,
+    /// `"handshaking"`, `"established"`, `"reconnecting"`, or `"stopped"`;
+    /// see [`state_label`].
+    pub state: String,
+    /// Where the peer is: a client's configured server address, or the
+    /// address a server last heard a peer from. `None` until a server has
+    /// heard from the peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<SocketAddr>,
+}
+
+/// What a server knows beyond its peers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerReport {
+    /// Handshakes waiting for a client to continue.
+    pub pending_handshakes: usize,
+    /// Whether new clients currently have to present a cookie.
+    pub under_load: bool,
+}
+
+/// The word a report uses for a [`TunnelState`].
+pub const fn state_label(state: TunnelState) -> &'static str {
+    match state {
+        TunnelState::Handshaking => "handshaking",
+        TunnelState::Established => "established",
+        TunnelState::Reconnecting => "reconnecting",
+        TunnelState::Stopped => "stopped",
+    }
+}
+
+/// Formats seconds as `1d 2h 3m 4s`, leaving out leading zero parts.
+fn uptime(seconds: u64) -> String {
+    let (days, rest) = (seconds / 86_400, seconds % 86_400);
+    let (hours, rest) = (rest / 3_600, rest % 3_600);
+    let (minutes, seconds) = (rest / 60, rest % 60);
+    let parts = [(days, "d"), (hours, "h"), (minutes, "m"), (seconds, "s")];
+    let words: Vec<String> = parts
+        .iter()
+        .skip_while(|(value, unit)| *value == 0 && *unit != "s")
+        .map(|(value, unit)| format!("{value}{unit}"))
+        .collect();
+
+    words.join(" ")
+}
+
+impl StatusReport {
+    /// The report as one line of JSON, which is what the socket sends.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("a status report always serialises")
+    }
+
+    /// Parses what the socket sent.
+    pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(text)
+    }
+
+    /// Connects to a tunnel's status socket and reads its report.
+    ///
+    /// Blocks for the round trip, which is local and immediate. The error
+    /// says whether nothing was listening, which usually means the tunnel is
+    /// not running, or the report could not be read.
+    pub fn read(path: &Path) -> io::Result<Self> {
+        let stream = std::os::unix::net::UnixStream::connect(path)?;
+        let mut text = String::new();
+
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.take(MAX_REPORT_LENGTH).read_to_string(&mut text)?;
+
+        Self::from_json(&text).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the status socket sent something other than a report: {error}"),
+            )
+        })
+    }
+}
+
+impl fmt::Display for StatusReport {
+    /// The human-readable form `quantunnel status` prints.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(formatter, "role       {}", self.role)?;
+        writeln!(
+            formatter,
+            "interface  {}, UDP {}",
+            self.interface, self.listen
+        )?;
+        writeln!(formatter, "identity   {}", self.identity)?;
+        writeln!(
+            formatter,
+            "uptime     {} (version {})",
+            uptime(self.uptime_seconds),
+            self.version
+        )?;
+
+        if let Some(server) = &self.server {
+            writeln!(
+                formatter,
+                "handshakes {} pending{}",
+                server.pending_handshakes,
+                if server.under_load {
+                    ", under load: new clients need a cookie"
+                } else {
+                    ""
+                }
+            )?;
+        }
+
+        for peer in &self.peers {
+            let endpoint = match peer.endpoint {
+                Some(endpoint) => format!(" at {endpoint}"),
+                None => String::new(),
+            };
+
+            writeln!(
+                formatter,
+                "peer       {} {}, {}{endpoint}",
+                peer.name, peer.identity, peer.state
+            )?;
+        }
+
+        Ok(())
+    }
+}
+
+/// The Unix socket a tunnel answers status requests on.
+///
+/// Binding removes a socket file a previous process left behind. Dropping
+/// the value removes the file again. Only a user who can connect to the
+/// socket, by default its owner, can read the report.
+#[derive(Debug)]
+pub struct StatusSocket {
+    listener: UnixListener,
+    path: PathBuf,
+}
+
+impl StatusSocket {
+    /// Binds `path`, replacing a stale socket but never any other kind of
+    /// file.
+    ///
+    /// Must be called inside a `tokio` runtime.
+    pub fn bind(path: &Path) -> io::Result<Self> {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(path)?,
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("{} exists and is not a socket", path.display()),
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+
+        Ok(Self {
+            listener: UnixListener::bind(path)?,
+            path: path.to_owned(),
+        })
+    }
+
+    /// Where the socket is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Answers every connection with a fresh report from `report`, for as
+    /// long as it is polled.
+    ///
+    /// `report` returning `None` means there is no tunnel to ask any more;
+    /// the connection is then closed without a document. A connection that
+    /// fails is logged and the next one is accepted.
+    pub async fn serve(&self, mut report: impl AsyncFnMut() -> Option<StatusReport>) {
+        loop {
+            let mut stream = match self.listener.accept().await {
+                Ok((stream, _)) => stream,
+                Err(error) => {
+                    log::debug!("status socket: could not accept a connection: {error}");
+                    // Not a tight loop on an error that repeats, such as
+                    // running out of file descriptors.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            };
+
+            if let Some(report) = report().await {
+                let mut document = report.to_json();
+
+                document.push('\n');
+
+                if let Err(error) = stream.write_all(document.as_bytes()).await {
+                    log::debug!("status socket: could not send the report: {error}");
+                }
+            }
+
+            let _ = stream.shutdown().await;
+        }
+    }
+}
+
+impl Drop for StatusSocket {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
+
+    use super::{PeerReport, ServerReport, StatusReport, StatusSocket, state_label, uptime};
+    use crate::tunnel::TunnelState;
+
+    /// A socket path that is unique in this process and removed afterwards.
+    struct SocketPath(PathBuf);
+
+    impl SocketPath {
+        fn new() -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+
+            Self(std::env::temp_dir().join(format!(
+                "qtun-status-{}-{}.sock",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            )))
+        }
+    }
+
+    impl Drop for SocketPath {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn report() -> StatusReport {
+        StatusReport {
+            version: "0.3.0".to_owned(),
+            role: "server".to_owned(),
+            interface: "qtun0".to_owned(),
+            identity: "ab".repeat(32),
+            listen: "0.0.0.0:51820".parse().unwrap(),
+            uptime_seconds: 90_061,
+            peers: vec![
+                PeerReport {
+                    name: "laptop".to_owned(),
+                    identity: "01".repeat(32),
+                    state: state_label(TunnelState::Established).to_owned(),
+                    endpoint: Some("198.51.100.7:40000".parse().unwrap()),
+                },
+                PeerReport {
+                    name: "phone".to_owned(),
+                    identity: "02".repeat(32),
+                    state: state_label(TunnelState::Handshaking).to_owned(),
+                    endpoint: None,
+                },
+            ],
+            server: Some(ServerReport {
+                pending_handshakes: 1,
+                under_load: false,
+            }),
+        }
+    }
+
+    #[test]
+    fn json_round_trips_and_leaves_out_what_is_absent() {
+        let report = report();
+        let json = report.to_json();
+
+        assert_eq!(StatusReport::from_json(&json).unwrap(), report);
+        // The phone has no endpoint yet, so the key is simply not there.
+        assert!(json.contains(r#""name":"phone","identity":"0202"#));
+        assert!(!json.contains(r#""endpoint":null"#));
+
+        let client = StatusReport {
+            role: "client".to_owned(),
+            server: None,
+            ..report
+        };
+
+        assert!(!client.to_json().contains("server"));
+        assert_eq!(StatusReport::from_json(&client.to_json()).unwrap(), client);
+    }
+
+    #[test]
+    fn the_printed_form_has_one_line_per_fact() {
+        let text = report().to_string();
+        let lines: Vec<&str> = text.lines().collect();
+
+        assert_eq!(lines[0], "role       server");
+        assert_eq!(lines[1], "interface  qtun0, UDP 0.0.0.0:51820");
+        assert_eq!(lines[2], format!("identity   {}", "ab".repeat(32)));
+        assert_eq!(lines[3], "uptime     1d 1h 1m 1s (version 0.3.0)");
+        assert_eq!(lines[4], "handshakes 1 pending");
+        assert_eq!(
+            lines[5],
+            format!(
+                "peer       laptop {}, established at 198.51.100.7:40000",
+                "01".repeat(32)
+            )
+        );
+        assert_eq!(
+            lines[6],
+            format!("peer       phone {}, handshaking", "02".repeat(32))
+        );
+        assert_eq!(lines.len(), 7);
+    }
+
+    #[test]
+    fn uptime_leaves_out_leading_zero_parts() {
+        assert_eq!(uptime(0), "0s");
+        assert_eq!(uptime(59), "59s");
+        assert_eq!(uptime(60), "1m 0s");
+        assert_eq!(uptime(3_600), "1h 0m 0s");
+        assert_eq!(uptime(90_061), "1d 1h 1m 1s");
+    }
+
+    #[tokio::test]
+    async fn the_socket_answers_each_connection_with_the_current_report() {
+        let path = SocketPath::new();
+        let socket = StatusSocket::bind(&path.0).unwrap();
+        let expected = report();
+        let serving = {
+            let expected = expected.clone();
+
+            async move { socket.serve(async || Some(expected.clone())).await }
+        };
+        let reading = tokio::task::spawn_blocking({
+            let path = path.0.clone();
+
+            move || {
+                (
+                    StatusReport::read(&path).unwrap(),
+                    StatusReport::read(&path).unwrap(),
+                )
+            }
+        });
+
+        let (first, second) = tokio::select! {
+            () = serving => unreachable!("serve never returns"),
+            read = reading => read.unwrap(),
+        };
+
+        assert_eq!(first, expected);
+        assert_eq!(second, expected);
+    }
+
+    #[tokio::test]
+    async fn a_report_of_none_closes_the_connection_without_a_document() {
+        let path = SocketPath::new();
+        let socket = StatusSocket::bind(&path.0).unwrap();
+        let reading = tokio::task::spawn_blocking({
+            let path = path.0.clone();
+
+            move || StatusReport::read(&path)
+        });
+
+        let result = tokio::select! {
+            () = socket.serve(async || None) => unreachable!("serve never returns"),
+            read = reading => read.unwrap(),
+        };
+
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn binding_replaces_a_stale_socket_but_not_another_file() {
+        let path = SocketPath::new();
+
+        // A socket file a dead process left behind.
+        drop(std::os::unix::net::UnixListener::bind(&path.0).unwrap());
+        assert!(path.0.exists());
+
+        let socket = StatusSocket::bind(&path.0).unwrap();
+
+        assert_eq!(socket.path(), path.0);
+        drop(socket);
+        assert!(!path.0.exists(), "dropping the socket removes its file");
+
+        std::fs::write(&path.0, b"not a socket").unwrap();
+
+        let error = StatusSocket::bind(&path.0).unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path.0).unwrap(), b"not a socket");
+    }
+
+    #[test]
+    fn reading_where_nothing_listens_fails_at_once() {
+        let path = SocketPath::new();
+        let started = std::time::Instant::now();
+
+        assert!(StatusReport::read(&path.0).is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+}
