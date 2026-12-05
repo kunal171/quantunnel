@@ -136,6 +136,13 @@ fn check(path: &Path) -> Result<(), RunError> {
         interface.name, interface.address, interface.listen
     );
     println!("identity   {}", keys.identity.public().id());
+    println!(
+        "status     {}",
+        match &interface.status_socket {
+            Some(path) => format!("socket {}", path.display()),
+            None => "no socket".to_owned(),
+        }
+    );
 
     // A client's server has a fixed address; a server learns its peers'
     // addresses when they connect.

@@ -91,6 +91,9 @@ pub struct InterfaceConfig {
     pub private_key: PathBuf,
     /// Local UDP address to bind.
     pub listen: SocketAddr,
+    /// Unix socket on which the running tunnel answers `quantunnel status`;
+    /// none if unset.
+    pub status_socket: Option<PathBuf>,
 }
 
 /// The two kinds of tunnel process.
@@ -250,6 +253,17 @@ impl InterfaceConfig {
 
         if self.private_key.as_os_str().is_empty() {
             return Err(ConfigError::invalid("interface.private_key", "is empty"));
+        }
+
+        if self
+            .status_socket
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            return Err(ConfigError::invalid(
+                "interface.status_socket",
+                "is empty; leave the key out to run without a status socket",
+            ));
         }
 
         Ok(())

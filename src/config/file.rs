@@ -33,6 +33,7 @@ struct RawInterface {
     address: String,
     private_key: PathBuf,
     listen: Option<String>,
+    status_socket: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -278,6 +279,7 @@ impl Config {
                 )?,
                 private_key: resolve(base, raw.interface.private_key),
                 listen,
+                status_socket: raw.interface.status_socket.map(|path| resolve(base, path)),
             },
             role,
         };
