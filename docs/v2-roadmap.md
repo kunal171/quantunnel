@@ -1,0 +1,54 @@
+# v2 roadmap: finished Linux client and multi-peer server
+
+This is the order of work for the v2 effort. The designs are in
+[v2-protocol-design.md](v2-protocol-design.md) and
+[v2-architecture-design.md](v2-architecture-design.md).
+
+The earlier plan had a kill switch as phase 15. It moves to phase 21: the kill switch does not
+touch the protocol, while the protocol and server redesign are the risky parts and are cheaper to
+do while the codebase is small.
+
+## Phases
+
+| Phase | Deliverable | Breaks v1 wire format |
+|---:|---|---|
+| 15 | Groundwork (done): flat `src/` grouped into modules, runtime moved out of the binary into `src/runtime/`, CI workflow | no |
+| 16 | Post-quantum crypto: X25519 + ML-KEM-768 wrappers, v2 identities and key files, key schedule with known-answer tests | no (additive) |
+| 17 | v2 handshake: wire codecs and in-memory client and server state machines, tested on a simulated lossy network | no (additive) |
+| 18 | Client and single-peer server run v2 on an async event loop: retransmission timers, rekeying, v1 removed, levelled logging | **yes** |
+| 19 | Configuration file and the single `rvpn` binary with subcommands | no |
+| 20 | Multi-peer server: unconnected socket, peer and session tables, allowed-IP routing, cookies, roaming | no |
+| 21 | Kill switch and IPv6 blocking | no |
+| 22 | Daemon mode: systemd unit, readiness notification, capabilities; namespace end-to-end script | no |
+
+Each phase keeps the existing workflow: a `phase/N-name` branch, a closing document in `docs/`,
+and all four quality checks passing before merge.
+
+## Dependencies between phases
+
+```text
+15 ──▶ 16 ──▶ 17 ──▶ 18 ──▶ 19 ──▶ 20 ──▶ 22
+                      │                    ▲
+                      └──▶ 21 ─────────────┘
+```
+
+Phases 16 and 17 add code beside v1 without changing behaviour, so the tunnel keeps working until
+phase 18 switches over in one step.
+
+## Decisions to confirm before phase 16
+
+| ID | Decision | Default |
+|---|---|---|
+| D1 | Authentication by KEMs or by hybrid signatures | KEMs |
+| D2 | ML-KEM-768 or ML-KEM-1024 | 768 |
+| D3 | Keep any v1 compatibility | No |
+| D5 | One `tokio` event loop for both roles | Yes |
+| D6 | Move the three diagnostic binaries to `examples/` | Yes |
+
+D1 is the one that is expensive to change later: it decides the identity key format, the message
+set, and whether a fragmentation layer is needed.
+
+## Out of scope
+
+Inner IPv6, more than one server per client, dynamic address assignment, a status socket, non-Linux
+platforms, the backend API, and the website. These follow the multi-peer server.

@@ -4,8 +4,8 @@
 //! encrypted UDP transport cannot accidentally enter its own tunnel.
 
 use crate::{
-    full_tunnel::FullTunnelPlan,
-    linux_route::{LinuxRouteError, PhysicalRoute},
+    net::full_tunnel::FullTunnelPlan,
+    platform::linux::route_discovery::{LinuxRouteError, PhysicalRoute},
 };
 use std::{net::Ipv4Addr, process::Command};
 
@@ -154,7 +154,7 @@ impl Drop for InstalledFullTunnelRoutes {
 #[cfg(test)]
 mod tests {
     use super::{RouteSpec, apply_with, remove_with};
-    use crate::linux_route::LinuxRouteError;
+    use crate::platform::linux::route_discovery::LinuxRouteError;
     use std::net::Ipv4Addr;
 
     #[test]

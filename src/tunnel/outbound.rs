@@ -3,7 +3,7 @@
 //! Multiple producers may create these values, but exactly one thread owns
 //! `CryptoSender` and converts them into protected frames.
 
-use crate::protocol::MessageType;
+use crate::wire::frame::MessageType;
 
 /// One logical message waiting to be encrypted and sent over UDP.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +36,7 @@ impl OutboundMessage {
 #[cfg(test)]
 mod tests {
     use super::OutboundMessage;
-    use crate::protocol::MessageType;
+    use crate::wire::frame::MessageType;
 
     #[test]
     fn data_preserves_the_inner_packet() {

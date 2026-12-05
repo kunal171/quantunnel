@@ -1,48 +1,34 @@
 //! Shared library code used by the VPN binaries.
 //!
-//! Keeping shared types and constants in the library avoids duplicating them
-//! across the binaries and lets integration tests import them.
+//! The crate is organised by responsibility, from the wire inward:
+//!
+//! - [`wire`] defines the bytes exchanged between peers.
+//! - [`crypto`] protects frames and holds identities, keys, and session state.
+//! - [`handshake`] authenticates a peer and produces a session.
+//! - [`net`] understands inner IPv4 packets, networks, and transport constants.
+//! - [`tunnel`] holds I/O-free tunnel logic: keepalives, liveness, lifecycle.
+//! - [`platform`] changes operating-system state such as routes and DNS.
+//! - [`runtime`] wires everything to sockets, threads, and the TUN device.
+//! - [`learning`] is teaching-only mathematics that never protects traffic.
 
 #![warn(missing_docs)]
 
-/// Authenticated X25519 and Ed25519 handshake state transitions.
-pub mod authenticated_handshake;
-/// IPv4 networks in CIDR notation, used as a peer's allowed source addresses.
-pub mod cidr;
-/// Per-link DNS configuration and cleanup through `systemd-resolved`.
-pub mod dns_manager;
-/// Pure route planning for an IPv4 full-tunnel client.
-pub mod full_tunnel;
-/// Canonical transcript hashed and authenticated during VPN handshakes.
+/// Session cryptography: identities, key agreement, packet protection, replay state.
+pub mod crypto;
+/// Authenticated handshake: messages, state transitions, framing, and UDP exchange.
 pub mod handshake;
-/// Encoding and validation of handshake messages carried over UDP.
-pub mod handshake_transport;
-/// Long-term Ed25519 identities used to authenticate peers.
-pub mod identity;
-/// IPv4 header decoding, the Internet checksum, and ICMP echo replies.
-pub mod ipv4;
-/// Semantic validation for authenticated keepalive control frames.
-pub mod keepalive;
-/// Ephemeral X25519 key agreement for creating fresh session secrets.
-pub mod key_exchange;
-/// Linux physical-route discovery for preserving the VPN transport path.
-pub mod linux_route;
-/// Bounded tracking of unanswered keepalive probes.
-pub mod liveness;
-/// Owned messages sent to the single cryptographic sender.
-pub mod outbound;
-/// Binary frame definitions and validation for data received from the network.
-pub mod protocol;
-/// Safe installation and cleanup of Linux full-tunnel routes.
-pub mod route_manager;
 /// Hand-written cryptographic math for learning. Never use it for real secrets.
-pub mod toy_crypto;
-/// UDP addresses, buffer sizes, timeouts, and shared transport constants.
-pub mod transport;
-/// Explicit state transitions for the tunnel connection lifecycle.
-pub mod tunnel_lifecycle;
-/// Authenticated handshake exchange over a connected UDP socket.
-pub mod udp_handshake;
+pub mod learning;
+/// Inner IPv4 packets, CIDR networks, route planning, and UDP transport constants.
+pub mod net;
+/// Operating-system integration that changes routes and resolver policy.
+pub mod platform;
+/// Threads, sockets, and the supervisor that run an established tunnel.
+pub mod runtime;
+/// I/O-free tunnel logic: keepalive semantics, liveness, lifecycle, outbound messages.
+pub mod tunnel;
+/// Binary frame definitions and validation for data received from the network.
+pub mod wire;
 
 /// Identifies which side of the client-server example is running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

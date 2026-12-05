@@ -7,8 +7,8 @@
 use sha2::{Digest, Sha256};
 use std::{error::Error, fmt};
 
-use crate::identity::IDENTITY_SIGNATURE_LENGTH;
-use crate::key_exchange::PUBLIC_KEY_LENGTH;
+use crate::crypto::identity::IDENTITY_SIGNATURE_LENGTH;
+use crate::crypto::key_exchange::PUBLIC_KEY_LENGTH;
 
 /// Prevents a signature from being valid in another protocol or context.
 const TRANSCRIPT_DOMAIN: &[u8] = b"rust_vpn authenticated handshake v1";
@@ -276,8 +276,8 @@ mod tests {
         CLIENT_AUTH_LENGTH, CLIENT_HELLO_LENGTH, ClientAuth, ClientHello, HandshakeError,
         HandshakeTranscript, SERVER_HELLO_LENGTH, ServerHello,
     };
-    use crate::identity::IDENTITY_SIGNATURE_LENGTH;
-    use crate::key_exchange::PUBLIC_KEY_LENGTH;
+    use crate::crypto::identity::IDENTITY_SIGNATURE_LENGTH;
+    use crate::crypto::key_exchange::PUBLIC_KEY_LENGTH;
 
     #[test]
     fn identical_inputs_produce_identical_hashes() {

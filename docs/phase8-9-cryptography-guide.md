@@ -47,14 +47,14 @@ packet path consumes them. The handshake does not carry ordinary tunneled IP tra
 
 | Crate | Version | Phase | Purpose | Used by | Important idea |
 |---|---:|---:|---|---|---|
-| `chacha20poly1305` | 0.11.0 | 8 | Authenticated encryption for each VPN payload | `packet_crypto.rs` | Encrypts the inner packet and detects any modification. The visible frame header is authenticated as associated data. |
-| `hkdf` | 0.13.0 | 8 and 9 | Converts shared secret material into purpose-specific traffic keys | `key_derivation.rs` | A raw shared secret should not be used directly as an encryption key. |
-| `sha2` | 0.11.0 | 8 and 9 | Supplies SHA-256 to HKDF and hashes the handshake transcript | `key_derivation.rs`, `handshake.rs` | Hashing creates a fixed-size digest; it does not encrypt anything. |
-| `zeroize` | 1.9.1 | 8 and 9 | Overwrites secret byte arrays when explicitly cleared or dropped | `key_derivation.rs`, `identity.rs` | Reduces how long copied secret material remains in memory. It cannot erase every copy the OS or compiler may make. |
-| `x25519-dalek` | 3.0.0 | 9 | Ephemeral Diffie-Hellman key agreement | `key_exchange.rs` | Both peers independently calculate the same fresh shared secret. X25519 alone does not prove identity. |
-| `ed25519-dalek` | 3.0.0 | 9 | Long-term identity signatures | `identity.rs` | A signature proves that the holder of a trusted private identity key approved the transcript. It does not encrypt traffic. |
-| `getrandom` | 0.4.3 | 9 | Gets cryptographically secure randomness from the operating system | `identity.rs` | Identity private keys must be unpredictable. The X25519 crate's `getrandom` feature handles its ephemeral randomness. |
-| `tun` | 0.8.14 | supporting data path | Creates and reads/writes the Linux Layer-3 TUN interface | `vpn_tunnel.rs` | Gives the program raw IP packets from the kernel and accepts decrypted packets back. It is not a crypto crate. |
+| `chacha20poly1305` | 0.11.0 | 8 | Authenticated encryption for each VPN payload | `crypto/packet_crypto.rs` | Encrypts the inner packet and detects any modification. The visible frame header is authenticated as associated data. |
+| `hkdf` | 0.13.0 | 8 and 9 | Converts shared secret material into purpose-specific traffic keys | `crypto/key_derivation.rs` | A raw shared secret should not be used directly as an encryption key. |
+| `sha2` | 0.11.0 | 8 and 9 | Supplies SHA-256 to HKDF and hashes the handshake transcript | `crypto/key_derivation.rs`, `handshake/messages.rs` | Hashing creates a fixed-size digest; it does not encrypt anything. |
+| `zeroize` | 1.9.1 | 8 and 9 | Overwrites secret byte arrays when explicitly cleared or dropped | `crypto/key_derivation.rs`, `crypto/identity.rs` | Reduces how long copied secret material remains in memory. It cannot erase every copy the OS or compiler may make. |
+| `x25519-dalek` | 3.0.0 | 9 | Ephemeral Diffie-Hellman key agreement | `crypto/key_exchange.rs` | Both peers independently calculate the same fresh shared secret. X25519 alone does not prove identity. |
+| `ed25519-dalek` | 3.0.0 | 9 | Long-term identity signatures | `crypto/identity.rs` | A signature proves that the holder of a trusted private identity key approved the transcript. It does not encrypt traffic. |
+| `getrandom` | 0.4.3 | 9 | Gets cryptographically secure randomness from the operating system | `crypto/identity.rs` | Identity private keys must be unpredictable. The X25519 crate's `getrandom` feature handles its ephemeral randomness. |
+| `tun` | 0.8.14 | supporting data path | Creates and reads/writes the Linux Layer-3 TUN interface | `runtime/` | Gives the program raw IP packets from the kernel and accepts decrypted packets back. It is not a crypto crate. |
 
 Rust's standard library also supplies `UdpSocket`, threads, byte vectors, errors, `Arc`, and I/O.
 Those are not external crates.
@@ -62,8 +62,8 @@ Those are not external crates.
 ### Why use crates instead of implementing real cryptography ourselves?
 
 Cryptographic algorithms are easy to implement in a way that appears correct but leaks secrets,
-reuses nonces, accepts invalid inputs, or has timing side channels. Our small `modular.rs` and
-`diffie_hellman.rs` modules are useful for understanding the mathematics, but the tunnel must rely
+reuses nonces, accepts invalid inputs, or has timing side channels. Our small `learning/modular.rs` and
+`learning/diffie_hellman.rs` modules are useful for understanding the mathematics, but the tunnel must rely
 on reviewed implementations such as the Dalek and RustCrypto crates.
 
 ## Phase 8 components
@@ -72,8 +72,8 @@ on reviewed implementations such as the Dalek and RustCrypto crates.
 
 | File | Responsibility | Relationship to the tunnel |
 |---|---|---|
-| `toy_crypto/modular.rs` | Modular multiplication, exponentiation, inverses, prime checks, and generator checks using small integers | Teaches the arithmetic behind classical Diffie-Hellman. Never used to protect tunnel packets. |
-| `toy_crypto/diffie_hellman.rs` | Demonstrates public/private values, a shared secret, and the man-in-the-middle weakness of unauthenticated DH | Learning only. Never used by `vpn_tunnel`. |
+| `learning/modular.rs` | Modular multiplication, exponentiation, inverses, prime checks, and generator checks using small integers | Teaches the arithmetic behind classical Diffie-Hellman. Never used to protect tunnel packets. |
+| `learning/diffie_hellman.rs` | Demonstrates public/private values, a shared secret, and the man-in-the-middle weakness of unauthenticated DH | Learning only. Never used by `vpn_tunnel`. |
 
 The toy exchange taught the central Phase 9 lesson: two peers can create the same secret and still
 have no idea whether they exchanged it with each other or with an attacker.
@@ -82,13 +82,13 @@ have no idea whether they exchanged it with each other or with an attacker.
 
 | File | Component | Purpose |
 |---|---|---|
-| `toy_crypto/key_derivation.rs` | `SessionKeys`, `SessionRole`, `derive_session_keys` | Runs HKDF-SHA256 and creates separate client-to-server and server-to-client 32-byte keys. The role decides which one is the send key and which is the receive key. |
-| `toy_crypto/send_counter.rs` | `SendCounter` | Allocates monotonically increasing counters starting at 1 and refuses to wrap. Each counter must be used only once with one directional key. |
-| `toy_crypto/replay_window.rs` | `ReplayWindow` | Remembers authenticated counters in a 64-packet sliding window. It accepts normal UDP reordering but rejects duplicates and packets that are too old. |
-| `toy_crypto/packet_crypto.rs` | Frame protection functions | Creates a 12-byte nonce from the packet counter, encrypts/decrypts with ChaCha20-Poly1305, and authenticates the frame header. Authentication happens before replay state changes. |
-| `toy_crypto/session.rs` | `CryptoSession`, `CryptoSender`, `CryptoReceiver` | Combines directional keys, counter ownership, AEAD, the session ID, and replay protection into one safe stateful API. |
-| `protocol.rs` | `Frame` and its 16-byte header | Defines the bytes carried inside UDP: version, type, session ID, counter, payload length, and payload. |
-| `bin/vpn_tunnel.rs` | Tunnel orchestration | Moves packets between TUN and UDP and applies allowed-IP checks. It currently creates the session from the intentionally insecure Phase 8 lab secret. |
+| `crypto/key_derivation.rs` | `SessionKeys`, `SessionRole`, `derive_session_keys` | Runs HKDF-SHA256 and creates separate client-to-server and server-to-client 32-byte keys. The role decides which one is the send key and which is the receive key. |
+| `crypto/send_counter.rs` | `SendCounter` | Allocates monotonically increasing counters starting at 1 and refuses to wrap. Each counter must be used only once with one directional key. |
+| `crypto/replay_window.rs` | `ReplayWindow` | Remembers authenticated counters in a 64-packet sliding window. It accepts normal UDP reordering but rejects duplicates and packets that are too old. |
+| `crypto/packet_crypto.rs` | Frame protection functions | Creates a 12-byte nonce from the packet counter, encrypts/decrypts with ChaCha20-Poly1305, and authenticates the frame header. Authentication happens before replay state changes. |
+| `crypto/session.rs` | `CryptoSession`, `CryptoSender`, `CryptoReceiver` | Combines directional keys, counter ownership, AEAD, the session ID, and replay protection into one safe stateful API. |
+| `wire/frame.rs` | `Frame` and its 16-byte header | Defines the bytes carried inside UDP: version, type, session ID, counter, payload length, and payload. |
+| `runtime/` | Tunnel orchestration | Moves packets between TUN and UDP and applies allowed-IP checks. It currently creates the session from the intentionally insecure Phase 8 lab secret. |
 
 ### Why two directional keys?
 
@@ -202,12 +202,12 @@ session secret material.
 
 | File | Current responsibility | Status |
 |---|---|---|
-| `key_exchange.rs` | Generates a fresh ephemeral X25519 secret/public pair, consumes the secret to calculate the shared secret, and rejects non-contributory public keys | Implemented and unit-tested |
-| `handshake.rs` | Canonically hashes the protocol domain, session ID, client ephemeral public key, and server ephemeral public key | Implemented and unit-tested |
-| `identity.rs` | Generates a long-term Ed25519 identity, exposes only its public key, signs transcript bytes, and verifies signatures with a peer public key | Implemented and unit-tested |
+| `crypto/key_exchange.rs` | Generates a fresh ephemeral X25519 secret/public pair, consumes the secret to calculate the shared secret, and rejects non-contributory public keys | Implemented and unit-tested |
+| `handshake/messages.rs` | Canonically hashes the protocol domain, session ID, client ephemeral public key, and server ephemeral public key | Implemented and unit-tested |
+| `crypto/identity.rs` | Generates a long-term Ed25519 identity, exposes only its public key, signs transcript bytes, and verifies signatures with a peer public key | Implemented and unit-tested |
 | Handshake message encoding and state machine | Exchange messages, verify identities, derive keys, handle failure/retry, and install a `CryptoSession` | Not implemented yet |
 | Identity persistence and peer configuration | Load private identity safely and pin the expected peer public key | Not implemented yet |
-| `vpn_tunnel.rs` integration | Replace the fixed lab secret and fixed session ID with handshake output | Not implemented yet |
+| `runtime/` integration | Replace the fixed lab secret and fixed session ID with handshake output | Not implemented yet |
 
 ### Three different kinds of key material
 

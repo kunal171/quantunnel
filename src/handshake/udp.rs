@@ -7,19 +7,19 @@
 use std::{error::Error, fmt, io, net::UdpSocket};
 
 use crate::{
-    authenticated_handshake::{AuthenticatedHandshakeError, ClientHandshake, ServerHandshake},
-    handshake::{ClientAuth, ClientHello},
-    handshake_transport::{
-        HandshakeTransportError, decode_client_auth, decode_client_hello, decode_server_hello,
-        encode_client_auth, encode_client_hello, encode_server_hello,
-    },
-    identity::{IDENTITY_PUBLIC_KEY_LENGTH, IdentityKeyPair},
-    protocol::{Frame, MessageType, ProtocolError},
-    toy_crypto::{
+    crypto::identity::{IDENTITY_PUBLIC_KEY_LENGTH, IdentityKeyPair},
+    crypto::{
         key_derivation::SessionRole,
         session::{CryptoSession, CryptoSessionError},
     },
-    transport::RECEIVE_BUFFER_SIZE,
+    handshake::framing::{
+        HandshakeTransportError, decode_client_auth, decode_client_hello, decode_server_hello,
+        encode_client_auth, encode_client_hello, encode_server_hello,
+    },
+    handshake::messages::{ClientAuth, ClientHello},
+    handshake::state::{AuthenticatedHandshakeError, ClientHandshake, ServerHandshake},
+    net::transport::RECEIVE_BUFFER_SIZE,
+    wire::frame::{Frame, MessageType, ProtocolError},
 };
 
 const MAX_HANDSHAKE_ATTEMPTS: usize = 3;
@@ -501,14 +501,14 @@ mod tests {
         receive_client_auth_with_duplicate_handling, receive_datagram, send_and_receive_with_retry,
     };
     use crate::{
-        handshake::{ClientAuth, ClientHello},
-        handshake_transport::{encode_client_auth, encode_client_hello},
-        identity::{IDENTITY_SIGNATURE_LENGTH, IdentityKeyPair},
-        protocol::{Frame, MessageType},
-        toy_crypto::{
+        crypto::identity::{IDENTITY_SIGNATURE_LENGTH, IdentityKeyPair},
+        crypto::{
             key_derivation::{SessionRole, derive_session_keys},
             session::CryptoSession,
         },
+        handshake::framing::{encode_client_auth, encode_client_hello},
+        handshake::messages::{ClientAuth, ClientHello},
+        wire::frame::{Frame, MessageType},
     };
     use std::{net::UdpSocket, thread, time::Duration};
 
