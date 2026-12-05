@@ -107,6 +107,11 @@ impl StatusReport {
         serde_json::to_string(self).expect("a status report always serialises")
     }
 
+    /// The report as indented JSON, for people and for `--json`.
+    pub fn to_json_pretty(&self) -> String {
+        serde_json::to_string_pretty(self).expect("a status report always serialises")
+    }
+
     /// Parses what the socket sent.
     pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(text)
