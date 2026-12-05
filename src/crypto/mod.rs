@@ -7,6 +7,8 @@
 
 /// Long-term Ed25519 identities used to authenticate peers.
 pub mod identity;
+/// X25519 and ML-KEM-768 wrappers for the v2 hybrid handshake.
+pub mod kem;
 /// Turns one shared secret into separate client-to-server and server-to-client keys.
 pub mod key_derivation;
 /// Ephemeral X25519 key agreement for creating fresh session secrets.
