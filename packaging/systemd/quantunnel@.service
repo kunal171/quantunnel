@@ -26,6 +26,10 @@ NotifyAccess=main
 ExecStartPre=/usr/local/bin/quantunnel check /etc/quantunnel/%i.toml
 ExecStart=/usr/local/bin/quantunnel up /etc/quantunnel/%i.toml
 Environment=QUANTUNNEL_LOG=info
+# /run/quantunnel, for a status_socket such as /run/quantunnel/%i.sock;
+# the rest of the filesystem is read-only to the service.
+RuntimeDirectory=quantunnel
+RuntimeDirectoryPreserve=yes
 # SIGTERM is the clean stop: routes, DNS, and the kill switch are removed.
 KillSignal=SIGTERM
 KillMode=mixed

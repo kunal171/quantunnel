@@ -106,6 +106,16 @@ wait_for_exit() {
 
 has_table() { client nft list table inet "$1" >/dev/null 2>&1; }
 
+# status_says <config> <pattern> <description>: `quantunnel status` on the
+# configuration must print a line matching the pattern.
+status_says() {
+    local printed
+    printed="$("$BINARY" status "$WORK/$1")" || fail "$3: quantunnel status failed"
+    echo "$printed" | grep -q "$2" || fail "$3: expected '$2' in:
+$printed"
+    pass "$3"
+}
+
 # wait_for_notification <line> <description>: the service manager stand-in
 # must have received exactly this sd_notify line.
 wait_for_notification() {
@@ -125,6 +135,7 @@ write_client_config() {
 role        = "client"
 address     = "$CLIENT_INNER/24"
 private_key = "client.key"
+status_socket = "$WORK/client-status.sock"
 
 [peer]
 public_key  = "server.pub"
@@ -186,6 +197,7 @@ role        = "server"
 address     = "$SERVER_INNER/24"
 private_key = "server.key"
 listen      = "$SERVER_OUTER:$PORT"
+status_socket = "$WORK/server-status.sock"
 
 [[peer]]
 name        = "client"
@@ -213,6 +225,18 @@ start_client
 wait_for_tunnel "the tunnel comes up with the kill switch on"
 has_table quantunnel_killswitch || fail "the kill switch table is missing"
 pass "the kill switch table is installed"
+
+# --- status socket ----------------------------------------------------------
+
+status_says client.toml "^role       client$" "quantunnel status reaches the client"
+status_says client.toml "^peer       server .*, established at $SERVER_OUTER:$PORT$" \
+    "the client reports its session with the server"
+status_says server.toml "^peer       client .*, established at $CLIENT_OUTER:" \
+    "the server reports the peer and the address it heard it from"
+status_says server.toml "^handshakes 0 pending$" "the server reports no pending handshakes"
+"$BINARY" status --json "$WORK/server.toml" | grep -q '"pending_handshakes": 0' ||
+    fail "status --json should print the report as JSON"
+pass "quantunnel status --json prints JSON"
 blocked "the kill switch blocks IPv4 outside the tunnel" "$SERVER_OUTER"
 blocked "the kill switch blocks IPv6" "$SERVER_OUTER6"
 
@@ -225,6 +249,8 @@ blocked "IPv6 stays blocked after the client is killed" "$SERVER_OUTER6"
 start_client
 wait_for_tunnel "a new client replaces the stale kill switch and reconnects"
 blocked "IPv4 outside the tunnel is still blocked" "$SERVER_OUTER"
+status_says client.toml "^role       client$" \
+    "a new client replaces the stale status socket of the killed one"
 
 stop_client TERM
 has_table quantunnel_killswitch && fail "a clean stop left the kill switch behind"
@@ -233,6 +259,8 @@ reaches "IPv4 works again after a clean stop" "$SERVER_OUTER"
 reaches "IPv6 works again after a clean stop" "$SERVER_OUTER6"
 client ip route show | grep -q "0.0.0.0/1" && fail "a clean stop left full-tunnel routes behind"
 pass "a clean stop removes the full-tunnel routes"
+[ -e "$WORK/client-status.sock" ] && fail "a clean stop left the status socket behind"
+pass "a clean stop removes the status socket"
 
 # --- quantunnel kill-switch off ---------------------------------------------
 
