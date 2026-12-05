@@ -10,3 +10,5 @@
 
 /// The fixed 16-byte header, message types, and datagram framing.
 pub mod header;
+/// Fixed-size handshake payloads.
+pub mod messages;
