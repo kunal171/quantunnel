@@ -481,22 +481,57 @@ fn lost_confirmation_is_repeated_with_a_fresh_counter() {
 }
 
 #[test]
-fn unconfirmed_session_is_abandoned_at_the_attempt_limit() {
+fn unconfirmed_session_is_abandoned_when_the_server_no_longer_holds_its_half() {
     let mut pair = Pair::new();
 
     pair.client_side.drop_traffic = true;
     pair.pump();
-    pair.advance(seconds(30));
 
+    // The server keeps an unfinished handshake for 10 s. Until then the
+    // client keeps confirming.
+    pair.advance(seconds(10) - Duration::from_millis(1));
+
+    assert_eq!(pair.client_side.count(Event::HandshakeTimedOut), 0);
+    assert_eq!(pair.server.pending_handshakes(), 1);
+
+    pair.advance(Duration::from_millis(1));
+
+    // Nobody can answer the confirmation any more, so the client does not
+    // spend the other 20 s of its attempt on it.
     assert_eq!(pair.client_side.count(Event::HandshakeTimedOut), 1);
     assert_eq!(pair.client.state(), TunnelState::Handshaking);
-    // The server gave up on its half long before.
     assert_eq!(pair.server_state(), TunnelState::Handshaking);
 
+    // It starts over at once, and connects as soon as the path works.
     pair.client_side.drop_traffic = false;
     pair.advance(seconds(2));
 
     assert_eq!(pair.client.state(), TunnelState::Established);
+    assert_eq!(pair.client_side.count(Event::HandshakeTimedOut), 1);
+    pair.assert_traffic_flows();
+}
+
+#[test]
+fn unconfirmed_session_never_outlives_the_attempt_limit() {
+    let mut pair = Pair::new();
+
+    // Everything is lost for 22 s. The retransmission at 23 s gets through,
+    // but the confirmation does not: only 7 s of the attempt are left, less
+    // than the 10 s the server would wait.
+    pair.client_side.drop_all = true;
+    pair.advance(seconds(22));
+    pair.client_side.drop_all = false;
+    pair.client_side.drop_traffic = true;
+    pair.advance(seconds(8) - Duration::from_millis(1));
+
+    assert_eq!(pair.client_side.count(Event::HandshakeTimedOut), 0);
+    assert_eq!(pair.server.pending_handshakes(), 1);
+    // The confirmation at 23 s and its repeats at 24 s and 26 s.
+    assert_eq!(pair.client_side.sent_of(MessageType::Keepalive).len(), 3);
+
+    pair.advance(Duration::from_millis(1));
+
+    assert_eq!(pair.client_side.count(Event::HandshakeTimedOut), 1);
 }
 
 #[test]
