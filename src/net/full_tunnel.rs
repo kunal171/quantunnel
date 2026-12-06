@@ -20,7 +20,7 @@ pub struct FullTunnelPlan {
 /// Failure while creating an IPv4 full-tunnel route plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FullTunnelError {
-    /// Phase 13 currently supports only an IPv4 UDP peer.
+    /// Only an IPv4 UDP peer is supported.
     Ipv6PeerUnsupported,
 }
 

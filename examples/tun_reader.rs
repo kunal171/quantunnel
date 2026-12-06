@@ -5,7 +5,7 @@
 //! network. This binary reads each packet, prints its IPv4 header, and writes
 //! back an echo reply when the packet is an ICMP echo request.
 //!
-//! This is a Phase 5 diagnostic binary. It does not yet forward, encrypt, or
+//! This is a diagnostic program. It does not forward, encrypt, or
 //! transport packets over UDP. It runs until interrupted, and the interface
 //! disappears when the process exits.
 use quantunnel::net::ipv4::{decode_ipv4_header, icmp_echo_reply};
