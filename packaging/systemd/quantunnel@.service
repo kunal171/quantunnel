@@ -25,6 +25,9 @@ NotifyAccess=main
 # Fails fast with a message that names the bad key, before anything is changed.
 ExecStartPre=/usr/local/bin/quantunnel check /etc/quantunnel/%i.toml
 ExecStart=/usr/local/bin/quantunnel up /etc/quantunnel/%i.toml
+# A server reads its configuration again and applies the peers: new ones are
+# added and missing ones removed, without interrupting the others.
+ExecReload=/bin/kill -HUP $MAINPID
 Environment=QUANTUNNEL_LOG=info
 # /run/quantunnel, for a status_socket such as /run/quantunnel/%i.sock;
 # the rest of the filesystem is read-only to the service.
