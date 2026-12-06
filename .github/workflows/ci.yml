@@ -62,6 +62,12 @@ jobs:
           scripts/package.sh target/debug "$RUNNER_TEMP/release"
           sudo scripts/install-check.sh "$RUNNER_TEMP/release"
 
+      # The Debian package, installed with apt as a person would.
+      - name: Debian package
+        run: |
+          package="$(scripts/build-deb.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/deb")"
+          sudo scripts/deb-check.sh "$package"
+
       - name: Documentation
         run: cargo doc --no-deps --workspace --locked
         env:
