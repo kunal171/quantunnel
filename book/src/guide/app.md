@@ -56,6 +56,35 @@ A network marked *all traffic* sends everything through it while connected. One 
 *kill switch* also blocks all traffic while it is connecting or reconnecting, so nothing leaves
 unprotected in between. See [Full tunnel, DNS, and the kill switch](full-tunnel.md).
 
+## The icon in the panel
+
+An icon in the desktop's panel shows the state without the window being open. It appears when
+you log in, and whenever the window is opened.
+
+| The arches are | Meaning |
+|---|---|
+| Green | Connected. |
+| Amber | Connecting or reconnecting. |
+| Grey | Not connected. |
+| Red | Something needs you: the service is not running, you are not allowed to use it yet, or a network could not be connected. Open the window for the reason. |
+
+Its menu says the same in words, and has a line for each network: **Connect to office**,
+**Disconnect from office**, or **Stop connecting to office**. **Open Quantunnel** opens the
+window, as does a click on the icon itself; if the window is already open it comes to the
+front.
+
+**Hide this icon** takes the icon away until the window is next opened or you next log in. It
+does not disconnect anything.
+
+Panels show such icons on KDE Plasma, Xfce, Cinnamon, MATE, LXQt and Budgie, and on Ubuntu's
+GNOME. GNOME as other distributions ship it has no place for them until the
+[AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/) is
+installed; without it everything else works as before.
+
+To never start the icon at login, for everyone on the computer, delete
+`/etc/xdg/autostart/quantunnel-tray.desktop`. For yourself only, copy that file to
+`~/.config/autostart/` and add the line `Hidden=true`.
+
 ## Remove a network
 
 Click **Remove…** under a disconnected network, then **Yes, remove**. Its keys are deleted from
@@ -78,6 +107,7 @@ two can be used side by side.
 ## Starting it differently
 
 ```bash
-quantunnel-app                         # the installed service
+quantunnel-app                         # the window, for the installed service
 quantunnel-app --socket /path/to.sock  # a daemon listening somewhere else
+quantunnel-app --tray                  # only the icon in the panel
 ```

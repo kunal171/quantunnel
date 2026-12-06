@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Quantunnel
+GenericName=VPN
+Comment=Show in the panel whether this computer is connected
+# Ignored where the program is gone, as after the package is removed.
+TryExec=quantunnel-app
+Exec=quantunnel-app --tray
+Icon=quantunnel
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

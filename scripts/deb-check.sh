@@ -68,6 +68,13 @@ pass "the person who installed it can use it at once, without privileges"
 [ -f /usr/share/icons/hicolor/scalable/apps/quantunnel.svg ] || fail "no icon"
 pass "the application is installed with its desktop entry"
 
+autostart=/etc/xdg/autostart/quantunnel-tray.desktop
+[ -f "$autostart" ] || fail "nothing starts the icon in the panel at login"
+grep -qx 'Exec=quantunnel-app --tray' "$autostart" || fail "$autostart does not start the icon"
+dpkg-query --showformat='${Conffiles}\n' --show quantunnel | grep -q " $autostart " ||
+    fail "$autostart is not kept through upgrades as a configuration file"
+pass "the icon in the panel starts at login, and switching that off survives an upgrade"
+
 # Installing the same package again is what an upgrade does.
 DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall "$PACKAGE" >/dev/null ||
     fail "installing again failed"
@@ -86,6 +93,7 @@ pass "removing stops the service and keeps the networks"
 DEBIAN_FRONTEND=noninteractive apt-get purge -y quantunnel >/dev/null || fail "purging failed"
 [ ! -e /etc/quantunnel ] || fail "purging kept the networks"
 [ ! -e /var/lib/quantunnel ] || fail "purging kept the daemon's state"
+[ ! -e /etc/xdg/autostart/quantunnel-tray.desktop ] || fail "purging kept the autostart entry"
 pass "purging forgets the networks"
 
 trap - ERR

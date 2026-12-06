@@ -12,11 +12,16 @@
 //! - [`allow`] asks the desktop for an administrator when the person is not
 //!   yet allowed to use the daemon.
 //! - [`app`] ties them to a window.
+//! - [`tray`] is the icon in the desktop's panel, a second way to run the
+//!   same model and worker.
+//! - [`instance`] keeps the window to one per session.
 
 #![warn(missing_docs)]
 
 pub mod allow;
 pub mod app;
+pub mod instance;
 pub mod model;
+pub mod tray;
 pub mod ui;
 pub mod worker;

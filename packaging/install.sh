@@ -15,6 +15,8 @@ UNITS=/etc/systemd/system
 SYSUSERS=/etc/sysusers.d
 APPLICATIONS=/usr/local/share/applications
 ICONS=/usr/local/share/icons/hicolor/scalable/apps
+# Started for everyone who logs in to a desktop.
+AUTOSTART=/etc/xdg/autostart
 
 [ "$(id -u)" -eq 0 ] || { echo "run this with sudo" >&2; exit 1; }
 
@@ -25,7 +27,8 @@ if [ "${1:-}" = "--uninstall" ]; then
     rm -f "$BIN/quantunnel" "$BIN/quantunnel-app" \
         "$UNITS/quantunnel-daemon.service" "$UNITS/quantunnel@.service" \
         "$SYSUSERS/quantunnel.conf" \
-        "$APPLICATIONS/quantunnel.desktop" "$ICONS/quantunnel.svg"
+        "$APPLICATIONS/quantunnel.desktop" "$ICONS/quantunnel.svg" \
+        "$AUTOSTART/quantunnel-tray.desktop"
     [ ! -d /run/systemd/system ] || systemctl daemon-reload
     echo "Quantunnel is removed."
     echo "Your networks and keys are still in /etc/quantunnel; delete that directory and"
@@ -52,6 +55,10 @@ if [ -f "$HERE/quantunnel-app" ]; then
     mkdir -p "$APPLICATIONS" "$ICONS"
     install -m 0644 "$HERE/desktop/quantunnel.desktop" "$APPLICATIONS/quantunnel.desktop"
     install -m 0644 "$HERE/desktop/quantunnel.svg" "$ICONS/quantunnel.svg"
+    # The icon in the panel, from the next login on. Opening the
+    # application starts it too.
+    mkdir -p "$AUTOSTART"
+    install -m 0644 "$HERE/desktop/quantunnel-tray.desktop" "$AUTOSTART/quantunnel-tray.desktop"
 fi
 
 mkdir -p "$UNITS" "$SYSUSERS"

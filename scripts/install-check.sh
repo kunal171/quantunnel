@@ -17,7 +17,8 @@ CREATED_CONFIG=
 [ -d /run/systemd/system ] || { echo "systemd is not running here" >&2; exit 1; }
 
 for path in /usr/local/bin/quantunnel /usr/local/bin/quantunnel-app \
-    /etc/systemd/system/quantunnel-daemon.service /run/quantunnel-daemon; do
+    /etc/systemd/system/quantunnel-daemon.service /run/quantunnel-daemon \
+    /etc/xdg/autostart/quantunnel-tray.desktop; do
     [ ! -e "$path" ] || { echo "$path already exists; not touching it" >&2; exit 1; }
 done
 [ -e /etc/quantunnel ] || CREATED_CONFIG=yes
@@ -74,6 +75,14 @@ if [ -f "$RELEASE/quantunnel-app" ]; then
             fail "the desktop entry is not valid"
     fi
     pass "the application is installed with its desktop entry"
+
+    autostart=/etc/xdg/autostart/quantunnel-tray.desktop
+    [ -f "$autostart" ] || fail "nothing starts the icon in the panel at login"
+    grep -qx 'Exec=quantunnel-app --tray' "$autostart" || fail "$autostart does not start the icon"
+    if command -v desktop-file-validate >/dev/null 2>&1; then
+        desktop-file-validate "$autostart" || fail "the autostart entry is not valid"
+    fi
+    pass "the icon in the panel starts at login"
 fi
 
 # A second run is an upgrade, not an error.
@@ -84,6 +93,7 @@ pass "installing again upgrades in place"
 "$RELEASE/install.sh" --uninstall >/dev/null || fail "uninstalling failed"
 [ ! -e /usr/local/bin/quantunnel ] || fail "the command was left behind"
 [ ! -e /etc/systemd/system/quantunnel-daemon.service ] || fail "the unit was left behind"
+[ ! -e /etc/xdg/autostart/quantunnel-tray.desktop ] || fail "the autostart entry was left behind"
 [ "$(systemctl is-active quantunnel-daemon.service || true)" != active ] || fail "the service still runs"
 pass "uninstalling removes the programs and stops the service"
 

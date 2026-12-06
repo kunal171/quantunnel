@@ -13,7 +13,8 @@ RELEASE="$(realpath "$1")"
 OUTPUT="$(realpath -m "$2")"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-for file in quantunnel quantunnel-app desktop/quantunnel.desktop systemd/quantunnel-daemon.service; do
+for file in quantunnel quantunnel-app desktop/quantunnel.desktop desktop/quantunnel-tray.desktop \
+    systemd/quantunnel-daemon.service; do
     [ -f "$RELEASE/$file" ] || { echo "$RELEASE/$file is missing" >&2; exit 1; }
 done
 
@@ -30,6 +31,9 @@ install -D -m 0644 "$RELEASE/desktop/quantunnel.desktop" \
     "$STAGE/usr/share/applications/quantunnel.desktop"
 install -D -m 0644 "$RELEASE/desktop/quantunnel.svg" \
     "$STAGE/usr/share/icons/hicolor/scalable/apps/quantunnel.svg"
+# The icon in the panel, started for everyone who logs in to a desktop.
+install -D -m 0644 "$RELEASE/desktop/quantunnel-tray.desktop" \
+    "$STAGE/etc/xdg/autostart/quantunnel-tray.desktop"
 
 # The units name the program by its full path, which is /usr/bin here.
 for unit in quantunnel-daemon.service quantunnel@.service; do
@@ -92,6 +96,11 @@ Description: post-quantum VPN with a desktop application
  application, and the background service that makes the connections, so
  that connecting needs no administrator's password.
 CONTROL
+
+# Someone who edits the file to switch the icon off keeps that through an
+# upgrade.
+echo /etc/xdg/autostart/quantunnel-tray.desktop >"$STAGE/DEBIAN/conffiles"
+chmod 0644 "$STAGE/DEBIAN/conffiles"
 
 for script in postinst prerm postrm; do
     install -m 0755 "$ROOT/packaging/deb/$script" "$STAGE/DEBIAN/$script"
