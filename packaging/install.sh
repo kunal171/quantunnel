@@ -40,18 +40,20 @@ for file in quantunnel systemd/quantunnel-daemon.service systemd/quantunnel@.ser
     [ -f "$HERE/$file" ] || { echo "$HERE/$file is missing; run this from the unpacked release" >&2; exit 1; }
 done
 
-install -d "$BIN"
+# mkdir -p leaves a directory that already exists as it is; `install` would
+# reset its owner and mode.
+mkdir -p "$BIN"
 install -m 0755 "$HERE/quantunnel" "$BIN/quantunnel"
 
 # The desktop application is optional: a server has no use for it.
 if [ -f "$HERE/quantunnel-app" ]; then
     install -m 0755 "$HERE/quantunnel-app" "$BIN/quantunnel-app"
-    install -d "$APPLICATIONS" "$ICONS"
+    mkdir -p "$APPLICATIONS" "$ICONS"
     install -m 0644 "$HERE/desktop/quantunnel.desktop" "$APPLICATIONS/quantunnel.desktop"
     install -m 0644 "$HERE/desktop/quantunnel.svg" "$ICONS/quantunnel.svg"
 fi
 
-install -d "$UNITS" "$SYSUSERS"
+mkdir -p "$UNITS" "$SYSUSERS"
 install -m 0644 "$HERE/systemd/quantunnel-daemon.service" "$UNITS/quantunnel-daemon.service"
 install -m 0644 "$HERE/systemd/quantunnel@.service" "$UNITS/quantunnel@.service"
 install -m 0644 "$HERE/sysusers.d/quantunnel.conf" "$SYSUSERS/quantunnel.conf"

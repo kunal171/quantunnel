@@ -41,9 +41,14 @@ pass() {
     echo "ok   $*"
 }
 
+before="$(stat -c '%a %U %G' /usr/local/bin)"
 printed="$(SUDO_USER=nobody "$RELEASE/install.sh")" || fail "the installer failed"
 [[ "$printed" == *"its service is running"* ]] || fail "unexpected output: $printed"
 pass "the installer runs"
+
+[ "$(stat -c '%a %U %G' /usr/local/bin)" = "$before" ] ||
+    fail "the installer changed /usr/local/bin from '$before' to '$(stat -c '%a %U %G' /usr/local/bin)'"
+pass "directories that already existed keep their owner and mode"
 
 [ "$(systemctl is-active quantunnel-daemon.service)" = active ] || fail "the service is not active"
 [ "$(systemctl is-enabled quantunnel-daemon.service)" = enabled ] || fail "the service is not enabled"
