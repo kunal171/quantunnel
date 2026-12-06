@@ -19,6 +19,7 @@ guide, or go straight to the
 - **Post-quantum by default**: hybrid X25519 + ML-KEM-768 key agreement and authentication.
 - **Many peers, one server**, with roaming between networks and automatic rekeying. Peers are
   added and removed while the server runs.
+- **Invites**: one command on the server and one on the device adds it to the network.
 - **Full tunnel**: all IPv4 and DNS through the tunnel, IPv6 blocked.
 - **Kill switch** that stays in place if the client crashes.
 - **Operable**: a systemd unit with readiness and watchdog, and `quantunnel status` to ask a running tunnel what it is doing.
@@ -27,47 +28,23 @@ guide, or go straight to the
 
 ## Quick start
 
-```bash
-cargo build --release                        # or download a release binary
-
-quantunnel keygen server.key server.pub      # on the server
-quantunnel keygen laptop.key laptop.pub      # on the client; exchange the .pub files
-```
-
-`server.toml`:
-
-```toml
-[interface]
-role        = "server"
-address     = "10.210.0.1/24"
-private_key = "server.key"
-listen      = "0.0.0.0:51820"
-
-[[peer]]
-name        = "laptop"
-public_key  = "laptop.pub"
-allowed_ips = ["10.210.0.2/32"]
-```
-
-`laptop.toml`:
-
-```toml
-[interface]
-role        = "client"
-address     = "10.210.0.2/24"
-private_key = "laptop.key"
-
-[peer]
-public_key  = "server.pub"
-endpoint    = "203.0.113.10:51820"
-allowed_ips = ["10.210.0.0/24"]
-```
+On the server, once it is [set up](https://kunal171.github.io/quantunnel/guide/quick-start.html):
 
 ```bash
-quantunnel check laptop.toml         # validate without privileges
-sudo quantunnel up server.toml       # on the server
-sudo quantunnel up laptop.toml       # on the client
+sudo quantunnel invite /etc/quantunnel/office.toml laptop --endpoint 203.0.113.10:51820
+sudo systemctl reload quantunnel@office
 ```
+
+Send `laptop.invite` to the device over a channel you trust; it contains the device's private
+key. On the device:
+
+```bash
+sudo quantunnel join laptop.invite
+sudo quantunnel up /etc/quantunnel/office.toml
+```
+
+The device's address and keys were chosen for it, and nobody wrote a configuration file.
+`quantunnel revoke` removes a device again.
 
 Full tunnel, DNS, the kill switch, and every configuration key are in the
 [user guide](https://kunal171.github.io/quantunnel/guide/quick-start.html). To start the tunnel
@@ -77,7 +54,7 @@ with the unit in [`packaging/systemd/`](packaging/systemd/).
 ## Use it as a library
 
 ```toml
-quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.6.0", default-features = false }
+quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.7.0", default-features = false }
 ```
 
 | Level | You provide | Guide |
@@ -93,7 +70,7 @@ cargo run --example in_memory        # two tunnels in one process, no I/O
 cargo run --example custom_device    # real UDP with your own packet device
 cargo run --example config_in_code   # configuration without a TOML file
 cargo run --example live_peers       # enrol and revoke peers on a running server
-cargo run --example sdk_tour         # identities, key files, peers, firewall rules
+cargo run --example sdk_tour         # identities, key files, invites, peers, firewall rules
 ```
 
 ## Development
