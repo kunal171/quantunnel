@@ -22,6 +22,7 @@ do while the codebase is small.
 | 22 | Daemon mode (done): `Type=notify` unit template, `sd_notify` readiness and status without a dependency, reduced capability set, end-to-end check of the notifications | no |
 | 23 | Operations (done): `systemd` watchdog, queries into the event loop, status socket with `quantunnel status` | no |
 | 24 | Traffic statistics (done): per-peer packet and byte counters, rekeys, last handshake and last frame, in `quantunnel status` | no |
+| 25 | Live peers (done): changes to a running tunnel through its event loop, `SIGHUP` and `systemctl reload` apply a server's peers, `run_with_reloads` for embedding programs | no |
 
 Each phase keeps the existing workflow: a `phase/N-name` branch, a closing document in `docs/`,
 and all four quality checks passing before merge.
@@ -57,5 +58,5 @@ set, and whether a fragmentation layer is needed.
 ## Out of scope
 
 Inner IPv6, more than one server per client, dynamic address assignment, non-Linux platforms, a
-management API that changes a running tunnel, the backend API, and the website. The status socket
-from this list was built in phase 23.
+a network management API, the backend API, and the website. The status socket from this list
+was built in phase 23, and changing a running server's peers in phase 25.

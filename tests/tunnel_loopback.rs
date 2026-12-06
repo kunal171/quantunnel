@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use quantunnel::crypto::identity::{IdentityId, PrivateIdentity};
-use quantunnel::runtime::queries;
-use quantunnel::runtime::{PacketDevice, drive, drive_with_queries, serve, serve_with_queries};
+use quantunnel::runtime::queries::{self, Queries};
+use quantunnel::runtime::{PacketDevice, drive, drive_with_queries, serve_with_queries};
 use quantunnel::tunnel::{
     ClientTunnel, Endpoint, Event, Limits, ServerPeer, ServerTunnel, Timers, TunnelState,
 };
@@ -197,6 +197,24 @@ fn spawn_client(
 
 /// Starts a server that accepts every client in `identities`.
 fn spawn_server(identities: &Identities, socket: UdpSocket, timers: Timers) -> Server {
+    spawn_server_with(
+        identities,
+        identities.clients.len(),
+        socket,
+        timers,
+        Queries::none(),
+    )
+}
+
+/// Starts a server that accepts the first `enrolled` clients and takes
+/// questions and changes from `queries`.
+fn spawn_server_with(
+    identities: &Identities,
+    enrolled: usize,
+    socket: UdpSocket,
+    timers: Timers,
+    queries: Queries<ServerTunnel>,
+) -> Server {
     let mut wiring = wiring();
     let mut server = ServerTunnel::new(
         Arc::clone(&identities.server),
@@ -206,7 +224,7 @@ fn spawn_server(identities: &Identities, socket: UdpSocket, timers: Timers) -> S
     )
     .unwrap();
 
-    for (index, client) in identities.clients.iter().enumerate() {
+    for (index, client) in identities.clients.iter().enumerate().take(enrolled) {
         server
             .add_peer(ServerPeer {
                 identity: client.public().clone(),
@@ -218,7 +236,7 @@ fn spawn_server(identities: &Identities, socket: UdpSocket, timers: Timers) -> S
     let events_tx = wiring.events_tx;
     let stopped = wiring.stopped;
     let task = tokio::spawn(async move {
-        serve(
+        serve_with_queries(
             &mut server,
             &socket,
             &mut wiring.device,
@@ -228,6 +246,7 @@ fn spawn_server(identities: &Identities, socket: UdpSocket, timers: Timers) -> S
             |peer, event| {
                 let _ = events_tx.send((peer, event));
             },
+            queries,
         )
         .await
     });
@@ -748,4 +767,88 @@ async fn running_tunnels_answer_questions_from_other_tasks() {
             .await
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn peers_are_added_and_removed_while_the_server_runs() {
+    // Quick retries, so the client that is not enrolled yet tries again soon
+    // after it is; everything else at its normal length.
+    let timers = Timers {
+        handshake_retransmit_initial: Duration::from_millis(100),
+        handshake_retransmit_max: Duration::from_millis(400),
+        handshake_attempt_limit: Duration::from_millis(1_500),
+        ..Timers::default()
+    };
+    let identities = Identities::generate(2);
+    let (mut client_sockets, server_socket) = sockets(2).await;
+    let (control, queries) = queries::channel::<ServerTunnel>(4);
+    let mut server = spawn_server_with(&identities, 1, server_socket, timers, queries);
+    let late_socket = client_sockets.pop().unwrap();
+    let mut first = spawn_client(&identities, 0, client_sockets.pop().unwrap(), timers);
+    let mut late = spawn_client(&identities, 1, late_socket, timers);
+
+    first.wait_for(established).await;
+    server.wait_for(|(_, event)| established(event)).await;
+    assert_traffic_flows(&mut first, 0, &mut server, b"first").await;
+
+    // The second client is unknown to the server and gets nowhere.
+    let enrolled = timeout(STEP_LIMIT, control.ask(|server| server.peers().count()))
+        .await
+        .unwrap();
+
+    assert_eq!(enrolled, Some(1));
+
+    // Enrolled from another task, it connects without the server stopping.
+    let late_identity = identities.clients[1].public().clone();
+    let added = timeout(
+        STEP_LIMIT,
+        control.change(move |server| {
+            server.add_peer(ServerPeer {
+                identity: late_identity,
+                allowed_ips: vec![format!("{}/32", client_inner(1)).parse().unwrap()],
+            })
+        }),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(added, Some(Ok(())));
+
+    late.wait_for(established).await;
+
+    let late_id = identities.client_id(1);
+
+    server
+        .wait_for(|(peer, event)| *peer == late_id && established(event))
+        .await;
+    assert_traffic_flows(&mut late, 1, &mut server, b"late").await;
+    assert_traffic_flows(&mut first, 0, &mut server, b"still").await;
+
+    // Revoked, the first client is cut off at once; the other is not.
+    let first_id = identities.client_id(0);
+    let removed = timeout(
+        STEP_LIMIT,
+        control.change(move |server| server.remove_peer(&first_id)),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(removed, Some(true));
+
+    first
+        .inject
+        .send(ipv4_packet(client_inner(0), SERVER_INNER, b"revoked"))
+        .await
+        .unwrap();
+    assert!(
+        timeout(Duration::from_millis(300), server.delivered.recv())
+            .await
+            .is_err(),
+        "a removed peer's packet was delivered"
+    );
+    assert_traffic_flows(&mut late, 1, &mut server, b"after").await;
+
+    first.stop().await;
+    late.stop().await;
+    server.stop().await;
 }

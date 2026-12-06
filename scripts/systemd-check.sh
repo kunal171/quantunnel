@@ -113,6 +113,36 @@ pass "quantunnel status reads the running service"
 [ "$(property WatchdogUSec)" != 0 ] || fail "the watchdog is off"
 pass "the watchdog is armed"
 
+# --- reload ------------------------------------------------------------------
+
+quantunnel keygen "$CONFIG_DIR/second.key" "$CONFIG_DIR/second.pub" >/dev/null
+cat >>"$CONFIG_DIR/$NAME.toml" <<TOML
+
+[[peer]]
+name        = "second"
+public_key  = "second.pub"
+allowed_ips = ["10.213.77.3/32"]
+TOML
+
+systemctl reload "$UNIT" || fail "systemctl reload failed"
+
+reloaded=
+for _ in $(seq 1 40); do
+    report="$(quantunnel status "$CONFIG_DIR/$NAME.toml")"
+    if [[ "$report" == *"peer       second "* ]]; then
+        reloaded=yes
+        break
+    fi
+    sleep 0.25
+done
+[ -n "$reloaded" ] || fail "the peer added to the configuration did not appear after a reload"
+[ "$(systemctl is-active "$UNIT")" = active ] || fail "the unit is not active after a reload"
+pass "systemctl reload adds a peer without restarting the service"
+
+status_line="$(property StatusText)"
+[[ "$status_line" == *"0 of 2 peers connected"* ]] || fail "unexpected status line: $status_line"
+pass "the status line counts the new peer"
+
 # --- stop --------------------------------------------------------------------
 
 systemctl stop "$UNIT"

@@ -7,7 +7,7 @@ the program does, your program can do through the same public API.
 
 ```toml
 [dependencies]
-quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.5.0", default-features = false }
+quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.6.0", default-features = false }
 ```
 
 `default-features = false` leaves out the command-line parser, which only the binary needs.
@@ -50,6 +50,7 @@ Each of these runs without privileges:
 ```bash
 cargo run --example in_memory        # level 3: two tunnels in one process
 cargo run --example custom_device    # level 2: real UDP, your own packet device
+cargo run --example live_peers       # level 2: enrol and revoke peers on a running server
 cargo run --example config_in_code   # level 1: a Config built in code
 ```
 

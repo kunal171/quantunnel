@@ -26,6 +26,13 @@ readiness and status there; see [Running as a service](systemd.md).
 Exit status is `0` on success, `1` on an error, and `2` on a usage error. Errors are one line on
 standard error starting with `error:`.
 
+## Signals
+
+| Signal | Effect on `quantunnel up` |
+|---|---|
+| `SIGINT`, `SIGTERM` | Clean stop: the kill switch, DNS policy, and routes are removed |
+| `SIGHUP` | A server reads its file again and applies the peers; a client logs that it ignores it |
+
 ## What `check` prints
 
 ```text

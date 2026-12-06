@@ -4,6 +4,25 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.6.0
+
+### Added
+
+- A running server applies changes to its peers on `SIGHUP`, which is what `systemctl reload`
+  now sends: new peers are added, missing ones are removed and cut off at once, and everyone
+  else stays connected. A configuration that is not valid changes nothing.
+- `runtime::run_with_reloads` takes a channel of `Config` values, for programs that manage
+  peers from their own source of truth, and `runtime::shutdown::reload_requested` makes one
+  from `SIGHUP` and a file.
+- `QueryHandle::change` runs a closure with exclusive access to a tunnel inside its event loop,
+  so `add_peer` and `remove_peer` can be called on a server that `serve_with_queries` is
+  running. `examples/live_peers.rs` shows it.
+
+### Changed
+
+- `SIGHUP` no longer ends `quantunnel up`. A client logs that it ignores it.
+- The unit file has `ExecReload=`. Install it again to use `systemctl reload`.
+
 ## 0.5.0
 
 ### Added

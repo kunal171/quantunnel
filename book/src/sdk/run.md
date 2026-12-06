@@ -39,6 +39,32 @@ let tunnel = quantunnel::runtime::run(&config, async { let _ = stopped.await; })
 When it completes, `run` removes the kill switch, the DNS policy, and the routes, in that
 order, and returns `Ok(())`.
 
+## Reloading
+
+`run_with_reloads` is `run` with one more argument: a channel of `Config` values. A server
+applies each one to its peers without stopping. New peers are added, missing ones removed, and
+unchanged ones keep their sessions.
+
+```rust,ignore
+// What the program does: read the file again on SIGHUP.
+let reloads = quantunnel::runtime::shutdown::reload_requested(path)?;
+
+quantunnel::runtime::run_with_reloads(&config, shutdown, reloads).await?;
+```
+
+A program with its own source of truth sends configurations built in code:
+
+```rust,ignore
+let (apply, reloads) = tokio::sync::mpsc::channel(1);
+let tunnel = quantunnel::runtime::run_with_reloads(&config, shutdown, reloads);
+
+// later, when the list of peers changes:
+apply.send(new_config).await?;
+```
+
+A configuration that fails validation, or whose keys cannot be loaded, is logged and changes
+nothing. Only the peers are applied; the interface section takes effect at the next start.
+
 ## The status socket
 
 With `interface.status_socket` set, `run` binds that Unix socket before the tunnel starts and

@@ -60,8 +60,8 @@ where
     .await
 }
 
-/// [`drive`], and in addition answers each question from `queries` against
-/// `endpoint` between two steps of the loop.
+/// [`drive`], and in addition runs each question or change from `queries`
+/// against `endpoint` between two steps of the loop.
 pub async fn drive_with_queries<E, D>(
     endpoint: &mut E,
     socket: &UdpSocket,
@@ -105,7 +105,7 @@ where
             () = sleep_until(endpoint.next_timeout()) => endpoint.handle_timeout(Instant::now()),
 
             query = queries.next() => {
-                query(&*endpoint);
+                query(&mut *endpoint);
                 continue;
             }
         };
@@ -154,8 +154,9 @@ where
     serve_with_queries(server, socket, device, shutdown, on_event, Queries::none()).await
 }
 
-/// [`serve`], and in addition answers each question from `queries` against
-/// `server` between two steps of the loop.
+/// [`serve`], and in addition runs each question or change from `queries`
+/// against `server` between two steps of the loop, which is how peers are
+/// added and removed while it runs.
 pub async fn serve_with_queries<D>(
     server: &mut ServerTunnel,
     socket: &UdpSocket,
@@ -202,7 +203,7 @@ where
             () = sleep_until(server.next_timeout()) => server.handle_timeout(Instant::now()),
 
             query = queries.next() => {
-                query(&*server);
+                query(&mut *server);
                 continue;
             }
         };

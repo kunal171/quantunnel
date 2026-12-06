@@ -1,18 +1,20 @@
-//! Asking a running tunnel about itself from outside its task.
+//! Asking a running tunnel about itself, or changing it, from outside its
+//! task.
 //!
 //! All tunnel state is owned by the one task that runs the event loop, so
-//! nothing else can read it directly. A [`QueryHandle`] sends that task a
+//! nothing else can touch it directly. A [`QueryHandle`] sends that task a
 //! closure, the loop runs it against the tunnel between two of its other
-//! steps, and the closure's result comes back on a channel. The status
-//! socket works this way, and so can anything else that needs a consistent
-//! view of a tunnel without a lock.
+//! steps, and the closure's result comes back on a channel.
+//! [`QueryHandle::ask`] reads; the status socket works this way.
+//! [`QueryHandle::change`] also modifies, which is how peers are added to
+//! and removed from a running server. Neither needs a lock.
 
 use std::future::pending;
 
 use tokio::sync::{mpsc, oneshot};
 
 /// One question for the event loop: a closure it runs against the tunnel.
-type Query<T> = Box<dyn FnOnce(&T) + Send>;
+type Query<T> = Box<dyn FnOnce(&mut T) + Send>;
 
 /// The receiving end: the event loop takes one query at a time from it.
 ///
@@ -69,10 +71,25 @@ impl<T: 'static> QueryHandle<T> {
     where
         R: Send + 'static,
     {
+        self.change(move |tunnel| question(tunnel)).await
+    }
+
+    /// Runs `change` with exclusive access to the tunnel inside its event
+    /// loop and returns what it returns.
+    ///
+    /// This is how a running tunnel is modified from another task, for
+    /// example with `ServerTunnel::add_peer` and `ServerTunnel::remove_peer`.
+    /// After the closure the loop continues with whatever the tunnel now
+    /// needs, including a changed deadline. `None` means the event loop has
+    /// ended. The closure must not block.
+    pub async fn change<R>(&self, change: impl FnOnce(&mut T) -> R + Send + 'static) -> Option<R>
+    where
+        R: Send + 'static,
+    {
         let (reply, answer) = oneshot::channel();
         let query: Query<T> = Box::new(move |tunnel| {
             // The asker may have given up waiting; that is its business.
-            let _ = reply.send(question(tunnel));
+            let _ = reply.send(change(tunnel));
         });
 
         self.sender.send(query).await.ok()?;
@@ -104,14 +121,35 @@ mod tests {
     #[tokio::test]
     async fn a_question_runs_against_the_value_and_its_answer_comes_back() {
         let (handle, mut queries) = channel::<Vec<u32>>(4);
-        let state = vec![1, 2, 3];
+        let mut state = vec![1, 2, 3];
 
         let asking = tokio::spawn(async move { handle.ask(|numbers| numbers.len()).await });
         let query = queries.next().await;
 
-        query(&state);
+        query(&mut state);
 
         assert_eq!(asking.await.unwrap(), Some(3));
+    }
+
+    #[tokio::test]
+    async fn a_change_modifies_the_value_and_returns_its_result() {
+        let (handle, mut queries) = channel::<Vec<u32>>(4);
+        let mut state = vec![1, 2, 3];
+
+        let changing = tokio::spawn(async move {
+            handle
+                .change(|numbers| {
+                    numbers.push(4);
+                    numbers.len()
+                })
+                .await
+        });
+        let query = queries.next().await;
+
+        query(&mut state);
+
+        assert_eq!(changing.await.unwrap(), Some(4));
+        assert_eq!(state, [1, 2, 3, 4]);
     }
 
     #[tokio::test]
@@ -131,7 +169,7 @@ mod tests {
 
         asking.abort();
         // Nobody is waiting for this answer any more; running it must not panic.
-        query(&7);
+        query(&mut 7);
     }
 
     #[tokio::test]
