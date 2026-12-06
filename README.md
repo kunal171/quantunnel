@@ -19,6 +19,7 @@ guide, or go straight to the
 - **Post-quantum by default**: hybrid X25519 + ML-KEM-768 key agreement and authentication.
 - **Many peers, one server**, with roaming between networks and automatic rekeying. Peers are
   added and removed while the server runs.
+- **A server in one command**: keys, configuration, forwarding and a service that starts at boot.
 - **Invites**: one command on the server and one on the device adds it to the network.
 - **A desktop application**: install the `.deb`, choose an invite file, click Connect. The
   connection comes back by itself after a reboot, and whenever it stops.
@@ -32,12 +33,16 @@ guide, or go straight to the
 
 ## Quick start
 
-On the server, once it is [set up](https://kunal171.github.io/quantunnel/guide/quick-start.html):
+On the server, with its public address:
 
 ```bash
-sudo quantunnel invite /etc/quantunnel/office.toml laptop --endpoint 203.0.113.10:51820
-sudo systemctl reload quantunnel@office
+sudo quantunnel server setup office --endpoint 203.0.113.10
+sudo quantunnel invite office laptop --full-tunnel --dns 9.9.9.9 --kill-switch
 ```
+
+The first command creates the server and starts it as a service; the second adds a device
+whose traffic all goes through it. Open UDP port 51820 in the machine's firewall
+([how](https://kunal171.github.io/quantunnel/guide/server.html)).
 
 Send `laptop.invite` to the device over a channel you trust; it contains the device's private
 key. On the device, [install](https://kunal171.github.io/quantunnel/guide/install.html), open
@@ -63,7 +68,7 @@ with the unit in [`packaging/systemd/`](packaging/systemd/).
 ## Use it as a library
 
 ```toml
-quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.11.0", default-features = false }
+quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.12.0", default-features = false }
 ```
 
 | Level | You provide | Guide |
