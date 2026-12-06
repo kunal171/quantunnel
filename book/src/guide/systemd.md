@@ -81,6 +81,16 @@ When the tunnel fails on its own, the kill switch stays in place, as described i
 service, and the new process replaces the stale table. Between the failure and the restart the
 host stays closed.
 
+## A server that cannot be reached
+
+A client counts as started only after its first handshake. The unit sets
+`TimeoutStartSec=infinity`, so a client whose server is unreachable stays *activating* and keeps
+trying for as long as it takes, with its routes and kill switch in place. `systemctl start`
+waits with it; use `systemctl start --no-block` if you do not want to.
+
+Do not give the unit a start timeout if you use the kill switch. When a start times out,
+`systemd` stops the service with `SIGTERM`, and a requested stop removes the kill switch.
+
 ## Watchdog
 
 The unit sets `WatchdogSec=30`. The tunnel tells `systemd` that it is alive every 15 seconds

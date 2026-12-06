@@ -74,9 +74,11 @@ user with `AmbientCapabilities=CAP_NET_ADMIN`.
 
 ## Limits
 
-- The start timeout is `systemd`'s default, 90 seconds. A client whose server is unreachable
-  fails to start and is retried; while it retries, the kill switch of each failed attempt stays
-  until the next attempt replaces it, but `systemctl start` of a dependent unit waits.
+- The unit has no start timeout (`TimeoutStartSec=infinity`). A client whose server is
+  unreachable stays *activating* and keeps trying with its kill switch on, and `systemctl start`
+  of a dependent unit waits. As first shipped, the unit used the default 90 seconds: `systemd`
+  then stopped the client with `SIGTERM`, which is the clean stop, so the kill switch was
+  removed until the restart five seconds later. That was fixed in 0.5.0.
 - Readiness is reported once. A client that loses its session later stays *active* with the
   status line `reconnecting to …`; a unit that must react to that needs a watchdog, which this
   phase does not add.
