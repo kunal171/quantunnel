@@ -11,6 +11,13 @@
 //!   server, and DHCP may leave. It is removed only by a clean shutdown, so
 //!   a crashed or killed client leaves the host closed instead of open.
 //!
+//! A server that passes its peers' traffic on has a third table:
+//!
+//! - The **translation** rewrites the source of packets from the tunnel's
+//!   network as they leave by any other interface, so that replies find
+//!   their way back to the server, and fits the size of TCP segments to the
+//!   tunnel. It goes with IPv4 forwarding, which this module also turns on.
+//!
 //! Each ruleset is one `nft` script that replaces any table of the same name
 //! in a single transaction, so a table left by an earlier process is never
 //! an error and there is no moment with half the rules.
@@ -20,14 +27,23 @@
 
 use std::io::{self, Write};
 use std::net::SocketAddr;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::{error::Error, fmt};
+
+use crate::net::cidr::Ipv4Cidr;
 
 /// Name of the kill switch table, in the `inet` family.
 pub const KILL_SWITCH_TABLE: &str = "quantunnel_killswitch";
 
 /// Name of the IPv6 block table, in the `inet` family.
 pub const IPV6_BLOCK_TABLE: &str = "quantunnel_ipv6";
+
+/// Name of a server's translation table, in the `ip` family.
+pub const NAT_TABLE: &str = "quantunnel_nat";
+
+/// Where the kernel says whether it passes IPv4 packets between interfaces.
+const IPV4_FORWARDING: &str = "/proc/sys/net/ipv4/ip_forward";
 
 /// Private and link-local IPv4 ranges that `allow_lan` leaves reachable.
 pub const LAN_NETWORKS: [&str; 4] = [
@@ -300,6 +316,134 @@ impl InstalledKillSwitch {
     }
 }
 
+/// What a server needs to pass its peers' traffic on to other networks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Nat {
+    tunnel_interface: String,
+    network: Ipv4Cidr,
+}
+
+impl Nat {
+    /// Translation for packets from `network`, the tunnel's own, that leave
+    /// by an interface other than `tunnel_interface`.
+    pub fn new(tunnel_interface: &str, network: Ipv4Cidr) -> Result<Self, FirewallError> {
+        let acceptable = |character: char| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
+        };
+
+        // The name is written between quotes in the ruleset.
+        if tunnel_interface.is_empty() || !tunnel_interface.chars().all(acceptable) {
+            return Err(FirewallError::InvalidInterface(tunnel_interface.to_owned()));
+        }
+
+        Ok(Self {
+            tunnel_interface: tunnel_interface.to_owned(),
+            network,
+        })
+    }
+
+    /// The `nft` script that installs the table, replacing one left by an
+    /// earlier process.
+    ///
+    /// Packets between two peers stay inside the tunnel interface and are
+    /// not translated. TCP connections through the tunnel are told the size
+    /// that fits it when they open, so they do not depend on the far end
+    /// hearing that a packet was too big.
+    pub fn ruleset(&self) -> String {
+        let interface = &self.tunnel_interface;
+        let network = &self.network;
+
+        format!(
+            "table ip {NAT_TABLE}\n\
+             delete table ip {NAT_TABLE}\n\
+             table ip {NAT_TABLE} {{\n\
+             \x20   chain postrouting {{\n\
+             \x20       type nat hook postrouting priority srcnat; policy accept;\n\
+             \x20       ip saddr {network} oifname != \"{interface}\" masquerade\n\
+             \x20   }}\n\
+             \x20   chain forward {{\n\
+             \x20       type filter hook forward priority mangle; policy accept;\n\
+             \x20       iifname \"{interface}\" tcp flags syn tcp option maxseg size set rt mtu\n\
+             \x20       oifname \"{interface}\" tcp flags syn tcp option maxseg size set rt mtu\n\
+             \x20   }}\n\
+             }}\n"
+        )
+    }
+}
+
+fn nat_removal_script() -> String {
+    format!("table ip {NAT_TABLE}\ndelete table ip {NAT_TABLE}\n")
+}
+
+/// Turns IPv4 forwarding on, and says whether it was off.
+fn enable_forwarding(path: &Path) -> io::Result<bool> {
+    if std::fs::read_to_string(path)?.trim() == "1" {
+        return Ok(false);
+    }
+
+    std::fs::write(path, "1\n")?;
+
+    Ok(true)
+}
+
+/// A server's translation while it is installed. Dropping it removes the
+/// table, and turns forwarding off again if this is what turned it on.
+#[derive(Debug)]
+pub struct InstalledNat {
+    active: bool,
+    /// Forwarding was off before, so it is turned off again afterwards.
+    /// When something else had it on, it is left alone.
+    enabled_forwarding: bool,
+}
+
+impl InstalledNat {
+    /// Turns IPv4 forwarding on and installs the table.
+    pub fn install(nat: &Nat) -> Result<Self, FirewallError> {
+        let enabled_forwarding =
+            enable_forwarding(Path::new(IPV4_FORWARDING)).map_err(|error| {
+                FirewallError::CommandFailed(format!(
+                    "could not turn on IPv4 forwarding in {IPV4_FORWARDING}: {error}"
+                ))
+            })?;
+        let mut installed = Self {
+            active: false,
+            enabled_forwarding,
+        };
+
+        // Dropped on failure, which turns forwarding off again.
+        run_nft(&nat.ruleset())?;
+        installed.active = true;
+
+        Ok(installed)
+    }
+
+    /// Whether installing had to turn forwarding on.
+    pub const fn enabled_forwarding(&self) -> bool {
+        self.enabled_forwarding
+    }
+
+    /// Removes the table and restores forwarding. Safe to call twice.
+    pub fn remove(&mut self) -> Result<(), FirewallError> {
+        if self.active {
+            run_nft(&nat_removal_script())?;
+            self.active = false;
+        }
+
+        if self.enabled_forwarding {
+            std::fs::write(IPV4_FORWARDING, "0\n")?;
+            self.enabled_forwarding = false;
+        }
+
+        Ok(())
+    }
+}
+
+impl Drop for InstalledNat {
+    fn drop(&mut self) {
+        let _ = self.remove();
+    }
+}
+
 /// Removes a kill switch left behind by a client that did not stop cleanly.
 ///
 /// Returns whether there was one.
@@ -347,12 +491,56 @@ impl Drop for InstalledIpv6Block {
 #[cfg(test)]
 mod tests {
     use super::{
-        FirewallError, InstalledKillSwitch, KILL_SWITCH_TABLE, KillSwitch, ipv6_block_ruleset,
-        removal_script,
+        FirewallError, InstalledKillSwitch, KILL_SWITCH_TABLE, KillSwitch, Nat, enable_forwarding,
+        ipv6_block_ruleset, nat_removal_script, removal_script,
     };
 
     fn kill_switch(allow_lan: bool) -> KillSwitch {
         KillSwitch::new("qtun0", "203.0.113.10:51820".parse().unwrap(), allow_lan).unwrap()
+    }
+
+    #[test]
+    fn the_translation_is_exactly_as_documented() {
+        let nat = Nat::new("qtun0", "10.210.0.0/24".parse().unwrap()).unwrap();
+        let expected = "\
+table ip quantunnel_nat
+delete table ip quantunnel_nat
+table ip quantunnel_nat {
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        ip saddr 10.210.0.0/24 oifname != \"qtun0\" masquerade
+    }
+    chain forward {
+        type filter hook forward priority mangle; policy accept;
+        iifname \"qtun0\" tcp flags syn tcp option maxseg size set rt mtu
+        oifname \"qtun0\" tcp flags syn tcp option maxseg size set rt mtu
+    }
+}
+";
+
+        assert_eq!(nat.ruleset(), expected);
+        assert_eq!(
+            nat_removal_script(),
+            "table ip quantunnel_nat\ndelete table ip quantunnel_nat\n"
+        );
+        assert!(matches!(
+            Nat::new("qtun0\" accept", "10.210.0.0/24".parse().unwrap()),
+            Err(FirewallError::InvalidInterface(_))
+        ));
+    }
+
+    #[test]
+    fn forwarding_is_turned_on_only_when_it_was_off() {
+        let path =
+            std::env::temp_dir().join(format!("quantunnel-forwarding-{}", std::process::id()));
+
+        std::fs::write(&path, "0\n").unwrap();
+        assert!(enable_forwarding(&path).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "1\n");
+        assert!(!enable_forwarding(&path).unwrap());
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(enable_forwarding(&path).is_err());
     }
 
     #[test]
