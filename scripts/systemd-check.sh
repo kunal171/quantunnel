@@ -25,14 +25,14 @@ CHECKS=0
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 [ -d /run/systemd/system ] || { echo "systemd is not running here" >&2; exit 1; }
 
-for path in "$INSTALLED_BINARY" "$INSTALLED_UNIT" "$CONFIG_DIR"; do
+for path in "$INSTALLED_BINARY" "$INSTALLED_UNIT" "$CONFIG_DIR" /run/quantunnel; do
     [ ! -e "$path" ] || { echo "$path already exists; not touching it" >&2; exit 1; }
 done
 
 cleanup() {
     systemctl stop "$UNIT" 2>/dev/null || true
     rm -f "$INSTALLED_BINARY" "$INSTALLED_UNIT"
-    rm -rf "$CONFIG_DIR"
+    rm -rf "$CONFIG_DIR" /run/quantunnel
     systemctl daemon-reload
     systemctl reset-failed "$UNIT" 2>/dev/null || true
 }
@@ -99,15 +99,15 @@ pass "the unit starts and reports ready under its sandbox"
 ip link show qtuncheck >/dev/null 2>&1 || fail "the tunnel interface is missing"
 pass "the tunnel interface exists"
 
-property StatusText | grep -q "0 of 1 peers connected" ||
-    fail "unexpected status line: $(property StatusText)"
+status_line="$(property StatusText)"
+[[ "$status_line" == *"0 of 1 peers connected"* ]] || fail "unexpected status line: $status_line"
 pass "systemctl shows the tunnel's status line"
 
 [ "$(stat -c %a "$SOCKET")" = 600 ] || fail "the status socket has mode $(stat -c %a "$SOCKET")"
 pass "the status socket is private to its owner"
 
-quantunnel status "$CONFIG_DIR/$NAME.toml" | grep -q "role       server" ||
-    fail "quantunnel status did not report the server"
+report="$(quantunnel status "$CONFIG_DIR/$NAME.toml")"
+[[ "$report" == *"role       server"* ]] || fail "quantunnel status did not report the server"
 pass "quantunnel status reads the running service"
 
 [ "$(property WatchdogUSec)" != 0 ] || fail "the watchdog is off"

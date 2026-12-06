@@ -51,6 +51,10 @@ jobs:
           cargo build --locked
           sudo scripts/e2e.sh target/debug/quantunnel
 
+      # The shipped unit under the runner's own systemd.
+      - name: systemd unit
+        run: sudo scripts/systemd-check.sh target/debug/quantunnel
+
       - name: Documentation
         run: cargo doc --no-deps --locked
         env:
