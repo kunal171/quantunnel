@@ -15,6 +15,12 @@ screenshots = ["egui_kittest/wgpu", "egui_kittest/snapshot"]
 [dependencies]
 # The window draws with OpenGL, which every desktop and virtual machine has.
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
+# The icon in the desktop's panel, as a StatusNotifierItem over D-Bus. No
+# toolkit comes with it. It must use the same D-Bus runtime as the window's
+# accessibility support (`async-io`): features are shared across the build,
+# and with `tokio` switched on as well that support would need a Tokio
+# runtime it does not start.
+ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
 quantunnel = { path = "..", default-features = false }
 # The system's own "open file" window, through the desktop portal.
 rfd = "0.18.0"
