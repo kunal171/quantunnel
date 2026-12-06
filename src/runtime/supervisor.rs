@@ -1010,6 +1010,7 @@ async fn server_report(
             Some(ServerReport {
                 pending_handshakes: server.pending_handshakes(),
                 under_load: server.is_under_load(),
+                datagrams_received: server.datagrams_received(),
             }),
         )
     })

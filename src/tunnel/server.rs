@@ -184,6 +184,8 @@ pub struct ServerTunnel {
     pending: HashMap<u32, Pending>,
     cookies: CookieJar,
     limiter: HelloLimiter,
+    /// Every datagram that has arrived, whoever sent it.
+    datagrams_received: u64,
 }
 
 /// Brings the session table in line with the sessions `peer` holds now.
@@ -277,6 +279,7 @@ impl ServerTunnel {
                 limits.hello_refill_interval,
                 limits.max_tracked_sources,
             ),
+            datagrams_received: 0,
         })
     }
 
@@ -370,6 +373,14 @@ impl ServerTunnel {
     #[cfg(test)]
     pub(crate) fn session_table_len(&self) -> usize {
         self.sessions.len()
+    }
+
+    /// Returns how many datagrams have arrived since the server started,
+    /// from anyone and whether or not they meant anything. Zero on a server
+    /// that devices have tried to reach means the datagrams are being
+    /// dropped before they get here.
+    pub const fn datagrams_received(&self) -> u64 {
+        self.datagrams_received
     }
 
     /// Reports whether new clients currently have to present a cookie.
@@ -621,6 +632,8 @@ impl ServerTunnel {
         datagram: &[u8],
         now: Instant,
     ) -> Vec<ServerAction> {
+        self.datagrams_received = self.datagrams_received.saturating_add(1);
+
         let mut actions = Vec::new();
         let (header, payload) = match decode_datagram(datagram) {
             Ok(decoded) => decoded,
