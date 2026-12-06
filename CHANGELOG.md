@@ -4,6 +4,22 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.13.0
+
+### Added
+
+- Packages for 64-bit Arm: `quantunnel_<version>_arm64.deb` and
+  `quantunnel-<version>-aarch64-unknown-linux-gnu.tar.gz`, beside the x86-64 ones. They run on
+  Ampere and Graviton servers and on a Raspberry Pi with a 64-bit system.
+
+### Changed
+
+- The packages are built on Ubuntu 22.04 instead of the newest release, so they install on
+  Ubuntu 22.04 and Debian 12 and everything newer. Before, they needed Ubuntu 24.04 or
+  Debian 13.
+- The whole test suite, including the end-to-end, `systemd`, installer and package checks,
+  runs on Ubuntu 22.04 for both processor families on every change.
+
 ## 0.12.0
 
 ### Added

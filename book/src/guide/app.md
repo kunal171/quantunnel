@@ -6,11 +6,12 @@ A window for connecting and disconnecting: no terminal, no `sudo`.
 
 ## Install
 
-On Ubuntu 24.04 or later, Debian 13 or later, and their relatives, download the `.deb` from the
-[releases page](https://github.com/kunal171/quantunnel/releases) and open it, or:
+On Ubuntu 22.04 or later, Debian 12 or later, and their relatives, download the `.deb` for your
+processor from the [releases page](https://github.com/kunal171/quantunnel/releases) (`amd64`
+for Intel and AMD, `arm64` for Arm) and open it, or:
 
 ```bash
-sudo apt install ./quantunnel_*_amd64.deb
+sudo apt install ./quantunnel_*_"$(dpkg --print-architecture)".deb
 ```
 
 Then open **Quantunnel** from your applications. On other distributions, use
