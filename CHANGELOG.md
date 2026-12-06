@@ -4,6 +4,33 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.12.0
+
+### Added
+
+- `quantunnel server setup [<network>] --endpoint <address>` creates a server in one command:
+  its keys, its configuration in `/etc/quantunnel`, and the service `quantunnel@<network>`,
+  enabled and started. It prints the commands that open `ufw`, `firewalld`, or saved
+  `iptables` rules when it finds one of them.
+- A `[server]` section in a server's configuration, with two optional keys:
+  - `endpoint`, where devices reach the server. Invites carry it, so `--endpoint` is no longer
+    needed on every `quantunnel invite`.
+  - `nat = true`, which has the server pass its devices' traffic on to the internet: it turns
+    on IPv4 forwarding and installs an address translation while it runs, and removes both
+    when it stops.
+- `quantunnel invite` and `quantunnel revoke` take a network's name in place of the path to
+  its file in `/etc/quantunnel`, and reload the server themselves when it runs as a service.
+- `quantunnel check` shows a server's endpoint and whether it passes traffic on.
+- The `setup` module: `create_server`, `ServerSetup`, `reachable_address`, `is_public`,
+  `HostFirewall`. `firewall::Nat` and `InstalledNat`.
+
+### Changed
+
+- `ServerConfig` has two new fields, `endpoint` and `nat`. Code that builds one by hand needs
+  them.
+- `quantunnel invite` now ends by pointing at the application and `quantunnel net join`.
+- A status socket's directory is created if it is missing.
+
 ## 0.11.0
 
 ### Added
