@@ -18,6 +18,7 @@
 | A tunnel that stops is started again, with its kill switch held in between | Done |
 | A server set up in one command, passing traffic on by itself | Done |
 | Packages for x86-64 and Arm, from Ubuntu 22.04 and Debian 12 on | Done |
+| A statically linked command and an `.rpm`, for servers on any Linux | Done |
 | An icon in the panel that shows the state and connects from its menu | Done |
 | A server found by host name, for one whose address changes | Done |
 | `server doctor`: why a device cannot connect, and what to run | Done |

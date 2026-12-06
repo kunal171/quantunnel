@@ -1,6 +1,6 @@
 [package]
 name = "quantunnel"
-version = "0.16.0"
+version = "0.17.0"
 edition = "2024"
 description = "A post-quantum VPN for Linux and a library for building private networks"
 repository = "https://github.com/kunal171/quantunnel"

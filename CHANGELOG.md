@@ -4,6 +4,25 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.17.0
+
+### Added
+
+- The command as a statically linked program, for both processor families:
+  `quantunnel-<version>-<arch>-unknown-linux-musl.tar.gz`, with the installer and the
+  services. It needs nothing of the system it runs on, so it runs where the other builds do
+  not: RHEL 8 and 9, Rocky, AlmaLinux, Oracle Linux, Amazon Linux, and older or more
+  unusual distributions. This is the build for servers.
+- An RPM package, `quantunnel-<version>-1.<arch>.rpm`, with that command and the services. It
+  installs on Fedora, RHEL and its relatives from 8 on, Oracle Linux and Amazon Linux. It does not contain the desktop application.
+- Every change is now tested with real tunnels inside AlmaLinux 8 and Oracle Linux 9, against
+  their own `nftables` and `iproute`, and the RPM is installed on both, on Fedora and on Amazon Linux.
+
+### Changed
+
+- Nothing in the `.deb` or the `-gnu` archive: they still contain the desktop application and
+  still need the C library of Ubuntu 22.04 or Debian 12.
+
 ## 0.16.0
 
 ### Added
