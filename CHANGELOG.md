@@ -4,6 +4,30 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.7.0
+
+### Added
+
+- `quantunnel invite <config> <name>` adds a device to a server: it chooses a free address,
+  creates the device's identity, adds the peer to the configuration file without disturbing
+  the rest of it, and writes one invite file.
+- `quantunnel join <invite>` turns that file into the device's configuration and keys. It
+  never overwrites a file.
+- `quantunnel revoke <config> <name>` removes a device from a server's configuration.
+- The `invite` module makes all three available to programs: `invite::create`,
+  `invite::accept`, `invite::revoke`, `Invite`, `InviteOptions`, and `next_free_address`.
+- `runtime::key_files::write_public_identity` writes a public key on its own.
+
+### Changed
+
+- A server configuration with no `[[peer]]` is now valid, so a server can be started before
+  its first device is invited.
+
+### Security
+
+- An invite file contains the device's private key. It is created readable by its owner only;
+  send it over a trusted channel and delete it after use.
+
 ## 0.6.0
 
 ### Added
