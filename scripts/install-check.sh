@@ -24,7 +24,7 @@ done
 
 cleanup() {
     "$RELEASE/install.sh" --uninstall >/dev/null 2>&1 || true
-    [ -z "$CREATED_CONFIG" ] || rm -rf /etc/quantunnel
+    [ -z "$CREATED_CONFIG" ] || rm -rf /etc/quantunnel /var/lib/quantunnel
     groupdel quantunnel 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -58,7 +58,8 @@ id -nG nobody | tr ' ' '\n' | grep -qx quantunnel || fail "the installing user i
 [[ "$printed" == *"nobody may now use it"* ]] || fail "the installer did not say who may use it"
 pass "the person who installed it may use it"
 
-listed="$(setpriv --reuid=nobody --regid=quantunnel --clear-groups quantunnel net list)" ||
+# With nobody's own groups only: being in the group file is what counts.
+listed="$(setpriv --reuid=nobody --regid=nogroup --clear-groups quantunnel net list)" ||
     fail "a member of the group could not ask the daemon"
 [[ "$listed" == *"no networks yet"* ]] || fail "unexpected answer: $listed"
 pass "the installed command reaches the installed service without privileges"
