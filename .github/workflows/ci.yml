@@ -79,3 +79,58 @@ jobs:
           curl -sSfL "https://github.com/rust-lang/mdBook/releases/download/v0.5.4/mdbook-v0.5.4-x86_64-unknown-linux-gnu.tar.gz" \
             | tar -xz -C /usr/local/bin mdbook
           mdbook build book
+
+  # The same suite where the released packages are built: the oldest system
+  # they support, on both processor families. A package that asks for a newer
+  # C library than this system has fails to install here.
+  platforms:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu 22.04, x86-64
+            runner: ubuntu-22.04
+          - name: Ubuntu 22.04, Arm
+            runner: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Cache cargo registry and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ matrix.runner }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: End-to-end
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nftables iproute2 iputils-ping
+          cargo build --workspace --locked
+          sudo scripts/e2e.sh target/debug/quantunnel
+
+      - name: systemd unit
+        run: sudo scripts/systemd-check.sh target/debug/quantunnel
+
+      - name: Installer
+        run: |
+          scripts/package.sh target/debug "$RUNNER_TEMP/release"
+          sudo scripts/install-check.sh "$RUNNER_TEMP/release"
+
+      - name: Debian package
+        run: |
+          package="$(scripts/build-deb.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/deb")"
+          dpkg-deb --field "$package" Architecture Depends
+          sudo scripts/deb-check.sh "$package"

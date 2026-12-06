@@ -1,21 +1,31 @@
 name: Release
 
-# Pushing a tag such as v0.2.0 builds the binary and publishes a release
-# whose notes are that version's section of CHANGELOG.md.
+# Pushing a tag such as v0.2.0 builds the programs for each supported
+# processor and publishes a release whose notes are that version's section
+# of CHANGELOG.md.
 on:
   push:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  release:
-    name: build and publish
-    runs-on: ubuntu-latest
+  # Built on the oldest system the packages support: a program runs on the C
+  # library it was built against and on newer ones, never on older ones.
+  build:
+    name: build for ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v4
 
@@ -33,6 +43,10 @@ jobs:
           fi
           echo "VERSION=${version}" >> "$GITHUB_ENV"
 
+      - name: Check that this is the processor the name says
+        run: |
+          rustc -vV | grep -qx "host: ${{ matrix.target }}"
+
       - name: Test
         run: cargo test --workspace --locked
 
@@ -41,21 +55,60 @@ jobs:
 
       - name: Package
         run: |
-          name="quantunnel-${VERSION}-x86_64-unknown-linux-gnu"
+          name="quantunnel-${VERSION}-${{ matrix.target }}"
           scripts/package.sh target/release "${name}"
           tar -czf "${name}.tar.gz" "${name}"
           sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256"
           package="$(scripts/build-deb.sh "${name}" .)"
           sha256sum "$(basename "${package}")" > "$(basename "${package}").sha256"
+          ls -l quantunnel-*.tar.gz* quantunnel_*.deb*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.target }}
+          path: |
+            quantunnel-*.tar.gz
+            quantunnel-*.tar.gz.sha256
+            quantunnel_*.deb
+            quantunnel_*.deb.sha256
+          if-no-files-found: error
+
+  publish:
+    name: publish
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          merge-multiple: true
 
       - name: Extract the release notes
         run: |
-          awk -v version="${VERSION}" '
+          version="${GITHUB_REF_NAME#v}"
+          awk -v version="${version}" '
             $0 == "## " version { found = 1; next }
             found && /^## / { exit }
             found { print }
           ' CHANGELOG.md > notes.md
           test -s notes.md
+          echo "VERSION=${version}" >> "$GITHUB_ENV"
+
+      - name: Check that every package is here
+        run: |
+          ls -l
+          sha256sum --check quantunnel-*.sha256 quantunnel_*.sha256
+          for file in \
+            "quantunnel-${VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            "quantunnel-${VERSION}-aarch64-unknown-linux-gnu.tar.gz" \
+            "quantunnel_${VERSION}_amd64.deb" \
+            "quantunnel_${VERSION}_arm64.deb"; do
+            test -s "$file" || { echo "$file is missing" >&2; exit 1; }
+          done
 
       - name: Publish
         run: |
