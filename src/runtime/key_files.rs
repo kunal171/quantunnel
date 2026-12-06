@@ -204,6 +204,13 @@ pub fn write_identity(
     Ok(())
 }
 
+/// Writes a public identity to a new file that anyone may read.
+///
+/// Fails if the file exists.
+pub fn write_public_identity(identity: &PublicIdentity, path: &Path) -> Result<(), KeyFileError> {
+    write_new_file(path, &identity.to_bytes(), PUBLIC_KEY_MODE).map_err(io_error(path))
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
