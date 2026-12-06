@@ -24,7 +24,7 @@ pub mod key_files;
 pub mod notify;
 /// Questions for a running tunnel, answered inside its event loop.
 pub mod queries;
-/// Shutdown signals.
+/// Shutdown and reload signals.
 pub mod shutdown;
 /// What a running tunnel reports about itself, and the socket it reports on.
 pub mod status;
@@ -36,4 +36,4 @@ pub use event_loop::{drive, drive_with_queries, serve, serve_with_queries};
 pub use notify::Notifier;
 pub use queries::{Queries, QueryHandle};
 pub use status::{StatusReport, StatusSocket};
-pub use supervisor::{LoadedKeys, LoadedPeer, RunError, load_keys, run};
+pub use supervisor::{LoadedKeys, LoadedPeer, RunError, load_keys, run, run_with_reloads};

@@ -75,6 +75,13 @@ impl Notifier {
         self.send("READY=1\n")
     }
 
+    /// Tells the manager that the service is applying a new configuration.
+    ///
+    /// Follow it with [`Notifier::ready`] once the change is in effect.
+    pub fn reloading(&self) -> io::Result<()> {
+        self.send("RELOADING=1\n")
+    }
+
     /// Tells the manager that the service is about to stop, so a stop that
     /// takes a moment is not mistaken for a hang.
     pub fn stopping(&self) -> io::Result<()> {

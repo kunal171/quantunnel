@@ -4,10 +4,11 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::future::{Future, pending};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio::net::UdpSocket;
+use tokio::sync::mpsc;
 
 use super::event_loop::{drive_with_queries, serve_with_queries};
 use super::key_files::{load_private_identity, load_public_identity};
@@ -92,6 +93,10 @@ impl Reporter {
 
     fn ready(&self) {
         self.send("readiness", Notifier::ready);
+    }
+
+    fn reloading(&self) {
+        self.send("reloading", Notifier::reloading);
     }
 
     fn stopping(&self) {
@@ -253,6 +258,33 @@ fn create_device(interface: &InterfaceConfig) -> Result<TunDevice, RunError> {
 ///
 /// Must be called from inside a `tokio` runtime, and needs `CAP_NET_ADMIN`.
 pub async fn run(config: &Config, shutdown: impl Future<Output = ()>) -> Result<(), RunError> {
+    // A channel nobody can send on: this tunnel is never reloaded.
+    let (_, reloads) = mpsc::channel(1);
+
+    run_with_reloads(config, shutdown, reloads).await
+}
+
+/// [`run`], and in addition a server applies every configuration that
+/// arrives on `reloads` to its peers without stopping.
+///
+/// Peers that are new in the configuration are added, peers that are gone
+/// are removed and their sessions end at once, and a peer whose
+/// `allowed_ips` changed is replaced, so it reconnects under the new rules.
+/// Peers that did not change keep their sessions. A configuration that is
+/// not valid, or whose keys cannot be loaded, is logged and changes nothing.
+///
+/// Only the peers are applied. A change to the interface section, including
+/// the private key, is reported in the log and takes effect at the next
+/// start. A client has nothing that can change while it runs and logs that.
+///
+/// `shutdown::reload_requested` produces such a channel from `SIGHUP` and
+/// a configuration file; a program with its own source of truth sends
+/// `Config` values built in code.
+pub async fn run_with_reloads(
+    config: &Config,
+    shutdown: impl Future<Output = ()>,
+    reloads: mpsc::Receiver<Config>,
+) -> Result<(), RunError> {
     let LoadedKeys { identity, peers } = load_keys(config)?;
     let identity = Arc::new(identity);
     let listen = config.interface.listen;
@@ -309,7 +341,7 @@ pub async fn run(config: &Config, shutdown: impl Future<Output = ()>) -> Result<
                 identity,
                 server,
                 socket,
-                shutdown,
+                Control { shutdown, reloads },
                 &service,
             )
             .await
@@ -320,7 +352,7 @@ pub async fn run(config: &Config, shutdown: impl Future<Output = ()>) -> Result<
                 identity,
                 peers,
                 socket,
-                shutdown,
+                Control { shutdown, reloads },
                 &service,
             )
             .await
@@ -334,9 +366,13 @@ async fn run_client(
     identity: Arc<PrivateIdentity>,
     server: LoadedPeer,
     socket: UdpSocket,
-    shutdown: impl Future<Output = ()>,
+    control: Control<impl Future<Output = ()>>,
     service: &Service,
 ) -> Result<(), RunError> {
+    let Control {
+        shutdown,
+        mut reloads,
+    } = control;
     let reporter = &service.reporter;
     let name = interface.name.as_str();
     let endpoint = client.server.endpoint;
@@ -486,6 +522,15 @@ async fn run_client(
             })
             .await
         }) => unreachable!("the status socket never closes on its own"),
+        () = async {
+            while reloads.recv().await.is_some() {
+                log::warn!(
+                    "reload ignored: a client's configuration takes effect when it is restarted"
+                );
+            }
+
+            pending().await
+        } => unreachable!("waiting for reloads never ends"),
     };
 
     reporter.stopping();
@@ -528,20 +573,31 @@ async fn run_server(
     identity: Arc<PrivateIdentity>,
     peers: Vec<LoadedPeer>,
     socket: UdpSocket,
-    shutdown: impl Future<Output = ()>,
+    control: Control<impl Future<Output = ()>>,
     service: &Service,
 ) -> Result<(), RunError> {
+    let Control {
+        shutdown,
+        mut reloads,
+    } = control;
     let reporter = &service.reporter;
+    let server_id = identity.public().id();
     let mut tunnel = ServerTunnel::new(
         identity,
         Timers::default(),
         Limits::default(),
         Instant::now(),
     )?;
-    let mut names = HashMap::new();
+    let mut roster = Roster::default();
 
     for peer in peers {
-        names.insert(peer.identity.id(), peer.name.clone());
+        roster.peers.insert(
+            peer.identity.id(),
+            Enrolled {
+                name: peer.name.clone(),
+                allowed_ips: peer.allowed_ips.clone(),
+            },
+        );
         tunnel
             .add_peer(ServerPeer {
                 identity: peer.identity,
@@ -556,18 +612,18 @@ async fn run_server(
         "created {} with address {}; serving {} peers on UDP {}",
         interface.name,
         interface.address,
-        names.len(),
+        roster.peers.len(),
         socket.local_addr()?,
     );
 
-    // A server never initiates, so it is ready as soon as it listens.
-    let peer_count = names.len();
-    let names = Arc::new(names);
-    let mut connected = HashSet::new();
+    // Shared by the event callback, the status report, and reloads, all of
+    // which run on this one task; the lock is never held across a wait.
+    let roster = Mutex::new(roster);
     let (ask, queries) = queries::channel(8);
 
+    // A server never initiates, so it is ready as soon as it listens.
     reporter.ready();
-    reporter.status(&format!("0 of {peer_count} peers connected"));
+    reporter.status(&lock(&roster).summary());
 
     let tunnel = serve_with_queries(
         &mut tunnel,
@@ -575,15 +631,19 @@ async fn run_server(
         &mut device,
         shutdown,
         |peer, event| {
-            let name = names.get(&peer).map_or("?", String::as_str);
+            let mut roster = lock(&roster);
+            let name = roster
+                .peers
+                .get(&peer)
+                .map_or_else(|| "?".to_owned(), |enrolled| enrolled.name.clone());
             let changed = match event {
                 Event::Established { .. } => {
                     log::info!("peer {name:?}: session established");
-                    connected.insert(peer)
+                    roster.connected.insert(peer)
                 }
                 Event::PeerUnreachable | Event::SessionExpired => {
                     log::info!("peer {name:?}: {event}");
-                    connected.remove(&peer)
+                    roster.connected.remove(&peer)
                 }
                 event => {
                     log::info!("peer {name:?}: {event}");
@@ -592,10 +652,7 @@ async fn run_server(
             };
 
             if changed {
-                reporter.status(&format!(
-                    "{} of {peer_count} peers connected",
-                    connected.len()
-                ));
+                reporter.status(&roster.summary());
             }
         },
         queries,
@@ -604,8 +661,25 @@ async fn run_server(
         outcome = tunnel => outcome,
         () = reporter.keep_alive() => unreachable!("the watchdog loop never ends"),
         () = service.serve_status(async || {
-            server_report(&ask, service.base.clone(), Arc::clone(&names)).await
+            let names = lock(&roster).names();
+
+            server_report(&ask, service.base.clone(), names).await
         }) => unreachable!("the status socket never closes on its own"),
+        () = async {
+            while let Some(config) = reloads.recv().await {
+                reporter.reloading();
+
+                match reload_peers(&ask, &roster, interface, &server_id, &config).await {
+                    Ok(summary) => log::info!("reloaded: {summary}"),
+                    Err(error) => log::error!("reload failed; nothing was changed: {error}"),
+                }
+
+                reporter.status(&lock(&roster).summary());
+                reporter.ready();
+            }
+
+            pending().await
+        } => unreachable!("waiting for reloads never ends"),
     };
 
     reporter.stopping();
@@ -614,11 +688,240 @@ async fn run_server(
     outcome.map_err(Into::into)
 }
 
+/// What the caller of [`run_with_reloads`] uses to steer a running tunnel.
+struct Control<S> {
+    /// Completes when the tunnel should stop.
+    shutdown: S,
+    /// New configurations to apply while running.
+    reloads: mpsc::Receiver<Config>,
+}
+
+/// What a server remembers about an enrolled peer between reloads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Enrolled {
+    name: String,
+    allowed_ips: Vec<Ipv4Cidr>,
+}
+
+/// The peers a running server has, and which of them are connected.
+#[derive(Default)]
+struct Roster {
+    peers: HashMap<IdentityId, Enrolled>,
+    connected: HashSet<IdentityId>,
+}
+
+impl Roster {
+    /// The status line shown by the service manager.
+    fn summary(&self) -> String {
+        format!(
+            "{} of {} peers connected",
+            self.connected.len(),
+            self.peers.len()
+        )
+    }
+
+    fn names(&self) -> HashMap<IdentityId, String> {
+        self.peers
+            .iter()
+            .map(|(identity, enrolled)| (*identity, enrolled.name.clone()))
+            .collect()
+    }
+}
+
+/// Locks the roster. Nothing panics while holding it, and if something
+/// did, the roster would still be the best information available.
+fn lock(roster: &Mutex<Roster>) -> std::sync::MutexGuard<'_, Roster> {
+    roster.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What has to happen to a server's peers to match a new configuration.
+#[derive(Default)]
+struct PeerChanges {
+    /// Peers that are not in the new configuration.
+    removed: Vec<IdentityId>,
+    /// Peers the server does not have yet.
+    added: Vec<LoadedPeer>,
+    /// Peers whose networks changed: removed, then added again.
+    replaced: Vec<LoadedPeer>,
+    /// Peers that only have a new name.
+    renamed: Vec<(IdentityId, String)>,
+    /// Peers that stay exactly as they are.
+    unchanged: usize,
+}
+
+impl PeerChanges {
+    fn summary(&self) -> String {
+        format!(
+            "{} added, {} removed, {} replaced, {} renamed, {} unchanged",
+            self.added.len(),
+            self.removed.len(),
+            self.replaced.len(),
+            self.renamed.len(),
+            self.unchanged
+        )
+    }
+}
+
+/// Compares the peers a server has with the peers it should have.
+fn peer_changes(current: &HashMap<IdentityId, Enrolled>, wanted: Vec<LoadedPeer>) -> PeerChanges {
+    let mut changes = PeerChanges::default();
+    let wanted_ids: HashSet<IdentityId> = wanted.iter().map(|peer| peer.identity.id()).collect();
+
+    changes.removed = current
+        .keys()
+        .filter(|identity| !wanted_ids.contains(identity))
+        .copied()
+        .collect();
+
+    for peer in wanted {
+        let Some(enrolled) = current.get(&peer.identity.id()) else {
+            changes.added.push(peer);
+            continue;
+        };
+        // The order networks are written in does not matter.
+        let same_networks = enrolled.allowed_ips.len() == peer.allowed_ips.len()
+            && enrolled
+                .allowed_ips
+                .iter()
+                .all(|network| peer.allowed_ips.contains(network));
+
+        if !same_networks {
+            changes.replaced.push(peer);
+        } else if enrolled.name != peer.name {
+            changes.renamed.push((peer.identity.id(), peer.name));
+        } else {
+            changes.unchanged += 1;
+        }
+    }
+
+    changes
+}
+
+/// Makes a running server's peers match `config`.
+///
+/// Everything that can be refused is checked before the first change, so a
+/// bad configuration leaves the server as it was.
+async fn reload_peers(
+    ask: &QueryHandle<ServerTunnel>,
+    roster: &Mutex<Roster>,
+    running: &InterfaceConfig,
+    server_id: &IdentityId,
+    config: &Config,
+) -> Result<String, RunError> {
+    if !matches!(config.role, RoleConfig::Server(_)) {
+        return Err("the new configuration is not a server's".into());
+    }
+
+    let keys = load_keys(config)?;
+
+    if &config.interface != running || keys.identity.public().id() != *server_id {
+        log::warn!(
+            "the [interface] section or the private key changed; that takes effect when the \
+             server is restarted. Only the peers were reloaded."
+        );
+    }
+
+    // A peer may not carry the identity this server is actually running
+    // with, which is not necessarily the one in the new file.
+    if let Some(peer) = keys
+        .peers
+        .iter()
+        .find(|peer| peer.identity.id() == *server_id)
+    {
+        return Err(format!("peer {:?} has this server's own identity", peer.name).into());
+    }
+
+    let changes = peer_changes(&lock(roster).peers, keys.peers);
+    let summary = changes.summary();
+    let PeerChanges {
+        removed,
+        added,
+        replaced,
+        renamed,
+        ..
+    } = changes;
+
+    // What the roster must record afterwards, before the peers move into
+    // the event loop.
+    let enrolled: Vec<(IdentityId, Enrolled)> = added
+        .iter()
+        .chain(&replaced)
+        .map(|peer| {
+            (
+                peer.identity.id(),
+                Enrolled {
+                    name: peer.name.clone(),
+                    allowed_ips: peer.allowed_ips.clone(),
+                },
+            )
+        })
+        .collect();
+    let dropped: Vec<IdentityId> = removed
+        .iter()
+        .copied()
+        .chain(replaced.iter().map(|peer| peer.identity.id()))
+        .collect();
+
+    let refused = {
+        let dropped = dropped.clone();
+
+        ask.change(move |server: &mut ServerTunnel| {
+            // Removals first, so a network can move from one peer to another.
+            for identity in &dropped {
+                server.remove_peer(identity);
+            }
+
+            let mut refused = Vec::new();
+
+            for peer in added.into_iter().chain(replaced) {
+                let identity = peer.identity.id();
+
+                if let Err(error) = server.add_peer(ServerPeer {
+                    identity: peer.identity,
+                    allowed_ips: peer.allowed_ips,
+                }) {
+                    refused.push((identity, peer.name, error.to_string()));
+                }
+            }
+
+            refused
+        })
+        .await
+        .ok_or("the server is stopping")?
+    };
+
+    let mut roster = lock(roster);
+
+    for identity in &dropped {
+        roster.peers.remove(identity);
+        roster.connected.remove(identity);
+    }
+
+    for (identity, entry) in enrolled {
+        roster.peers.insert(identity, entry);
+    }
+
+    for (identity, name) in renamed {
+        if let Some(enrolled) = roster.peers.get_mut(&identity) {
+            enrolled.name = name;
+        }
+    }
+
+    // Validation makes this unreachable; if it happens the roster must
+    // still say what the server really has.
+    for (identity, name, error) in &refused {
+        roster.peers.remove(identity);
+        log::error!("peer {name:?} could not be added: {error}");
+    }
+
+    Ok(summary)
+}
+
 /// Asks the server event loop for a report on every peer, in name order.
 async fn server_report(
     ask: &QueryHandle<ServerTunnel>,
     base: ReportBase,
-    names: Arc<HashMap<IdentityId, String>>,
+    names: HashMap<IdentityId, String>,
 ) -> Option<StatusReport> {
     ask.ask(move |server: &ServerTunnel| {
         let now = Instant::now();
@@ -644,4 +947,143 @@ async fn server_report(
         )
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::{Enrolled, LoadedPeer, PeerChanges, peer_changes};
+    use crate::crypto::identity::{IdentityId, PrivateIdentity, PublicIdentity};
+    use crate::net::cidr::Ipv4Cidr;
+
+    fn identity() -> PublicIdentity {
+        PrivateIdentity::generate().unwrap().public().clone()
+    }
+
+    fn networks(texts: &[&str]) -> Vec<Ipv4Cidr> {
+        texts.iter().map(|text| text.parse().unwrap()).collect()
+    }
+
+    fn loaded(name: &str, identity: &PublicIdentity, allowed_ips: &[&str]) -> LoadedPeer {
+        LoadedPeer {
+            name: name.to_owned(),
+            identity: identity.clone(),
+            allowed_ips: networks(allowed_ips),
+        }
+    }
+
+    fn current(peers: &[(&str, &PublicIdentity, &[&str])]) -> HashMap<IdentityId, Enrolled> {
+        peers
+            .iter()
+            .map(|(name, identity, allowed_ips)| {
+                (
+                    identity.id(),
+                    Enrolled {
+                        name: (*name).to_owned(),
+                        allowed_ips: networks(allowed_ips),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn names(peers: &[LoadedPeer]) -> Vec<&str> {
+        peers.iter().map(|peer| peer.name.as_str()).collect()
+    }
+
+    #[test]
+    fn an_identical_configuration_changes_nothing() {
+        let (laptop, phone) = (identity(), identity());
+        let running = current(&[
+            ("laptop", &laptop, &["10.210.0.2/32"]),
+            ("phone", &phone, &["10.210.0.3/32", "10.210.9.0/24"]),
+        ]);
+        let PeerChanges {
+            removed,
+            added,
+            replaced,
+            renamed,
+            unchanged,
+        } = peer_changes(
+            &running,
+            vec![
+                // The order of peers and of networks is not a change.
+                loaded("phone", &phone, &["10.210.9.0/24", "10.210.0.3/32"]),
+                loaded("laptop", &laptop, &["10.210.0.2/32"]),
+            ],
+        );
+
+        assert!(removed.is_empty() && added.is_empty() && replaced.is_empty());
+        assert!(renamed.is_empty());
+        assert_eq!(unchanged, 2);
+    }
+
+    #[test]
+    fn new_and_missing_peers_are_added_and_removed() {
+        let (laptop, phone, tablet) = (identity(), identity(), identity());
+        let running = current(&[
+            ("laptop", &laptop, &["10.210.0.2/32"]),
+            ("phone", &phone, &["10.210.0.3/32"]),
+        ]);
+        let changes = peer_changes(
+            &running,
+            vec![
+                loaded("laptop", &laptop, &["10.210.0.2/32"]),
+                loaded("tablet", &tablet, &["10.210.0.4/32"]),
+            ],
+        );
+
+        assert_eq!(changes.removed, [phone.id()]);
+        assert_eq!(names(&changes.added), ["tablet"]);
+        assert!(changes.replaced.is_empty() && changes.renamed.is_empty());
+        assert_eq!(changes.unchanged, 1);
+        assert_eq!(
+            changes.summary(),
+            "1 added, 1 removed, 0 replaced, 0 renamed, 1 unchanged"
+        );
+    }
+
+    #[test]
+    fn changed_networks_replace_a_peer_and_a_new_name_only_renames_it() {
+        let (laptop, phone) = (identity(), identity());
+        let running = current(&[
+            ("laptop", &laptop, &["10.210.0.2/32"]),
+            ("phone", &phone, &["10.210.0.3/32"]),
+        ]);
+        let changes = peer_changes(
+            &running,
+            vec![
+                loaded("laptop", &laptop, &["10.210.0.2/32", "10.210.5.0/24"]),
+                loaded("pixel", &phone, &["10.210.0.3/32"]),
+            ],
+        );
+
+        assert!(changes.removed.is_empty() && changes.added.is_empty());
+        assert_eq!(names(&changes.replaced), ["laptop"]);
+        assert_eq!(changes.renamed, [(phone.id(), "pixel".to_owned())]);
+        assert_eq!(changes.unchanged, 0);
+    }
+
+    #[test]
+    fn a_key_swapped_under_the_same_name_is_a_removal_and_an_addition() {
+        let (old, new) = (identity(), identity());
+        let running = current(&[("laptop", &old, &["10.210.0.2/32"])]);
+        let changes = peer_changes(&running, vec![loaded("laptop", &new, &["10.210.0.2/32"])]);
+
+        assert_eq!(changes.removed, [old.id()]);
+        assert_eq!(names(&changes.added), ["laptop"]);
+    }
+
+    #[test]
+    fn an_empty_start_adds_everything() {
+        let laptop = identity();
+        let changes = peer_changes(
+            &HashMap::new(),
+            vec![loaded("laptop", &laptop, &["10.210.0.2/32"])],
+        );
+
+        assert_eq!(names(&changes.added), ["laptop"]);
+        assert!(changes.removed.is_empty());
+    }
 }
