@@ -451,15 +451,15 @@ fn a_server_rejects_the_client_section() {
 }
 
 #[test]
-fn a_server_needs_a_fixed_port_and_a_peer() {
+fn a_server_needs_a_fixed_port_but_may_start_without_peers() {
     assert_eq!(
         invalid_key(&SERVER.replace("0.0.0.0:51820", "0.0.0.0:0")),
         "interface.listen"
     );
-    assert_eq!(
-        invalid_key(SERVER.split("[[peer]]").next().unwrap()),
-        "peer"
-    );
+
+    let empty = parse(SERVER.split("[[peer]]").next().unwrap()).unwrap();
+
+    assert!(server(&empty).peers.is_empty());
 }
 
 fn second_peer(name: &str, allowed_ips: &str) -> String {

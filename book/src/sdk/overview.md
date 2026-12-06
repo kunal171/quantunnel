@@ -7,7 +7,7 @@ the program does, your program can do through the same public API.
 
 ```toml
 [dependencies]
-quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.6.0", default-features = false }
+quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.7.0", default-features = false }
 ```
 
 `default-features = false` leaves out the command-line parser, which only the binary needs.
@@ -31,6 +31,7 @@ Level 1 is Linux only. Levels 2 and 3 use nothing from the operating system: lev
 |---|---|---|
 | `config` | What one tunnel should do, as a plain value or from TOML | reads one file |
 | `crypto` | Identities, X25519 and ML-KEM-768, key schedule, traffic protection | no |
+| `invite` | Adding a device to a network with one file: create, accept, revoke | reads and writes configuration and key files |
 | `wire` | Datagram header and handshake message codecs | no |
 | `handshake` | Client and server handshake state machines, cookies | no |
 | `net` | Inner IPv4 packets, CIDR networks, allowed-IP routing table | no |
@@ -40,7 +41,8 @@ Level 1 is Linux only. Levels 2 and 3 use nothing from the operating system: lev
 
 Two rules hold everywhere and are safe to build on:
 
-- Nothing outside `runtime` and `platform` touches a socket, a file, a clock, or a thread.
+- Nothing outside `runtime` and `platform` touches a socket, a clock, or a thread. `config`
+  and `invite` read and write the files they are given, and nothing else.
 - Nothing outside `platform` runs an external command or changes host networking.
 
 ## Runnable examples
@@ -52,6 +54,7 @@ cargo run --example in_memory        # level 3: two tunnels in one process
 cargo run --example custom_device    # level 2: real UDP, your own packet device
 cargo run --example live_peers       # level 2: enrol and revoke peers on a running server
 cargo run --example config_in_code   # level 1: a Config built in code
+cargo run --example sdk_tour         # identities, key files, invites, peers, firewall rules
 ```
 
 The complete type-level reference is the [API documentation](../api/quantunnel/index.html).

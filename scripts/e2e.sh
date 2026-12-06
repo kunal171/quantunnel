@@ -33,6 +33,7 @@ PORT=51820
 
 WORK="$(mktemp -d)"
 SERVER_PID=
+CLIENT_CONFIG="$WORK/client.toml"
 CLIENT_PID=
 NOTIFY_PID=
 NOTIFY_SOCK=
@@ -154,7 +155,7 @@ start_client() {
     # NOTIFY_SOCKET or WATCHDOG_USEC is the same as none.
     nsenter --net="/run/netns/$CLIENT_NS" \
         env NOTIFY_SOCKET="$NOTIFY_SOCK" WATCHDOG_USEC="$WATCHDOG_USEC_E2E" \
-        "$BINARY" up "$WORK/client.toml" \
+        "$BINARY" up "$CLIENT_CONFIG" \
         >>"$WORK/client.log" 2>&1 &
     CLIENT_PID=$!
 }
@@ -396,6 +397,37 @@ status_says server.toml "^peer       spare .*, handshaking$" "the renamed peer h
 start_client
 wait_for_tunnel "a peer that was added back connects"
 stop_client TERM
+
+# --- invites ----------------------------------------------------------------
+
+# One command on the server, one on the device, no key or configuration
+# written by hand.
+"$BINARY" invite "$WORK/server.toml" phone --endpoint "$SERVER_OUTER:$PORT" \
+    --network office --output "$WORK/phone.invite" >/dev/null
+[ "$(stat -c %a "$WORK/phone.invite")" = 600 ] || fail "the invite file is not private"
+pass "quantunnel invite adds a device and writes a private invite file"
+
+kill -HUP "$SERVER_PID"
+wait_for_log server.log "reloaded: 1 added, 0 removed, 0 replaced, 0 renamed, 2 unchanged" \
+    "the running server takes the invited device on when reloaded"
+
+"$BINARY" join "$WORK/phone.invite" --dir "$WORK/phone" >/dev/null
+"$BINARY" check "$WORK/phone/office.toml" >/dev/null
+pass "quantunnel join writes a configuration that passes check"
+
+CLIENT_CONFIG="$WORK/phone/office.toml"
+start_client
+wait_for_tunnel "a device connects with nothing but its invite"
+status_says server.toml "^peer       phone .*, established at $CLIENT_OUTER:" \
+    "the server knows the invited device by name"
+
+"$BINARY" revoke "$WORK/server.toml" phone >/dev/null
+kill -HUP "$SERVER_PID"
+wait_for_log server.log "reloaded: 0 added, 1 removed, 0 replaced, 0 renamed, 2 unchanged" \
+    "quantunnel revoke and a reload remove the device"
+blocked "a revoked device is cut off" "$SERVER_INNER"
+stop_client TERM
+CLIENT_CONFIG="$WORK/client.toml"
 
 # --- readiness notification -------------------------------------------------
 

@@ -3,6 +3,9 @@
 ```text
 quantunnel keygen <private-key-file> <public-key-file>
 quantunnel id <public-key-file>
+quantunnel invite <config-file> <name> [options]
+quantunnel join <invite-file> [--dir <directory>]
+quantunnel revoke <config-file> <name>
 quantunnel check <config-file>
 quantunnel up <config-file>
 quantunnel status [--json] <config-file>
@@ -13,6 +16,9 @@ quantunnel kill-switch off
 |---|---|---|
 | `keygen` | Creates a new identity. Refuses to overwrite a file. The private file is written with mode `0600`. | no |
 | `id` | Prints the identity ID of a public key file | no |
+| `invite` | Adds a device to a server's configuration and writes an invite file for it. See [Inviting devices](invites.md). | write access to the configuration |
+| `join` | Turns an invite into a device's configuration and keys, in `/etc/quantunnel` or `--dir` | write access to the directory |
+| `revoke` | Removes a device from a server's configuration | write access to the configuration |
 | `check` | Validates a configuration and every key file it names, and prints a summary | no |
 | `up` | Runs the tunnel until `SIGINT` or `SIGTERM`, then undoes every system change | yes |
 | `status` | Asks the running tunnel described by the file what it is doing, through its `status_socket`; `--json` prints the report as JSON | the socket's owner |
