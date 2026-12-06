@@ -13,7 +13,8 @@
 | Adding and removing peers while the server runs | Done |
 | Invites: one command to add a device, one to join | Done |
 | A daemon with a local control API, so applications need no privileges | Done |
-| A desktop application | Next |
+| A desktop application for Linux, and an installer | Done |
+| Packages for distributions, connecting at login, a tray icon | Next |
 | Inner IPv6, other platforms, a network management API | Later |
 
 The order of work and the reasoning behind it are in

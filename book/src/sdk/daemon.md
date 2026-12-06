@@ -6,7 +6,9 @@ ships; `quantunnel::daemon` is the same thing as a library.
 
 There are two ways to use it:
 
-- **Talk to the shipped daemon** from any language, over its Unix socket.
+- **Talk to the shipped daemon** from any language, over its Unix socket. The
+  [desktop application](../guide/app.md) is exactly this, in the `app/` directory of the
+  repository: a model, a worker thread that calls `daemon::request`, and a window.
 - **Embed it**: put a `Manager` inside your own service, behind your own transport.
 
 ## The protocol

@@ -25,6 +25,7 @@ do while the codebase is small.
 | 25 | Live peers (done): changes to a running tunnel through its event loop, `SIGHUP` and `systemctl reload` apply a server's peers, `run_with_reloads` for embedding programs | no |
 | 26 | Invites (done): `quantunnel invite`, `join`, and `revoke`; the `invite` module; a server may start with no peers | no |
 | 27 | Daemon (done): `quantunnel daemon` and `quantunnel net`, the `daemon` module with its socket protocol, a unit and a group for it | no |
+| 28 | Desktop application (done): `quantunnel-app` in its own crate, an installer, a desktop entry | no |
 
 Each phase keeps the existing workflow: a `phase/N-name` branch, a closing document in `docs/`,
 and all four quality checks passing before merge.

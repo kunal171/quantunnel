@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Quantunnel">
+  <rect width="128" height="128" rx="28" fill="#12261c"/>
+  <!-- A tunnel seen from its mouth: three arches, the innermost lit. -->
+  <path d="M24 104V62a40 40 0 0 1 80 0v42" fill="none" stroke="#5ac878" stroke-width="10" stroke-linecap="round"/>
+  <path d="M42 104V64a22 22 0 0 1 44 0v40" fill="none" stroke="#5ac878" stroke-width="8" stroke-linecap="round" opacity=".65"/>
+  <path d="M56 104V68a8 8 0 0 1 16 0v36z" fill="#eaf7ee"/>
+</svg>

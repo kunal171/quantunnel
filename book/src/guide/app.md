@@ -1,0 +1,79 @@
+# The desktop application
+
+A window for connecting and disconnecting: no terminal, no `sudo`.
+
+<img src="../images/app-connected.png" alt="The Quantunnel window, connected to a network called office" width="380">
+
+## Install
+
+Download the archive from the [releases page](https://github.com/kunal171/quantunnel/releases),
+unpack it, and run the installer:
+
+```bash
+tar xzf quantunnel-*-x86_64-unknown-linux-gnu.tar.gz
+cd quantunnel-*/
+sudo ./install.sh
+```
+
+Then **log out and in again**, and open **Quantunnel** from your applications.
+
+The installer puts the programs in `/usr/local/bin`, starts
+[the background service](daemon.md), and adds you to the `quantunnel` group, which is what
+allows you to connect without a password. Logging out and in is what makes the group take
+effect. `sudo ./install.sh --uninstall` removes everything except your networks.
+
+## Join a network
+
+Whoever runs the network sends you an invite file, such as `laptop.invite`.
+
+1. Click **Choose an invite file…** and pick it, or drag the file onto the window.
+2. The network appears in the list.
+3. Delete the invite file. It contains your device's private key, and you do not need it again.
+
+<img src="../images/app-empty.png" alt="The window before any network has been joined" width="380">
+
+## Connect
+
+Click **Connect** beside a network. The top line shows where things are:
+
+| It says | Meaning |
+|---|---|
+| **Connecting to office…** | Waiting for the network's server to answer. It keeps trying until you click **Cancel**. |
+| **Connected to office** | Working. The line below shows how much has been sent and received. |
+| **Reconnecting to office…** | The connection was lost, for example because you changed Wi-Fi. It comes back by itself. |
+| **Not connected** | Nothing is running. |
+
+Click **Disconnect** to stop. One network can be connected at a time.
+
+**Closing the window does not disconnect.** The background service keeps the connection; open
+the application again to see it or to stop it.
+
+A network marked *all traffic* sends everything through it while connected. One marked
+*kill switch* also blocks all traffic while it is connecting or reconnecting, so nothing leaves
+unprotected in between. See [Full tunnel, DNS, and the kill switch](full-tunnel.md).
+
+## Remove a network
+
+Click **Remove…** under a disconnected network, then **Yes, remove**. Its keys are deleted from
+this computer. To join it again you need a new invite.
+
+## When something is wrong
+
+<img src="../images/app-no-daemon.png" alt="The window explaining that the background service is not running" width="380">
+
+| The window says | What to do |
+|---|---|
+| **The Quantunnel service is not running** | Run the command it shows. The window carries on by itself once the service is up. |
+| **You are not allowed to use Quantunnel yet** | You are not in the `quantunnel` group, or have not logged out and in since you were added. |
+| **Could not connect: …** under a network | The reason is shown. Click **Connect** to try again. |
+| **Connecting…** for a long time | The server is unreachable: check your internet connection, and ask whoever runs the network whether the server is up. |
+
+The application has the same view as `quantunnel net list` and `quantunnel net status`, and the
+two can be used side by side.
+
+## Starting it differently
+
+```bash
+quantunnel-app                         # the installed service
+quantunnel-app --socket /path/to.sock  # a daemon listening somewhere else
+```

@@ -1,0 +1,24 @@
+[package]
+name = "quantunnel-app"
+version = "0.9.0"
+edition = "2024"
+description = "The Quantunnel desktop application"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/kunal171/quantunnel"
+publish = false
+
+[features]
+# Lets the `screenshots` test render the window to PNG files. It needs a
+# graphics adapter and a much larger build, so it is off unless asked for.
+screenshots = ["egui_kittest/wgpu", "egui_kittest/snapshot"]
+
+[dependencies]
+# The window draws with OpenGL, which every desktop and virtual machine has.
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
+quantunnel = { path = "..", default-features = false }
+# The system's own "open file" window, through the desktop portal.
+rfd = "0.18.0"
+
+[dev-dependencies]
+egui_kittest = "0.38.0"
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync"] }

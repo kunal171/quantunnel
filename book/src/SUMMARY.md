@@ -7,6 +7,7 @@
 - [Install](guide/install.md)
 - [Quick start](guide/quick-start.md)
 - [Inviting devices](guide/invites.md)
+- [The desktop application](guide/app.md)
 - [The daemon: connecting without root](guide/daemon.md)
 - [Configuration reference](guide/configuration.md)
 - [Full tunnel, DNS, and the kill switch](guide/full-tunnel.md)

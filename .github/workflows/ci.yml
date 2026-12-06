@@ -33,30 +33,37 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Format
-        run: cargo fmt --check
+        run: cargo fmt --all --check
 
       - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Clippy without the command-line feature
         run: cargo clippy --no-default-features --all-targets --locked -- -D warnings
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --workspace --locked
 
       # Real TUN interfaces, routes, and nftables in throwaway namespaces.
       - name: End-to-end
         run: |
           sudo apt-get install -y --no-install-recommends nftables iproute2 iputils-ping
-          cargo build --locked
+          cargo build --workspace --locked
           sudo scripts/e2e.sh target/debug/quantunnel
 
       # The shipped unit under the runner's own systemd.
       - name: systemd unit
         run: sudo scripts/systemd-check.sh target/debug/quantunnel
 
+      # The release archive, assembled as the release workflow does it, and
+      # installed with the installer it ships.
+      - name: Installer
+        run: |
+          scripts/package.sh target/debug "$RUNNER_TEMP/release"
+          sudo scripts/install-check.sh "$RUNNER_TEMP/release"
+
       - name: Documentation
-        run: cargo doc --no-deps --locked
+        run: cargo doc --no-deps --workspace --locked
         env:
           RUSTDOCFLAGS: -D warnings
 

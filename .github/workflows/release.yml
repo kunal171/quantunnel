@@ -34,19 +34,15 @@ jobs:
           echo "VERSION=${version}" >> "$GITHUB_ENV"
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --workspace --locked
 
       - name: Build
-        run: cargo build --release --locked
+        run: cargo build --release --workspace --locked
 
       - name: Package
         run: |
           name="quantunnel-${VERSION}-x86_64-unknown-linux-gnu"
-          mkdir "${name}"
-          cp target/release/quantunnel README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "${name}/"
-          cp -r examples/config "${name}/examples"
-          cp -r packaging/systemd "${name}/systemd"
-          cp -r packaging/sysusers.d "${name}/sysusers.d"
+          scripts/package.sh target/release "${name}"
           tar -czf "${name}.tar.gz" "${name}"
           sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256"
 

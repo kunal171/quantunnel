@@ -1,0 +1,19 @@
+//! The Quantunnel desktop application.
+//!
+//! The application has no privileges and no tunnel code. It is a window on
+//! the daemon: it sends the requests of `quantunnel::daemon` over the
+//! daemon's socket and shows the answers.
+//!
+//! - [`model`] is everything the window knows and every decision it makes,
+//!   with no drawing in it, so it is tested as plain values.
+//! - [`worker`] talks to the daemon on a thread of its own, so the window
+//!   never waits for an answer.
+//! - [`ui`] draws a model and returns what the person asked for.
+//! - [`app`] ties the three to a window.
+
+#![warn(missing_docs)]
+
+pub mod app;
+pub mod model;
+pub mod ui;
+pub mod worker;
