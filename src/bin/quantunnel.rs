@@ -208,7 +208,12 @@ fn up(path: &Path) -> Result<(), RunError> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(async { runtime::run(&config, shutdown::signal_received()?).await })
+        .block_on(async {
+            // SIGHUP, which `systemctl reload` sends, reads the file again.
+            let reloads = shutdown::reload_requested(path)?;
+
+            runtime::run_with_reloads(&config, shutdown::signal_received()?, reloads).await
+        })
 }
 
 fn status(path: &Path, json: bool) -> Result<(), RunError> {
