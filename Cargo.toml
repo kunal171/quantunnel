@@ -9,6 +9,11 @@ license = "MIT OR Apache-2.0"
 keywords = ["vpn", "post-quantum", "ml-kem", "tunnel", "networking"]
 categories = ["network-programming", "cryptography"]
 
+# The desktop application is a crate of its own, so that the library and the
+# command-line program never build a window toolkit.
+[workspace]
+members = ["app"]
+
 [features]
 default = ["cli"]
 # The `quantunnel` command-line program. A program that only embeds the library can
