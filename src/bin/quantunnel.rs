@@ -4,6 +4,7 @@
 //! Everything it does is a call into the `quantunnel` library.
 
 use std::io::{self, Write};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -11,6 +12,7 @@ use clap::{Parser, Subcommand};
 use log::{Level, LevelFilter, Log, Metadata, Record};
 use quantunnel::config::{Config, RoleConfig};
 use quantunnel::crypto::identity::PrivateIdentity;
+use quantunnel::invite::{self, Invite, InviteOptions};
 use quantunnel::platform::linux::firewall::remove_kill_switch;
 use quantunnel::runtime::key_files::{load_public_identity, write_identity};
 use quantunnel::runtime::{self, RunError, StatusReport, shutdown};
@@ -65,6 +67,49 @@ enum Command {
         /// Print the report as JSON instead of text.
         #[arg(long)]
         json: bool,
+    },
+    /// On a server: add a device and write the one file it needs to join.
+    Invite {
+        /// The server's configuration file.
+        config: PathBuf,
+        /// A name for the device, such as laptop.
+        name: String,
+        /// Where devices reach the server, such as 203.0.113.10:51820.
+        /// Needed when the server listens on every address.
+        #[arg(long, value_name = "ADDRESS:PORT")]
+        endpoint: Option<SocketAddr>,
+        /// Send all of the device's traffic through the tunnel.
+        #[arg(long)]
+        full_tunnel: bool,
+        /// A resolver for the device to use through the tunnel; repeatable.
+        /// Needs --full-tunnel.
+        #[arg(long, value_name = "ADDRESS")]
+        dns: Vec<Ipv4Addr>,
+        /// Turn the device's kill switch on. Needs --full-tunnel.
+        #[arg(long)]
+        kill_switch: bool,
+        /// The name the device knows this network by; the configuration
+        /// file's name by default.
+        #[arg(long, value_name = "NAME")]
+        network: Option<String>,
+        /// Where to write the invite; <name>.invite by default.
+        #[arg(long, short, value_name = "FILE")]
+        output: Option<PathBuf>,
+    },
+    /// On a device: turn an invite into a configuration and keys.
+    Join {
+        /// The invite file written by `quantunnel invite`.
+        invite: PathBuf,
+        /// Where to write the configuration and keys.
+        #[arg(long, value_name = "DIRECTORY", default_value = "/etc/quantunnel")]
+        dir: PathBuf,
+    },
+    /// On a server: remove a device from the configuration.
+    Revoke {
+        /// The server's configuration file.
+        config: PathBuf,
+        /// The device's name.
+        name: String,
     },
     /// Manage a kill switch left behind by a client that did not stop cleanly.
     KillSwitch {
@@ -248,6 +293,95 @@ fn status(path: &Path, json: bool) -> Result<(), RunError> {
     Ok(())
 }
 
+fn invite(
+    config: &Path,
+    name: &str,
+    options: &InviteOptions,
+    output: Option<&Path>,
+) -> Result<(), RunError> {
+    let output = match output {
+        Some(output) => output.to_owned(),
+        None => PathBuf::from(format!("{name}.invite")),
+    };
+
+    // Checked first, so a device is not added for an invite that cannot be
+    // written.
+    if output.exists() {
+        return Err(format!("{} already exists", output.display()).into());
+    }
+
+    let invite = invite::create(config, name, options)?;
+
+    if let Err(error) = invite.save(&output) {
+        // Without its invite the device could never connect.
+        let _ = invite::revoke(config, name);
+
+        return Err(error.into());
+    }
+
+    println!("added      {name} to {}", config.display());
+    println!("address    {}", invite.address);
+    println!("identity   {}", invite.identity.public().id());
+    println!(
+        "invite     {} (contains a private key: treat it like a password)",
+        output.display()
+    );
+    println!();
+    println!(
+        "1. If the server is running, reload it:  sudo systemctl reload quantunnel@{}",
+        invite.network
+    );
+    println!("   or:  sudo kill -HUP <pid of quantunnel>");
+    println!(
+        "2. Send {} to the device over a channel you trust.",
+        output.display()
+    );
+    println!(
+        "3. On the device:  sudo quantunnel join {}",
+        output.display()
+    );
+    println!("4. Delete the invite file on both sides.");
+
+    Ok(())
+}
+
+fn join(path: &Path, directory: &Path) -> Result<(), RunError> {
+    let invite = Invite::load(path)?;
+    let files = invite::accept(&invite, directory)?;
+    let network = &invite.network;
+
+    println!("joined     {network} as {}", invite.name);
+    println!("address    {}", invite.address);
+    println!("server     {} at {}", invite.server.id(), invite.endpoint);
+    println!("config     {}", files.config.display());
+    println!();
+    println!(
+        "Start it now:        sudo quantunnel up {}",
+        files.config.display()
+    );
+
+    if directory == Path::new("/etc/quantunnel") {
+        println!("Or as a service:     sudo systemctl enable --now quantunnel@{network}");
+    }
+
+    println!(
+        "Then delete {}; it contains this device's private key.",
+        path.display()
+    );
+
+    Ok(())
+}
+
+fn revoke(config: &Path, name: &str) -> Result<(), RunError> {
+    invite::revoke(config, name)?;
+
+    println!("removed    {name} from {}", config.display());
+    println!("A running server keeps serving it until it is reloaded:");
+    println!("  sudo systemctl reload quantunnel@<name>   or   sudo kill -HUP <pid of quantunnel>");
+
+    Ok(())
+}
+
 fn kill_switch_off() -> Result<(), RunError> {
     if remove_kill_switch()? {
         println!("kill switch removed");
@@ -271,6 +405,29 @@ fn execute(cli: &Cli) -> Result<(), RunError> {
         Command::Check { config } => check(config),
         Command::Up { config } => up(config),
         Command::Status { config, json } => status(config, *json),
+        Command::Invite {
+            config,
+            name,
+            endpoint,
+            full_tunnel,
+            dns,
+            kill_switch,
+            network,
+            output,
+        } => invite(
+            config,
+            name,
+            &InviteOptions {
+                endpoint: *endpoint,
+                network: network.clone(),
+                full_tunnel: *full_tunnel,
+                dns: dns.clone(),
+                kill_switch: *kill_switch,
+            },
+            output.as_deref(),
+        ),
+        Command::Join { invite, dir } => join(invite, dir),
+        Command::Revoke { config, name } => revoke(config, name),
         Command::KillSwitch {
             action: KillSwitchAction::Off,
         } => kill_switch_off(),

@@ -438,7 +438,17 @@ fn up_validates_before_it_touches_the_system() {
 fn help_lists_every_command_and_bad_usage_exits_with_2() {
     let help = succeed(&["--help"]);
 
-    for command in ["keygen", "id", "check", "up", "status", "kill-switch"] {
+    for command in [
+        "keygen",
+        "id",
+        "check",
+        "up",
+        "status",
+        "invite",
+        "join",
+        "revoke",
+        "kill-switch",
+    ] {
         assert!(help.contains(command), "{help}");
     }
 
@@ -568,4 +578,167 @@ fn status_prints_what_the_running_tunnel_reports() {
 
     assert_eq!(StatusReport::from_json(&json).unwrap(), report);
     tunnel.join().unwrap();
+}
+
+/// Writes a server configuration with no peers and its key.
+fn empty_server(directory: &TempDir) -> PathBuf {
+    let server = directory.file("office.toml");
+
+    succeed(&[
+        "keygen",
+        text(&directory.file("server.key")),
+        text(&directory.file("server.pub")),
+    ]);
+    fs::write(
+        &server,
+        "[interface]\nrole = \"server\"\naddress = \"10.210.0.1/24\"\n\
+         private_key = \"server.key\"\nlisten = \"0.0.0.0:51820\"\n",
+    )
+    .unwrap();
+
+    server
+}
+
+#[test]
+fn invite_and_join_produce_two_configurations_that_match() {
+    let directory = TempDir::new();
+    let server = empty_server(&directory);
+    let invite = directory.file("laptop.invite");
+    let device = directory.file("device");
+
+    // A server with no peers yet is a valid place to start.
+    assert!(succeed(&["check", text(&server)]).contains("role       server"));
+
+    let invited = succeed(&[
+        "invite",
+        text(&server),
+        "laptop",
+        "--endpoint",
+        "203.0.113.10:51820",
+        "--full-tunnel",
+        "--dns",
+        "10.210.0.1",
+        "--kill-switch",
+        "--output",
+        text(&invite),
+    ]);
+
+    assert!(invited.contains("address    10.210.0.2/24"), "{invited}");
+    assert!(invited.contains("quantunnel join"), "{invited}");
+    assert!(
+        invited.contains("systemctl reload quantunnel@office"),
+        "{invited}"
+    );
+
+    let joined = succeed(&["join", text(&invite), "--dir", text(&device)]);
+
+    assert!(joined.contains("joined     office as laptop"), "{joined}");
+
+    let server_report = succeed(&["check", text(&server)]);
+    let client_report = succeed(&["check", text(&device.join("office.toml"))]);
+    let client_id = succeed(&["id", text(&device.join("office.pub"))]);
+    let server_id = succeed(&["id", text(&directory.file("server.pub"))]);
+
+    // Each side names the other's identity as its peer.
+    for report in [&server_report, &client_report] {
+        assert!(report.contains(client_id.trim()), "{report}");
+        assert!(report.contains(server_id.trim()), "{report}");
+    }
+
+    assert!(
+        server_report.contains("peer       laptop"),
+        "{server_report}"
+    );
+    assert!(
+        server_report.contains("allowed 10.210.0.2/32"),
+        "{server_report}"
+    );
+    assert!(
+        client_report.contains("at 203.0.113.10:51820, allowed 0.0.0.0/0"),
+        "{client_report}"
+    );
+    assert!(
+        client_report.contains("routing    full tunnel on, DNS 10.210.0.1"),
+        "{client_report}"
+    );
+    assert!(
+        client_report.contains("firewall   kill switch on, IPv6 blocked"),
+        "{client_report}"
+    );
+}
+
+#[test]
+fn invite_refuses_what_it_cannot_do_and_changes_nothing() {
+    let directory = TempDir::new();
+    let server = empty_server(&directory);
+    let before = fs::read_to_string(&server).unwrap();
+    let invite = directory.file("laptop.invite");
+
+    // The server listens on every address; a device needs a real one.
+    assert!(
+        fail(&["invite", text(&server), "laptop", "--output", text(&invite)])
+            .contains("--endpoint")
+    );
+    assert!(
+        fail(&[
+            "invite",
+            text(&server),
+            "laptop",
+            "--endpoint",
+            "203.0.113.10:51820",
+            "--kill-switch",
+            "--output",
+            text(&invite),
+        ])
+        .starts_with("error: client.kill_switch:")
+    );
+
+    // An invite file in the way is noticed before the server is touched.
+    fs::write(&invite, "in the way").unwrap();
+    assert!(
+        fail(&[
+            "invite",
+            text(&server),
+            "laptop",
+            "--endpoint",
+            "203.0.113.10:51820",
+            "--output",
+            text(&invite),
+        ])
+        .contains("already exists")
+    );
+
+    assert_eq!(fs::read_to_string(&server).unwrap(), before);
+    assert!(!directory.file("peers/laptop.pub").exists());
+    assert!(
+        fail(&["join", text(&invite), "--dir", text(&directory.file("d"))])
+            .starts_with("error: not a usable invite:")
+    );
+}
+
+#[test]
+fn revoke_removes_an_invited_device() {
+    let directory = TempDir::new();
+    let server = empty_server(&directory);
+
+    for name in ["laptop", "phone"] {
+        succeed(&[
+            "invite",
+            text(&server),
+            name,
+            "--endpoint",
+            "203.0.113.10:51820",
+            "--output",
+            text(&directory.file(&format!("{name}.invite"))),
+        ]);
+    }
+
+    assert!(succeed(&["revoke", text(&server), "laptop"]).contains("removed    laptop"));
+
+    let report = succeed(&["check", text(&server)]);
+
+    assert!(!report.contains("peer       laptop"), "{report}");
+    assert!(report.contains("peer       phone"), "{report}");
+    assert!(!directory.file("peers/laptop.pub").exists());
+    assert!(fail(&["revoke", text(&server), "laptop"]).contains("no peer called"));
 }
