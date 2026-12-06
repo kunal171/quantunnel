@@ -388,7 +388,7 @@ fn format_error(error: InviteError) -> InviteError {
 }
 
 /// Accepts a name that is safe as a file name and inside a TOML string.
-fn validate_name(what: &str, name: &str) -> Result<(), InviteError> {
+pub(crate) fn validate_name(what: &str, name: &str) -> Result<(), InviteError> {
     let acceptable =
         |character: char| character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.');
 
@@ -742,7 +742,9 @@ pub struct JoinedFiles {
 }
 
 impl JoinedFiles {
-    fn new(directory: &Path, network: &str) -> Self {
+    /// Where the files of a network called `network` are in `directory`,
+    /// whether or not they exist.
+    pub fn new(directory: &Path, network: &str) -> Self {
         Self {
             config: directory.join(format!("{network}.toml")),
             private_key: directory.join(format!("{network}.key")),
@@ -857,6 +859,51 @@ fn write_joined(invite: &Invite, files: &JoinedFiles, directory: &Path) -> Resul
         return Err(refused(
             "the configuration that was written does not match the invite",
         ));
+    }
+
+    Ok(())
+}
+
+/// Removes what [`accept`] wrote for `network` from `directory`: the device
+/// leaves the network.
+///
+/// The server still knows the device until it is revoked there. A
+/// configuration that is not a client's is refused, so a server's files are
+/// never removed this way; one that cannot be read at all is removed, since
+/// it is of no other use.
+pub fn leave(directory: &Path, network: &str) -> Result<(), InviteError> {
+    validate_name("network", network)?;
+
+    let files = JoinedFiles::new(directory, network);
+
+    if !files.config.exists() {
+        return Err(refused(format!(
+            "this device has not joined a network called {network:?}: {} does not exist",
+            files.config.display()
+        )));
+    }
+
+    if let Ok(config) = Config::load(&files.config)
+        && matches!(config.role, RoleConfig::Server(_))
+    {
+        return Err(refused(format!(
+            "{} is a server's configuration, not a network this device joined",
+            files.config.display()
+        )));
+    }
+
+    // The private key first: if anything is left behind, it is not that.
+    for path in [
+        &files.private_key,
+        &files.public_key,
+        &files.server_key,
+        &files.config,
+    ] {
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(path)(error)),
+        }
     }
 
     Ok(())
