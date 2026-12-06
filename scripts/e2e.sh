@@ -599,6 +599,72 @@ DAEMON_PID=
 "$BINARY" revoke "$WORK/server.toml" tablet >/dev/null
 kill -HUP "$SERVER_PID"
 
+# --- a server found by name -------------------------------------------------
+
+# Names are looked up in a hosts file of this test's own; the mount
+# namespace is private, so the host's file is only covered here.
+echo "$SERVER_OUTER vpn.test" >"$WORK/hosts"
+mount --bind "$WORK/hosts" /etc/hosts
+
+"$BINARY" invite "$WORK/server.toml" roamer --endpoint "vpn.test:$PORT" \
+    --network named --full-tunnel --kill-switch --output "$WORK/roamer.invite" >/dev/null
+grep -q "^endpoint = \"vpn.test:$PORT\"$" "$WORK/roamer.invite" ||
+    fail "the invite does not carry the server's name"
+pass "an invite carries the server's name"
+kill -HUP "$SERVER_PID"
+for _ in $(seq 1 40); do
+    "$BINARY" status "$WORK/server.toml" | grep -q "^peer       roamer " && break
+    sleep 0.25
+done
+
+start_daemon
+net_says "^joined named$" "a device joins a network whose server is named" join "$WORK/roamer.invite"
+net_says "^named  *disconnected  *10\.210\.0\..*/24 via vpn.test:$PORT, full tunnel, kill switch$" \
+    "the network is listed with the server's name" list
+net_says "^connected to named$" "it connects to the address the name stands for" connect named
+daemon_logs "vpn.test is at $SERVER_OUTER" "the name is looked up when the tunnel starts"
+reaches "traffic flows through the tunnel to the named server" "$SERVER_INNER"
+net_says "^peer       server .*, established at $SERVER_OUTER:$PORT$" \
+    "the tunnel reports the address it found" status
+
+# A tunnel that stops is started again behind its kill switch, where no
+# lookup can get out. Here the name is gone altogether; the address it had
+# is used.
+: >"$WORK/hosts"
+client ip link delete qtun0
+daemon_logs "could not look up vpn.test" "a name that cannot be looked up again is noticed"
+daemon_logs "using $SERVER_OUTER, where it was last found" "and the address it had is used"
+net_becomes "^named  *connected " "the tunnel comes back without the lookup"
+reaches "traffic flows again through it" "$SERVER_INNER"
+net_says "^disconnected from named$" "it disconnects" disconnect
+
+# A name nobody knows is said plainly, and nothing is left behind.
+"$BINARY" invite "$WORK/server.toml" lost --endpoint "nowhere.test:$PORT" \
+    --network lost --full-tunnel --kill-switch --output "$WORK/lost.invite" >/dev/null
+net join "$WORK/lost.invite" >/dev/null
+if refused="$(net connect lost 2>&1)"; then
+    fail "a server whose name cannot be found was connected to: $refused"
+fi
+[[ "$refused" == *"could not find the server nowhere.test"* ]] ||
+    fail "the failure does not name the server: $refused"
+pass "a server whose name cannot be found is reported by name"
+! has_table quantunnel_killswitch || fail "a tunnel that never started left a kill switch"
+! client ip link show qtun0 >/dev/null 2>&1 || fail "a tunnel that never started left an interface"
+pass "and nothing was changed for it"
+reaches "the device is as open as before" "$SERVER_OUTER"
+
+net leave lost >/dev/null
+net leave named >/dev/null
+kill -TERM "$DAEMON_PID"
+wait_for_exit "$DAEMON_PID"
+wait "$DAEMON_PID" 2>/dev/null || true
+DAEMON_PID=
+umount /etc/hosts
+
+"$BINARY" revoke "$WORK/server.toml" roamer >/dev/null
+"$BINARY" revoke "$WORK/server.toml" lost >/dev/null
+kill -HUP "$SERVER_PID"
+
 # --- readiness notification -------------------------------------------------
 
 if command -v python3 >/dev/null; then
