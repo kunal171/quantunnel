@@ -4,6 +4,7 @@
 quantunnel keygen <private-key-file> <public-key-file>
 quantunnel id <public-key-file>
 quantunnel server setup [<network>] [--endpoint <address>] [options]
+quantunnel server doctor [<network or config-file>]
 quantunnel invite <network or config-file> <name> [options]
 quantunnel join <invite-file> [--dir <directory>]
 quantunnel revoke <network or config-file> <name>
@@ -20,6 +21,7 @@ quantunnel kill-switch off
 | `keygen` | Creates a new identity. Refuses to overwrite a file. The private file is written with mode `0600`. | no |
 | `id` | Prints the identity ID of a public key file | no |
 | `server setup` | Creates a server: keys, a configuration in `/etc/quantunnel`, and a running, enabled service. See [Running a server](server.md). | yes |
+| `server doctor` | Looks at a server and says what is wrong and what to run. Exits with `1` when something has to be put right. See [When a device cannot connect](server.md#when-a-device-cannot-connect). | no; with root it looks at the firewall too |
 | `invite` | Adds a device to a server's configuration, writes an invite file for it, and reloads the server if it runs as a service. See [Inviting devices](invites.md). | write access to the configuration |
 | `join` | Turns an invite into a device's configuration and keys, in `/etc/quantunnel` or `--dir` | write access to the directory |
 | `revoke` | Removes a device from a server's configuration, and reloads the server if it runs as a service | write access to the configuration |

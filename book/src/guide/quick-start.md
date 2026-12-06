@@ -64,6 +64,9 @@ ping 10.210.0.1
 Both use [the daemon](daemon.md), which keeps the connection across reboots. Delete
 `laptop.invite` on both machines once the device is connected.
 
+If the device stays at "connecting", run `sudo quantunnel server doctor office` on the server:
+it says [what is in the way](server.md#when-a-device-cannot-connect).
+
 ## Next
 
 - What the invite options do: [Inviting devices](invites.md) and

@@ -20,6 +20,7 @@
 | Packages for x86-64 and Arm, from Ubuntu 22.04 and Debian 12 on | Done |
 | An icon in the panel that shows the state and connects from its menu | Done |
 | A server found by host name, for one whose address changes | Done |
+| `server doctor`: why a device cannot connect, and what to run | Done |
 | A test between real machines, other platforms | Next |
 | Inner IPv6, other platforms, a network management API | Later |
 

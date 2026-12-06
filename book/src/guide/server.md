@@ -49,6 +49,62 @@ Oracle Cloud's Ubuntu images also reject everything but SSH with `iptables` rule
 that is the third row of the table above. Either kind of shape works there, AMD or Ampere
 (Arm), with Ubuntu 22.04 or newer: install the `.deb` that matches.
 
+## When a device cannot connect
+
+A device that stays at "connecting" is nearly always stopped by something outside the tunnel.
+On the server, ask:
+
+```bash
+sudo quantunnel server doctor office
+```
+
+It looks at the service, at what has reached the server, at where devices are told to find
+it, at this machine's firewall, and at whether traffic is passed on. For each it says what it
+saw and, where something is wrong, the commands that put it right:
+
+```text
+Looking at office (/etc/quantunnel/office.toml)
+
+ok       The server is running as quantunnel@office and starts with the machine.
+warning  Nothing has arrived on UDP port 51820 since the server started 12m 4s ago.
+         If a device has tried to connect in that time, a firewall between the two is dropping what it sends: see below.
+warning  Devices are told to find this server at 203.0.113.10:51820. That address is not on this machine: your provider or router passes it on.
+         It must be told to let UDP port 51820 through to this machine. This cannot be seen from here.
+         At a cloud provider: add an ingress rule for it in the console (a security list, security group, or firewall rule).
+         At home: forward UDP port 51820 to this machine in the router.
+problem  This machine's firewall (iptables rules in /etc/iptables/rules.v4) has no rule that lets UDP port 51820 in.
+         sudo iptables -I INPUT -p udp --dport 51820 -j ACCEPT
+         sudo iptables -I FORWARD -i qtun0 -j ACCEPT
+         sudo iptables -I FORWARD -o qtun0 -j ACCEPT
+         sudo netfilter-persistent save
+
+error: 1 of the above has to be put right
+```
+
+| It starts with | Meaning |
+|---|---|
+| `ok` | As it should be. |
+| `note` | Worth knowing; nothing is wrong. |
+| `warning` | May be why something does not work. |
+| `problem` | Devices cannot use the server until it is put right. The command then exits with `1`. |
+
+How to read it:
+
+- **"Nothing has arrived"** is the line that matters most. The server counts every datagram
+  that reaches its port, from anyone. If a device has tried and the count is still zero, the
+  datagrams are dropped before they get to the server: by this machine's firewall, which the
+  doctor can look at, or by the provider's or the router's, which it cannot.
+- **"Datagrams arrive … so the way in is open"** means no firewall is in the way, whatever its
+  rules look like.
+- **"None of them came from a device this server admits"** means something reaches the server
+  that it does not know: a device invited to another server, or one that was revoked.
+- A device that connects but cannot open any web page is the **passing on** part: the lines
+  about traffic between `qtun0` and other networks, forwarding, and translation.
+
+Without `sudo` it leaves out this machine's firewall and says so. It never changes anything,
+and asks nobody outside the machine: whether the provider lets the port through is told from
+whether anything arrives.
+
 ## The configuration it writes
 
 A server needs a UDP port that clients can reach, and one `[[peer]]` block per client. It may
