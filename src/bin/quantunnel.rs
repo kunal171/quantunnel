@@ -14,9 +14,10 @@ use log::{Level, LevelFilter, Log, Metadata, Record};
 use quantunnel::config::{Config, RoleConfig};
 use quantunnel::crypto::identity::PrivateIdentity;
 use quantunnel::daemon::{self, NetworkInfo, NetworkState, Request, Response};
+use quantunnel::doctor::{self, EndpointFacts, FirewallFacts, ServerFacts, Service};
 use quantunnel::invite::{self, Invite, InviteOptions};
 use quantunnel::net::server_address::ServerAddress;
-use quantunnel::platform::linux::firewall::remove_kill_switch;
+use quantunnel::platform::linux::firewall::{NAT_TABLE, remove_kill_switch};
 use quantunnel::runtime::key_files::{load_public_identity, write_identity};
 use quantunnel::runtime::{self, RunError, StatusReport, shutdown};
 use quantunnel::setup::{self, HostFirewall, ServerSetup};
@@ -68,6 +69,14 @@ enum ServerAction {
         /// Write the files and do not start anything.
         #[arg(long)]
         no_start: bool,
+    },
+    /// Look at a server and say what is wrong and what to run. With sudo
+    /// it looks at this machine's firewall too.
+    Doctor {
+        /// The network's name in /etc/quantunnel, or the server's
+        /// configuration file.
+        #[arg(default_value = "vpn")]
+        network: PathBuf,
     },
 }
 
@@ -747,6 +756,206 @@ fn server_setup(request: &SetupRequest<'_>) -> Result<(), RunError> {
         );
     }
 
+    println!(
+        "\nIf a device cannot connect, this says why:  sudo quantunnel server doctor {network}"
+    );
+
+    Ok(())
+}
+
+/// Whether `config` is one the `quantunnel@` service runs, and under which
+/// name.
+fn service_name(config: &Path) -> Option<String> {
+    let canonical = config.canonicalize().ok()?;
+
+    if canonical.parent()? != Path::new(daemon::DEFAULT_DIRECTORY) {
+        return None;
+    }
+
+    Some(canonical.file_stem()?.to_str()?.to_owned())
+}
+
+/// Runs a program and says whether it succeeded; `None` when it could not
+/// be run at all.
+fn succeeds(program: &str, arguments: &[&str]) -> Option<bool> {
+    std::process::Command::new(program)
+        .args(arguments)
+        .output()
+        .ok()
+        .map(|output| output.status.success())
+}
+
+/// Asks one of this machine's firewalls about the server's port and about
+/// passing traffic through its interface.
+fn firewall_facts(firewall: HostFirewall, port: u16, interface: &str) -> FirewallFacts {
+    let (port_open, forward_open) = match firewall {
+        HostFirewall::Ufw => std::process::Command::new("ufw")
+            .arg("status")
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| {
+                doctor::read_ufw_status(&String::from_utf8_lossy(&output.stdout), port, interface)
+            })
+            .map_or((None, None), |(port, forward)| (Some(port), Some(forward))),
+        HostFirewall::Firewalld => (
+            succeeds("firewall-cmd", &[&format!("--query-port={port}/udp")]),
+            succeeds(
+                "firewall-cmd",
+                &["--zone=trusted", &format!("--query-interface={interface}")],
+            ),
+        ),
+        HostFirewall::SavedIptables => {
+            let port = port.to_string();
+            let has = |rule: &[&str]| succeeds("iptables", &[&["-C"], rule].concat());
+            let incoming = has(&["INPUT", "-p", "udp", "--dport", &port, "-j", "ACCEPT"]);
+            let from_tunnel = has(&["FORWARD", "-i", interface, "-j", "ACCEPT"]);
+            let to_tunnel = has(&["FORWARD", "-o", interface, "-j", "ACCEPT"]);
+
+            (
+                incoming,
+                from_tunnel.zip(to_tunnel).map(|(from, to)| from && to),
+            )
+        }
+    };
+
+    FirewallFacts {
+        firewall,
+        port_open,
+        forward_open,
+    }
+}
+
+/// Where devices are told to find the server, and what this machine knows
+/// about that address.
+fn endpoint_facts(configured: &ServerAddress, ipv4: bool) -> EndpointFacts {
+    use std::net::ToSocketAddrs;
+
+    let address = match configured {
+        ServerAddress::Address(address) => Ok(address.ip()),
+        ServerAddress::Name { host, port } => (host.as_str(), *port)
+            .to_socket_addrs()
+            .map_err(|error| error.to_string())
+            .and_then(|found| {
+                runtime::resolve::choose(found, ipv4)
+                    .map(|address| address.ip())
+                    .ok_or_else(|| {
+                        format!("it has no {} address", if ipv4 { "IPv4" } else { "IPv6" })
+                    })
+            }),
+    };
+    // Only an address of this machine can be bound to.
+    let local = address
+        .as_ref()
+        .is_ok_and(|address| std::net::UdpSocket::bind((*address, 0)).is_ok());
+
+    EndpointFacts {
+        configured: configured.clone(),
+        address,
+        local,
+    }
+}
+
+fn server_doctor(given: &Path) -> Result<(), RunError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let path = server_config(given);
+    let config = Config::load(&path)?;
+    let RoleConfig::Server(server) = &config.role else {
+        return Err(format!(
+            "{} is a device's configuration; this looks at servers",
+            path.display()
+        )
+        .into());
+    };
+    let service = service_name(&path);
+    let name = service.clone().unwrap_or_else(|| {
+        path.file_stem()
+            .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned())
+    });
+    let port = config.interface.listen.port();
+    let interface = &config.interface.name;
+    // Whoever owns this process's own entry in /proc is who it runs as.
+    let privileged = std::fs::metadata("/proc/self").is_ok_and(|entry| entry.uid() == 0);
+    let unit = format!("quantunnel@{name}");
+    let managed = service.is_some() && Path::new("/run/systemd/system").is_dir();
+    let facts = ServerFacts {
+        reference: match &service {
+            Some(name) => name.clone(),
+            None => path.display().to_string(),
+        },
+        port,
+        interface: interface.clone(),
+        nat: server.nat,
+        devices: server.peers.len(),
+        endpoint: server
+            .endpoint
+            .as_ref()
+            .map(|endpoint| endpoint_facts(endpoint, config.interface.listen.is_ipv4())),
+        service: if !managed {
+            Service::NotAService
+        } else if succeeds("systemctl", &["is-active", "--quiet", &unit]) == Some(true) {
+            Service::Running {
+                enabled: succeeds("systemctl", &["is-enabled", "--quiet", &unit]) == Some(true),
+            }
+        } else {
+            Service::Stopped
+        },
+        report: config
+            .interface
+            .status_socket
+            .as_ref()
+            .and_then(|socket| StatusReport::read(socket).ok()),
+        forwarding: std::fs::read_to_string("/proc/sys/net/ipv4/ip_forward")
+            .ok()
+            .map(|text| text.trim() == "1"),
+        translation: privileged
+            .then(|| succeeds("nft", &["list", "table", "ip", NAT_TABLE]))
+            .flatten(),
+        firewalls: if privileged {
+            host_firewalls()
+                .into_iter()
+                .map(|firewall| firewall_facts(firewall, port, interface))
+                .collect()
+        } else {
+            Vec::new()
+        },
+        privileged,
+        name,
+    };
+    let findings = doctor::examine(&facts);
+
+    println!("Looking at {} ({})\n", facts.name, path.display());
+
+    for finding in &findings {
+        println!("{finding}");
+    }
+
+    let count = |level| {
+        findings
+            .iter()
+            .filter(|finding| finding.level == level)
+            .count()
+    };
+    let (problems, warnings) = (count(doctor::Level::Problem), count(doctor::Level::Warning));
+
+    println!();
+
+    match (problems, warnings) {
+        (0, 0) => println!("Nothing is wrong that can be seen from this machine."),
+        (0, _) => println!(
+            "Nothing is certainly wrong. {warnings} of the above may be why something does \
+             not work."
+        ),
+        _ => {
+            return Err(format!(
+                "{problems} of the above {} to be put right",
+                if problems == 1 { "has" } else { "have" }
+            )
+            .into());
+        }
+    }
+
     Ok(())
 }
 
@@ -1078,6 +1287,9 @@ fn execute(cli: &Cli) -> Result<(), RunError> {
             nat: !no_nat,
             start: !no_start,
         }),
+        Command::Server {
+            action: ServerAction::Doctor { network },
+        } => server_doctor(network),
         Command::KillSwitch {
             action: KillSwitchAction::Off,
         } => kill_switch_off(),
