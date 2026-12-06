@@ -4,6 +4,28 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.16.0
+
+### Added
+
+- `quantunnel server doctor [<network>]` looks at a server and says what is wrong and what to
+  run: whether the service runs and starts at boot, whether anything has reached the server,
+  where devices are told to find it, what this machine's firewall (`ufw`, `firewalld`, saved
+  `iptables` rules) says about the port and about passing traffic on, and whether forwarding
+  and translation are in place. It exits with `1` when something has to be put right, changes
+  nothing, and asks nobody outside the machine.
+- A server counts the datagrams that reach its port, from anyone. `quantunnel status` shows the
+  count as `arrived`, and the status socket's JSON has it as `server.datagrams_received`. Zero
+  on a server that devices have tried to reach means a firewall drops them on the way.
+- `server setup` ends by naming the doctor command for the new server.
+- **SDK:** `quantunnel::doctor` (`examine`, `ServerFacts`, `Finding`, `Level`) and
+  `ServerTunnel::datagrams_received`.
+
+### Changed
+
+- **SDK:** `ServerReport` has a new field, `datagrams_received`. Code that builds one by hand
+  has to set it; reports read from older servers have it as zero.
+
 ## 0.15.0
 
 ### Added
