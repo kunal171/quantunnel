@@ -6,6 +6,8 @@ quantunnel id <public-key-file>
 quantunnel invite <config-file> <name> [options]
 quantunnel join <invite-file> [--dir <directory>]
 quantunnel revoke <config-file> <name>
+quantunnel daemon [--dir <directory>] [--socket <path>] [--group <group>]
+quantunnel net list|status|connect|disconnect|join|leave
 quantunnel check <config-file>
 quantunnel up <config-file>
 quantunnel status [--json] <config-file>
@@ -19,6 +21,8 @@ quantunnel kill-switch off
 | `invite` | Adds a device to a server's configuration and writes an invite file for it. See [Inviting devices](invites.md). | write access to the configuration |
 | `join` | Turns an invite into a device's configuration and keys, in `/etc/quantunnel` or `--dir` | write access to the directory |
 | `revoke` | Removes a device from a server's configuration | write access to the configuration |
+| `daemon` | Runs the service that connects this device's networks on request. See [The daemon](daemon.md). | yes |
+| `net …` | Asks the daemon to list, join, connect, disconnect, or leave networks | no: membership of the daemon's group |
 | `check` | Validates a configuration and every key file it names, and prints a summary | no |
 | `up` | Runs the tunnel until `SIGINT` or `SIGTERM`, then undoes every system change | yes |
 | `status` | Asks the running tunnel described by the file what it is doing, through its `status_socket`; `--json` prints the report as JSON | the socket's owner |
