@@ -20,6 +20,8 @@ guide, or go straight to the
 - **Many peers, one server**, with roaming between networks and automatic rekeying. Peers are
   added and removed while the server runs.
 - **Invites**: one command on the server and one on the device adds it to the network.
+- **No root to connect**: a daemon holds the privileges; `quantunnel net connect office`, or
+  your own application over its socket, does the rest.
 - **Full tunnel**: all IPv4 and DNS through the tunnel, IPv6 blocked.
 - **Kill switch** that stays in place if the client crashes.
 - **Operable**: a systemd unit with readiness and watchdog, and `quantunnel status` to ask a running tunnel what it is doing.
@@ -44,7 +46,9 @@ sudo quantunnel up /etc/quantunnel/office.toml
 ```
 
 The device's address and keys were chosen for it, and nobody wrote a configuration file.
-`quantunnel revoke` removes a device again.
+`quantunnel revoke` removes a device again. With
+[the daemon](https://kunal171.github.io/quantunnel/guide/daemon.html) running on the device,
+`quantunnel net join` and `quantunnel net connect` do the same without `sudo`.
 
 Full tunnel, DNS, the kill switch, and every configuration key are in the
 [user guide](https://kunal171.github.io/quantunnel/guide/quick-start.html). To start the tunnel
@@ -54,7 +58,7 @@ with the unit in [`packaging/systemd/`](packaging/systemd/).
 ## Use it as a library
 
 ```toml
-quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.7.0", default-features = false }
+quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.8.0", default-features = false }
 ```
 
 | Level | You provide | Guide |
@@ -70,6 +74,7 @@ cargo run --example in_memory        # two tunnels in one process, no I/O
 cargo run --example custom_device    # real UDP with your own packet device
 cargo run --example config_in_code   # configuration without a TOML file
 cargo run --example live_peers       # enrol and revoke peers on a running server
+cargo run --example daemon_control   # the daemon's protocol, from both sides
 cargo run --example sdk_tour         # identities, key files, invites, peers, firewall rules
 ```
 
