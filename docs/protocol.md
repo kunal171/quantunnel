@@ -1,8 +1,11 @@
-# Protocol v2 design: hybrid post-quantum handshake and multi-peer framing
+# The protocol: hybrid post-quantum handshake and multi-peer framing
 
-Status: **draft for review**. Nothing in this document is implemented yet. Protocol v1 (phases
-9–14) stays in the tree until the v2 handshake passes its tests, then it is removed; v1 and v2 do
-not interoperate.
+This is the specification of the protocol Quantunnel speaks, wire version 2. It is implemented
+as written here, in `src/wire`, `src/crypto`, `src/handshake` and `src/tunnel`. The first
+protocol, version 1, was removed when this one replaced it; the two do not interoperate. A
+shorter account is in the book under
+[How the protocol works](https://kunal171.github.io/quantunnel/reference/protocol.html), and how
+the code around it is organised is in [architecture.md](architecture.md).
 
 > This remains an unaudited educational protocol. Using standard post-quantum primitives does not
 > make a custom handshake safe. Do not carry sensitive traffic over it.
@@ -53,9 +56,8 @@ Ed25519 and the `ed25519-dalek` dependency are removed. ChaCha20-Poly1305 with a
 SHA-256 are kept: Grover's algorithm halves their effective strength, which still leaves at least
 128 bits.
 
-`ml-kem` 0.3.4 was confirmed in phase 16 to build against the project's current RustCrypto
-dependency generation (`rand_core` 0.10, `hybrid-array` 0.4) and to support seed-based private
-keys.
+`ml-kem` 0.3.4 builds against the project's current RustCrypto dependency generation
+(`rand_core` 0.10, `hybrid-array` 0.4) and supports seed-based private keys.
 
 ## Decision D1: how peers authenticate
 
@@ -366,9 +368,9 @@ analysis, or any property that depends on a formal proof. None exists for this d
 - Cookie path: hello without cookie under load, hello with a stale cookie, hello with a cookie
   from another address.
 
-## Open decisions
+## Decisions taken
 
-| ID | Question | Default in this draft |
+| ID | Question | Decision |
 |---|---|---|
 | D1 | KEM-based authentication or hybrid signatures | KEM-based |
 | D2 | ML-KEM-768 or ML-KEM-1024 | 768 (1024 does not fit the 1400-byte limit in ClientHello with a cookie) |
