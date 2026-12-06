@@ -55,6 +55,13 @@ jobs:
       - name: systemd unit
         run: sudo scripts/systemd-check.sh target/debug/quantunnel
 
+      # The icon in the panel, on a session bus of its own, clicked the way
+      # a panel clicks it.
+      - name: Tray icon
+        run: |
+          sudo apt-get install -y --no-install-recommends dbus-daemon
+          scripts/tray-check.sh target/debug
+
       # The release archive, assembled as the release workflow does it, and
       # installed with the installer it ships.
       - name: Installer
@@ -123,6 +130,12 @@ jobs:
 
       - name: systemd unit
         run: sudo scripts/systemd-check.sh target/debug/quantunnel
+
+      # On 22.04 dbus-run-session is in the dbus package itself.
+      - name: Tray icon
+        run: |
+          sudo apt-get install -y --no-install-recommends dbus
+          scripts/tray-check.sh target/debug
 
       - name: Installer
         run: |

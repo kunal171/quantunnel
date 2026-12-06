@@ -41,10 +41,11 @@ fi
 WORK="$(mktemp -d)"
 DAEMON_PID=
 TRAY_PID=
+WINDOW_PID=
 CHECKS=0
 
 cleanup() {
-    for pid in $TRAY_PID $DAEMON_PID; do
+    for pid in $TRAY_PID $DAEMON_PID $WINDOW_PID; do
         kill "$pid" 2>/dev/null || true
     done
 
@@ -209,6 +210,59 @@ menu_has "yes Connect to home__office" "the network can be tried again"
 
 net leave home_office >/dev/null
 title_becomes "Not connected" "a network that is left is gone from the icon"
+
+# --- the window -------------------------------------------------------------
+
+# A stand-in for the open window: it listens where the window does, counts
+# the times it is asked to show itself, and answers as the window would.
+python3 - "$XDG_RUNTIME_DIR/quantunnel-app.sock" "$WORK/shown" <<'WINDOW' &
+import socket, sys
+
+listener = socket.socket(socket.AF_UNIX)
+listener.bind(sys.argv[1])
+listener.listen()
+
+while True:
+    caller, _ = listener.accept()
+    if caller.recv(16) == b"show\n":
+        with open(sys.argv[2], "a") as shown:
+            shown.write("shown\n")
+        caller.sendall(b"show\n")
+    caller.close()
+WINDOW
+WINDOW_PID=$!
+
+for _ in $(seq 1 40); do
+    [ -S "$XDG_RUNTIME_DIR/quantunnel-app.sock" ] && break
+    sleep 0.25
+done
+
+# shown_times <count> <description>
+shown_times() {
+    for _ in $(seq 1 40); do
+        if [ "$(wc -l <"$WORK/shown" 2>/dev/null || echo 0)" = "$1" ]; then
+            pass "$2"
+            return
+        fi
+        sleep 0.25
+    done
+    fail "$2: the window was asked $(wc -l <"$WORK/shown" 2>/dev/null || echo 0) times"
+}
+
+# No display is offered: a start that tried to open a window would fail.
+env -u DISPLAY -u WAYLAND_DISPLAY "$APP" --socket "$SOCKET" ||
+    fail "starting the application while its window is open did not end cleanly"
+shown_times 1 "starting the application again brings the open window to the front"
+
+click "Open Quantunnel"
+shown_times 2 "\"Open Quantunnel\" in the menu does the same"
+
+busctl --user call "$ITEM" /StatusNotifierItem org.kde.StatusNotifierItem Activate ii 0 0
+shown_times 3 "and so does a click on the icon"
+
+kill "$WINDOW_PID"
+wait "$WINDOW_PID" 2>/dev/null || true
+WINDOW_PID=
 
 # --- going away -------------------------------------------------------------
 
