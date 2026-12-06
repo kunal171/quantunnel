@@ -199,6 +199,29 @@ fn the_detail_line_reports_traffic_and_what_a_kill_switch_is_doing() {
         "The server was last heard 45 seconds ago. Traffic is blocked until it answers."
     );
 
+    // The tunnel itself ended, and the service is starting another.
+    let mut restarting = network("office", NetworkState::Reconnecting);
+
+    restarting.error = Some("the interface disappeared".to_owned());
+    model.apply(polled(vec![restarting.clone()], None));
+    assert_eq!(model.headline().text, "Reconnecting to office…");
+    assert_eq!(
+        model.detail().unwrap(),
+        "The connection stopped and is being started again: the interface disappeared. \
+         Traffic is blocked until it is back."
+    );
+    assert_eq!(
+        model.button(&restarting),
+        Some(("Cancel", Action::Disconnect))
+    );
+
+    restarting.kill_switch = false;
+    model.apply(polled(vec![restarting], None));
+    assert_eq!(
+        model.detail().unwrap(),
+        "The connection stopped and is being started again: the interface disappeared."
+    );
+
     let mut plain = network("office", NetworkState::Connecting);
 
     plain.kill_switch = false;
