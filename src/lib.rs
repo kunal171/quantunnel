@@ -17,6 +17,7 @@
 //!   and DNS.
 //! - [`invite`] enrols a device with one file instead of hand-written
 //!   configuration.
+//! - [`setup`] creates a server's configuration and keys in one step.
 //! - [`daemon`] is a privileged service that runs tunnels on request, so the
 //!   program a person uses needs no privileges.
 //! - [`learning`] is teaching-only mathematics that never protects traffic.
@@ -41,6 +42,8 @@ pub mod net;
 pub mod platform;
 /// The event loop and the complete Linux tunnel built on it.
 pub mod runtime;
+/// Creating a server's configuration and keys in one step.
+pub mod setup;
 /// I/O-free client and server tunnel endpoints.
 pub mod tunnel;
 /// Datagram header and handshake payload codecs.
