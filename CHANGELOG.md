@@ -4,6 +4,25 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.14.0
+
+### Added
+
+- An icon in the desktop's panel. Its colour shows whether the computer is connected,
+  connecting, not connected, or in need of attention, and its menu connects and disconnects
+  each network and opens the window. It starts at login and when the window is opened;
+  `quantunnel-app --tray` starts it by hand. It works where the panel takes
+  `StatusNotifierItem` icons: KDE Plasma, Xfce, Cinnamon, MATE, LXQt, Budgie, and GNOME with
+  the AppIndicator extension, which Ubuntu has switched on.
+- The installer and the package add `/etc/xdg/autostart/quantunnel-tray.desktop`, which is
+  what starts the icon. In the package it is a configuration file, so a change to it survives
+  an upgrade.
+
+### Changed
+
+- Starting the application while its window is open brings that window to the front instead
+  of opening a second one.
+
 ## 0.13.0
 
 ### Added
