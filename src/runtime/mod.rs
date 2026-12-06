@@ -36,4 +36,6 @@ pub use event_loop::{drive, drive_with_queries, serve, serve_with_queries};
 pub use notify::Notifier;
 pub use queries::{Queries, QueryHandle};
 pub use status::{StatusReport, StatusSocket};
-pub use supervisor::{LoadedKeys, LoadedPeer, RunError, load_keys, run, run_with_reloads};
+pub use supervisor::{
+    LoadedKeys, LoadedPeer, RunError, load_keys, run, run_embedded, run_with_reloads,
+};
