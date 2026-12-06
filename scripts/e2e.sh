@@ -310,6 +310,93 @@ wait_for_tunnel "the tunnel comes up with block_ipv6 = false"
 reaches "block_ipv6 = false leaves IPv6 alone" "$SERVER_OUTER6"
 stop_client TERM
 
+# --- reload -----------------------------------------------------------------
+
+# wait_for_log <file> <pattern> <description>: the line must appear.
+wait_for_log() {
+    for _ in $(seq 1 40); do
+        if grep -q "$2" "$WORK/$1"; then
+            pass "$3"
+            return
+        fi
+        sleep 0.25
+    done
+    fail "$3: no line matching '$2' in $1"
+}
+
+# write_server_peers <peer sections>: rewrites the server's configuration.
+write_server_peers() {
+    cat >"$WORK/server.toml" <<EOF
+[interface]
+role        = "server"
+address     = "$SERVER_INNER/24"
+private_key = "server.key"
+listen      = "$SERVER_OUTER:$PORT"
+status_socket = "$WORK/server-status.sock"
+$1
+EOF
+}
+
+CLIENT_PEER="
+[[peer]]
+name        = \"client\"
+public_key  = \"client.pub\"
+allowed_ips = [\"$CLIENT_INNER/32\"]"
+OTHER_PEER="
+[[peer]]
+name        = \"other\"
+public_key  = \"other.pub\"
+allowed_ips = [\"10.210.0.9/32\"]"
+
+"$BINARY" keygen "$WORK/other.key" "$WORK/other.pub" >/dev/null
+
+write_client_config ""
+start_client
+wait_for_tunnel "the tunnel comes up before the reloads"
+
+# A second peer appears; the connected one must not notice.
+write_server_peers "$CLIENT_PEER$OTHER_PEER"
+kill -HUP "$SERVER_PID"
+wait_for_log server.log "reloaded: 1 added, 0 removed, 0 replaced, 0 renamed, 1 unchanged" \
+    "SIGHUP adds a peer to the running server"
+reaches "the connected peer keeps its session through a reload" "$SERVER_INNER"
+status_says server.toml "^peer       other .*, handshaking$" "the new peer is in the status report"
+
+# A configuration that is not valid changes nothing.
+write_server_peers "$CLIENT_PEER
+[[peer]]
+name        = \"other\"
+public_key  = \"other.pub\"
+allowed_ips = [\"$CLIENT_INNER/32\"]"
+kill -HUP "$SERVER_PID"
+wait_for_log server.log "reload failed; nothing was changed: peer\[1\].allowed_ips" \
+    "a reload with an invalid configuration is refused and says why"
+reaches "the tunnel is untouched by the refused reload" "$SERVER_INNER"
+
+# The connected peer is revoked.
+write_server_peers "$OTHER_PEER"
+kill -HUP "$SERVER_PID"
+wait_for_log server.log "reloaded: 0 added, 1 removed, 0 replaced, 0 renamed, 1 unchanged" \
+    "SIGHUP removes a peer from the running server"
+blocked "a removed peer is cut off at once" "$SERVER_INNER"
+
+# A client has nothing to reload, and SIGHUP must not end it.
+kill -HUP "$CLIENT_PID"
+wait_for_log client.log "reload ignored" "a client survives SIGHUP and says it changes nothing"
+kill -0 "$CLIENT_PID" || fail "the client died on SIGHUP"
+stop_client TERM
+
+# Enrolled again, it connects again. The other peer only gets a new name,
+# which also makes this reload's log line different from the first one.
+write_server_peers "$CLIENT_PEER${OTHER_PEER/\"other\"/\"spare\"}"
+kill -HUP "$SERVER_PID"
+wait_for_log server.log "reloaded: 1 added, 0 removed, 0 replaced, 1 renamed, 0 unchanged" \
+    "SIGHUP enrols the peer again and renames another"
+status_says server.toml "^peer       spare .*, handshaking$" "the renamed peer has its new name"
+start_client
+wait_for_tunnel "a peer that was added back connects"
+stop_client TERM
+
 # --- readiness notification -------------------------------------------------
 
 if command -v python3 >/dev/null; then
