@@ -111,14 +111,14 @@ impl From<KeyFileError> for InviteError {
     }
 }
 
-fn io_error(path: &Path) -> impl FnOnce(io::Error) -> InviteError + '_ {
+pub(crate) fn io_error(path: &Path) -> impl FnOnce(io::Error) -> InviteError + '_ {
     |source| InviteError::Io {
         path: path.to_owned(),
         source,
     }
 }
 
-fn refused(reason: impl Into<String>) -> InviteError {
+pub(crate) fn refused(reason: impl Into<String>) -> InviteError {
     InviteError::Refused(reason.into())
 }
 
@@ -516,13 +516,16 @@ pub fn create(
         )));
     }
 
-    let endpoint = match options.endpoint {
+    // What was said now, then what the server's file says, then the
+    // address it listens on if that is one a device could use.
+    let endpoint = match options.endpoint.or(server.endpoint) {
         Some(endpoint) => endpoint,
         None if !config.interface.listen.ip().is_unspecified() => config.interface.listen,
         None => {
             return Err(refused(format!(
                 "the server listens on {}, which is not an address a device can reach; say \
-                 where devices find the server, for example --endpoint 203.0.113.10:{}",
+                 where devices find the server, for example --endpoint 203.0.113.10:{}, or \
+                 set endpoint in the [server] section of its configuration",
                 config.interface.listen,
                 config.interface.listen.port()
             )));

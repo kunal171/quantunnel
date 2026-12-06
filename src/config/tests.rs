@@ -443,6 +443,53 @@ fn a_client_needs_exactly_one_peer() {
 }
 
 #[test]
+fn a_server_may_say_where_it_is_reached_and_that_it_passes_traffic_on() {
+    let plain = parse(SERVER).unwrap();
+
+    assert_eq!(server(&plain).endpoint, None);
+    assert!(!server(&plain).nat);
+
+    let config = parse(&format!(
+        "{SERVER}\n[server]\nendpoint = \"203.0.113.10:51820\"\nnat = true\n"
+    ))
+    .unwrap();
+
+    assert_eq!(
+        server(&config).endpoint,
+        Some(address("203.0.113.10:51820"))
+    );
+    assert!(server(&config).nat);
+
+    // Either key alone.
+    let config = parse(&format!("{SERVER}\n[server]\nnat = true\n")).unwrap();
+
+    assert_eq!(server(&config).endpoint, None);
+    assert!(server(&config).nat);
+
+    for (section, key) in [
+        ("endpoint = \"nowhere\"", "server.endpoint"),
+        ("endpoint = \"0.0.0.0:51820\"", "server.endpoint"),
+        ("endpoint = \"203.0.113.10:0\"", "server.endpoint"),
+    ] {
+        assert_eq!(
+            invalid_key(&format!("{SERVER}\n[server]\n{section}\n")),
+            key
+        );
+    }
+
+    // A misspelt key is an error, not a server that quietly does less.
+    assert!(parse(&format!("{SERVER}\n[server]\nnatt = true\n")).is_err());
+}
+
+#[test]
+fn a_client_rejects_the_server_section() {
+    assert_eq!(
+        invalid_key(&format!("{CLIENT}\n[server]\nnat = true\n")),
+        "server"
+    );
+}
+
+#[test]
 fn a_server_rejects_the_client_section() {
     assert_eq!(
         invalid_key(&format!("{SERVER}\n[client]\nfull_tunnel = true\n")),
@@ -547,6 +594,8 @@ fn a_configuration_built_in_code_is_validated_the_same_way() {
                 public_key: PathBuf::from("laptop.pub"),
                 allowed_ips: vec!["10.210.0.2/32".parse().unwrap()],
             }],
+            endpoint: None,
+            nat: false,
         }),
     };
 

@@ -5,65 +5,70 @@ This sets up a server and connects one device to it. Both need `quantunnel`
 
 ## 1. Set up the server
 
-Create the server's identity and a configuration with no devices yet:
+On the machine that will be the server, one command creates its keys and configuration and
+starts it as a service:
 
 ```bash
-sudo mkdir -p /etc/quantunnel && cd /etc/quantunnel
-sudo quantunnel keygen server.key server.pub
+sudo quantunnel server setup office --endpoint 203.0.113.10
 ```
 
-`/etc/quantunnel/office.toml`:
+`--endpoint` is the public address devices will use to reach this machine. On a rented machine
+it is the address the provider shows in its console; the machine itself usually has only a
+private one, and the command says so if you leave the option out.
 
-```toml
-[interface]
-role        = "server"
-address     = "10.210.0.1/24"
-private_key = "server.key"
-listen      = "0.0.0.0:51820"
+```text
+network    office
+config     /etc/quantunnel/office.toml
+identity   4b94556b…
+listens    UDP port 51820 on every address
+reached at 203.0.113.10:51820
+traffic    devices reach each other and, through this machine, the internet
+
+The server is running as quantunnel@office and starts with the machine.
 ```
 
-Start it:
-
-```bash
-sudo quantunnel up /etc/quantunnel/office.toml
-```
-
-Open UDP port 51820 in the host's firewall. To keep it running across reboots, see
-[Running as a service](systemd.md).
+It then lists what is left for you, which is only firewalls: the exact commands for a firewall
+on the machine itself if it found one, and a reminder to allow UDP port 51820 in the
+provider's console. See [Running a server](server.md) for what the command does and for
+rented machines.
 
 ## 2. Invite a device
 
-On the server, with the address devices will use to reach it:
+On the server:
 
 ```bash
-sudo quantunnel invite /etc/quantunnel/office.toml laptop --endpoint 203.0.113.10:51820
-sudo systemctl reload quantunnel@office      # or: sudo kill -HUP "$(pidof quantunnel)"
+sudo quantunnel invite office laptop --full-tunnel --dns 9.9.9.9 --kill-switch
 ```
 
 This writes `laptop.invite`. The device's address and keys have been chosen for you, and the
-server now knows the device.
+running server knows the device at once. The three options make it an ordinary VPN: all of the
+device's traffic goes through the server. Leave them out to reach only the network's own
+addresses.
 
 Send `laptop.invite` to the device over a channel you trust. **It contains the device's private
 key**, so treat it like a password.
 
 ## 3. Join from the device
 
+Install [the package](install.md), open **Quantunnel**, choose `laptop.invite` in its window,
+and click **Connect**. See [the application](app.md).
+
+Or from a terminal, without `sudo`:
+
 ```bash
-sudo quantunnel join laptop.invite
-sudo quantunnel up /etc/quantunnel/office.toml
+quantunnel net join laptop.invite
+quantunnel net connect office
 ping 10.210.0.1
 ```
 
-Delete `laptop.invite` on both machines once the device is connected.
-
-On a desktop, skip the terminal: install [the application](app.md), choose `laptop.invite` in
-its window, and click **Connect**. It uses [the daemon](daemon.md), which also gives you
-`quantunnel net connect` without `sudo`.
+Both use [the daemon](daemon.md), which keeps the connection across reboots. Delete
+`laptop.invite` on both machines once the device is connected.
 
 ## Next
 
-- Send *all* of a device's traffic through the tunnel: add `--full-tunnel` to the invite. See
-  [Inviting devices](invites.md) and [Full tunnel, DNS, and the kill switch](full-tunnel.md).
-- Let devices reach the internet through the server: [Running a server](server.md).
+- What the invite options do: [Inviting devices](invites.md) and
+  [Full tunnel, DNS, and the kill switch](full-tunnel.md).
+- Firewalls, rented machines, and what the server does to pass traffic on:
+  [Running a server](server.md).
 - Prefer to write the files yourself, or need a key the server has never seen? See
   [Doing it by hand](invites.md#doing-it-by-hand).

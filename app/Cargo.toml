@@ -1,6 +1,6 @@
 [package]
 name = "quantunnel-app"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2024"
 description = "The Quantunnel desktop application"
 license = "MIT OR Apache-2.0"

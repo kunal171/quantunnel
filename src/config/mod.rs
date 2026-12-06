@@ -151,6 +151,16 @@ pub struct RemoteServer {
 pub struct ServerConfig {
     /// Every peer allowed to connect.
     pub peers: Vec<PeerConfig>,
+    /// Where devices reach this server from outside, which is what an
+    /// invite tells them. Needed when it differs from `interface.listen`:
+    /// a server that listens on every address, or one behind an address
+    /// translation, as most rented machines are.
+    pub endpoint: Option<SocketAddr>,
+    /// Pass the peers' traffic on to other networks under the server's own
+    /// address, which is what a full tunnel needs from its server. The
+    /// server turns on IPv4 forwarding and installs the translation while
+    /// it runs.
+    pub nat: bool,
 }
 
 /// One client as a server sees it.
@@ -345,6 +355,10 @@ impl ServerConfig {
                 "interface.listen",
                 "a server needs a fixed port that clients can be given",
             ));
+        }
+
+        if let Some(endpoint) = self.endpoint {
+            validate_endpoint("server.endpoint", endpoint)?;
         }
 
         // No peers is a valid start: devices are invited, and a running

@@ -627,7 +627,7 @@ fn invite_and_join_produce_two_configurations_that_match() {
     ]);
 
     assert!(invited.contains("address    10.210.0.2/24"), "{invited}");
-    assert!(invited.contains("quantunnel join"), "{invited}");
+    assert!(invited.contains("quantunnel net join"), "{invited}");
     assert!(
         invited.contains("systemctl reload quantunnel@office"),
         "{invited}"
@@ -744,6 +744,136 @@ fn revoke_removes_an_invited_device() {
     assert!(report.contains("peer       phone"), "{report}");
     assert!(!directory.file("peers/laptop.pub").exists());
     assert!(fail(&["revoke", text(&server), "laptop"]).contains("no peer called"));
+}
+
+#[test]
+fn server_setup_writes_a_server_that_checks_and_invites_by_itself() {
+    let directory = TempDir::new();
+    let networks = directory.file("networks");
+    let printed = succeed(&[
+        "server",
+        "setup",
+        "home",
+        "--dir",
+        text(&networks),
+        "--endpoint",
+        "203.0.113.10",
+        "--port",
+        "4500",
+    ]);
+    let config = networks.join("home.toml");
+
+    for expected in [
+        "network    home",
+        "listens    UDP port 4500 on every address",
+        "reached at 203.0.113.10:4500",
+        "through this machine, the internet",
+        "allow UDP port 4500",
+        // Outside /etc/quantunnel nothing is started, and the name alone
+        // would not find the file.
+        &format!("Start it:  sudo quantunnel up {}", config.display()),
+        &format!(
+            "sudo quantunnel invite {} laptop --full-tunnel --dns 9.9.9.9 --kill-switch",
+            config.display()
+        ),
+    ] {
+        assert!(
+            printed.contains(expected),
+            "{expected:?} is not in:\n{printed}"
+        );
+    }
+
+    let report = succeed(&["check", text(&config)]);
+
+    assert!(report.contains("role       server"), "{report}");
+    assert!(report.contains("UDP 0.0.0.0:4500"), "{report}");
+    assert!(report.contains("reached at 203.0.113.10:4500"), "{report}");
+    assert!(
+        report.contains("traffic    passed on to other networks"),
+        "{report}"
+    );
+
+    // The invite needs no --endpoint, and the device gets the server's.
+    let invite = directory.file("laptop.invite");
+    let invited = succeed(&[
+        "invite",
+        text(&config),
+        "laptop",
+        "--full-tunnel",
+        "--dns",
+        "9.9.9.9",
+        "--kill-switch",
+        "--output",
+        text(&invite),
+    ]);
+
+    assert!(invited.contains("address    10.210.0.2/24"), "{invited}");
+
+    let device = directory.file("device");
+
+    succeed(&["join", text(&invite), "--dir", text(&device)]);
+
+    let joined = succeed(&["check", text(&device.join("home.toml"))]);
+
+    assert!(joined.contains("at 203.0.113.10:4500"), "{joined}");
+    assert!(joined.contains("full tunnel on"), "{joined}");
+
+    // A second setup never replaces the first.
+    let refused = fail(&[
+        "server",
+        "setup",
+        "home",
+        "--dir",
+        text(&networks),
+        "--endpoint",
+        "198.51.100.1",
+    ]);
+
+    assert!(refused.contains("already exists"), "{refused}");
+    assert!(succeed(&["check", text(&config)]).contains("203.0.113.10:4500"));
+}
+
+#[test]
+fn server_setup_says_what_it_needs_and_refuses_what_cannot_work() {
+    let directory = TempDir::new();
+    let networks = directory.file("networks");
+    let base = ["server", "setup", "home", "--dir", text(&networks)];
+    let setup = |extra: &[&'static str]| [&base[..], extra].concat();
+
+    for (extra, expected) in [
+        (
+            &["--endpoint", "somewhere"][..],
+            "is not an address such as",
+        ),
+        (&["--endpoint", "0.0.0.0"][..], "server.endpoint"),
+        (
+            &["--endpoint", "203.0.113.10", "--address", "10.0.0.0/24"][..],
+            "interface.address",
+        ),
+        (
+            &["--endpoint", "203.0.113.10", "--address", "ten"][..],
+            "is not an address with a prefix",
+        ),
+        (&["--endpoint", "203.0.113.10", "--port", "0"][..], "port 0"),
+    ] {
+        let printed = fail(&setup(extra));
+
+        assert!(printed.contains(expected), "{extra:?}: {printed}");
+        assert!(!networks.exists(), "{extra:?} left files behind");
+    }
+
+    // Without translation the server says so, and suggests a plain invite.
+    let printed = succeed(&setup(&["--endpoint", "203.0.113.10:51820", "--no-nat"]));
+
+    assert!(
+        printed.contains("devices reach this machine and each other"),
+        "{printed}"
+    );
+    assert!(!printed.contains("--full-tunnel"), "{printed}");
+    assert!(
+        succeed(&["check", text(&networks.join("home.toml"))])
+            .contains("traffic    between the peers and this host only")
+    );
 }
 
 /// A `quantunnel daemon` that is stopped when the test ends.

@@ -22,7 +22,9 @@ use crate::crypto::identity::{IdentityId, PrivateIdentity, PublicIdentity};
 use crate::net::cidr::Ipv4Cidr;
 use crate::net::full_tunnel::FullTunnelPlan;
 use crate::platform::linux::dns::InstalledDnsConfiguration;
-use crate::platform::linux::firewall::{InstalledIpv6Block, InstalledKillSwitch, KillSwitch};
+use crate::platform::linux::firewall::{
+    InstalledIpv6Block, InstalledKillSwitch, InstalledNat, KillSwitch, Nat,
+};
 use crate::platform::linux::route_discovery::discover_physical_route;
 use crate::platform::linux::routes::InstalledFullTunnelRoutes;
 use crate::platform::linux::tun::TunDevice;
@@ -379,9 +381,10 @@ async fn start(
             )
             .await
         }
-        RoleConfig::Server(_) => {
+        RoleConfig::Server(server) => {
             run_server(
                 &config.interface,
+                server.nat,
                 identity,
                 peers,
                 socket,
@@ -603,6 +606,7 @@ async fn run_client(
 
 async fn run_server(
     interface: &InterfaceConfig,
+    nat: bool,
     identity: Arc<PrivateIdentity>,
     peers: Vec<LoadedPeer>,
     socket: UdpSocket,
@@ -648,6 +652,28 @@ async fn run_server(
         roster.peers.len(),
         socket.local_addr()?,
     );
+
+    // After the interface exists, so that a server that cannot have one
+    // changes nothing else. Removed when this function returns, however it
+    // returns.
+    let mut nat = if nat {
+        let rules = Nat::new(&interface.name, interface.address.network())?;
+        let installed = InstalledNat::install(&rules)?;
+
+        log::info!(
+            "passing traffic from {} on to other networks under this host's address{}",
+            interface.address.network(),
+            if installed.enabled_forwarding() {
+                "; IPv4 forwarding turned on"
+            } else {
+                ""
+            }
+        );
+
+        Some(installed)
+    } else {
+        None
+    };
 
     // Shared by the event callback, the status report, and reloads, all of
     // which run on this one task; the lock is never held across a wait.
@@ -717,6 +743,11 @@ async fn run_server(
 
     reporter.stopping();
     log::info!("stopping");
+
+    if let Some(nat) = nat.as_mut() {
+        nat.remove()?;
+        log::info!("no longer passing traffic on");
+    }
 
     outcome.map_err(Into::into)
 }

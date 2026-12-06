@@ -21,6 +21,8 @@ INSTALLED_UNIT=/etc/systemd/system/quantunnel@.service
 CONFIG_DIR=/etc/quantunnel
 SOCKET="/run/quantunnel/$NAME.sock"
 DAEMON_UNIT=quantunnel-daemon.service
+SETUP_NAME=checksetup
+SETUP_UNIT="quantunnel@$SETUP_NAME.service"
 INSTALLED_DAEMON_UNIT=/etc/systemd/system/quantunnel-daemon.service
 DAEMON_SOCKET=/run/quantunnel-daemon/control.sock
 SCRATCH="$(mktemp -d)"
@@ -37,6 +39,7 @@ for path in "$INSTALLED_BINARY" "$INSTALLED_UNIT" "$INSTALLED_DAEMON_UNIT" "$CON
 done
 
 cleanup() {
+    systemctl disable --now "$SETUP_UNIT" 2>/dev/null || true
     systemctl stop "$DAEMON_UNIT" 2>/dev/null || true
     systemctl stop "$UNIT" 2>/dev/null || true
     rm -f "$INSTALLED_BINARY" "$INSTALLED_UNIT" "$INSTALLED_DAEMON_UNIT"
@@ -47,7 +50,7 @@ cleanup() {
     fi
     [ -z "$CREATED_GROUP" ] || groupdel quantunnel 2>/dev/null || true
     systemctl daemon-reload
-    systemctl reset-failed "$UNIT" "$DAEMON_UNIT" 2>/dev/null || true
+    systemctl reset-failed "$UNIT" "$DAEMON_UNIT" "$SETUP_UNIT" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -307,6 +310,66 @@ pass "the unit stops cleanly"
 ip link show qtuncheck >/dev/null 2>&1 && fail "the tunnel interface outlived the service"
 [ ! -e "$SOCKET" ] || fail "the status socket outlived the service"
 pass "nothing is left behind"
+
+# --- a server set up in one command ------------------------------------------
+
+# What a person runs on a new machine: one command, and a running service
+# that passes traffic on, from behind the unit's sandbox.
+forwarding_before="$(cat /proc/sys/net/ipv4/ip_forward)"
+echo 0 >/proc/sys/net/ipv4/ip_forward
+
+printed="$(quantunnel server setup "$SETUP_NAME" --endpoint 127.0.0.1 --port 51878 \
+    --address 10.214.77.1/24)" || fail "quantunnel server setup failed"
+[[ "$printed" == *"The server is running as quantunnel@$SETUP_NAME"* ]] ||
+    fail "server setup did not start the service: $printed"
+[ "$(systemctl is-active "$SETUP_UNIT")" = active ] || {
+    journalctl -u "$SETUP_UNIT" --no-pager -n 30 >&2 || true
+    fail "the server that was set up is not running"
+}
+[ "$(systemctl is-enabled "$SETUP_UNIT")" = enabled ] ||
+    fail "the server that was set up does not start with the machine"
+pass "server setup leaves a running, enabled service"
+
+[ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ] || {
+    journalctl -u "$SETUP_UNIT" --no-pager -n 30 >&2 || true
+    fail "the sandboxed server did not turn forwarding on"
+}
+nft list table ip quantunnel_nat >/dev/null 2>&1 ||
+    fail "the sandboxed server did not install its translation"
+pass "the server passes traffic on from behind its sandbox"
+
+quantunnel status "$CONFIG_DIR/$SETUP_NAME.toml" | grep -q "^role       server$" ||
+    fail "the server that was set up does not answer status requests"
+pass "its status socket is where the sandbox lets it be"
+
+# A device is added by the network's name alone, and the running server
+# learns of it without anyone reloading it.
+invited="$(quantunnel invite "$SETUP_NAME" phone --output "$SCRATCH/phone.invite")" ||
+    fail "inviting by name failed"
+[[ "$invited" == *"knows the device now"* ]] || fail "invite did not reload the server: $invited"
+known=
+for _ in $(seq 1 20); do
+    if quantunnel status "$CONFIG_DIR/$SETUP_NAME.toml" | grep -q "^peer       phone "; then
+        known=yes
+        break
+    fi
+    sleep 0.25
+done
+[ -n "$known" ] || fail "the running server does not know the invited device"
+pass "invite by name reloads the running server"
+
+revoked="$(quantunnel revoke "$SETUP_NAME" phone)" || fail "revoking by name failed"
+[[ "$revoked" == *"has cut it off"* ]] || fail "revoke did not reload the server: $revoked"
+pass "revoke by name reloads it too"
+
+systemctl disable --now "$SETUP_UNIT" 2>/dev/null
+[ "$(systemctl is-active "$SETUP_UNIT" || true)" = inactive ] ||
+    fail "the server that was set up is $(systemctl is-active "$SETUP_UNIT" || true) after stop"
+! nft list table ip quantunnel_nat >/dev/null 2>&1 ||
+    fail "the stopped server left its translation behind"
+[ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ] || fail "the stopped server left forwarding on"
+echo "$forwarding_before" >/proc/sys/net/ipv4/ip_forward
+pass "stopping it removes the translation and turns forwarding off again"
 
 trap - ERR
 echo "all $CHECKS checks passed"

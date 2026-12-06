@@ -14,6 +14,12 @@ private_key = "server.key"
 listen      = "0.0.0.0:51820"
 # status_socket = "/run/quantunnel/qtun0.sock"   # optional; lets `quantunnel status` ask the tunnel
 
+# Both optional. `quantunnel server setup` writes them.
+#
+# [server]
+# endpoint = "203.0.113.10:51820"   # where devices reach this server; invites carry it
+# nat      = true                   # pass devices' traffic on to the internet
+
 [[peer]]
 name        = "laptop"
 public_key  = "peers/laptop.pub"

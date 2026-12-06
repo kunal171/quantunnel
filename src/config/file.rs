@@ -23,6 +23,15 @@ struct RawFile {
     /// One `[peer]` table or any number of `[[peer]]` tables.
     peer: Option<toml::Value>,
     client: Option<RawClient>,
+    server: Option<RawServer>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawServer {
+    endpoint: Option<String>,
+    #[serde(default)]
+    nat: bool,
 }
 
 #[derive(Deserialize)]
@@ -145,8 +154,16 @@ fn parse_peer(prefix: &str, raw: RawPeer, base: &Path) -> Result<ParsedPeer, Con
 fn client_role(
     peers: Vec<RawPeer>,
     client: Option<RawClient>,
+    server: Option<&RawServer>,
     base: &Path,
 ) -> Result<RoleConfig, ConfigError> {
+    if server.is_some() {
+        return Err(ConfigError::invalid(
+            "server",
+            "this section is only valid when interface.role is \"server\"",
+        ));
+    }
+
     let mut peers = peers.into_iter();
     let (Some(raw), None) = (peers.next(), peers.next()) else {
         return Err(ConfigError::invalid(
@@ -188,6 +205,7 @@ fn client_role(
 fn server_role(
     peers: Vec<RawPeer>,
     client: Option<RawClient>,
+    server: Option<RawServer>,
     base: &Path,
 ) -> Result<RoleConfig, ConfigError> {
     if client.is_some() {
@@ -225,7 +243,26 @@ fn server_role(
         })
         .collect::<Result<_, ConfigError>>()?;
 
-    Ok(RoleConfig::Server(ServerConfig { peers }))
+    let server = server.unwrap_or(RawServer {
+        endpoint: None,
+        nat: false,
+    });
+    let endpoint = server
+        .endpoint
+        .map(|text| {
+            parse(
+                "server.endpoint",
+                &text,
+                "an address and port such as 203.0.113.10:51820",
+            )
+        })
+        .transpose()?;
+
+    Ok(RoleConfig::Server(ServerConfig {
+        peers,
+        endpoint,
+        nat: server.nat,
+    }))
 }
 
 impl Config {
@@ -238,8 +275,8 @@ impl Config {
             toml::from_str(text).map_err(|error| ConfigError::Syntax(error.to_string()))?;
         let peers = raw_peers(raw.peer)?;
         let role = match raw.interface.role.as_str() {
-            "client" => client_role(peers, raw.client, base)?,
-            "server" => server_role(peers, raw.client, base)?,
+            "client" => client_role(peers, raw.client, raw.server.as_ref(), base)?,
+            "server" => server_role(peers, raw.client, raw.server, base)?,
             other => {
                 return Err(ConfigError::invalid(
                     "interface.role",

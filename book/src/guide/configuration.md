@@ -33,6 +33,15 @@ A client has exactly one peer, its server. A server has one `[[peer]]` block per
 A server is not told where its peers are. It learns each peer's address when the peer connects
 and follows it when it moves.
 
+## `[server]`
+
+Only for a server, and optional.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `endpoint` | none | The address and port devices reach this server at from outside. [`quantunnel invite`](invites.md) puts it in every invite, so it need not be said each time. Needed when it is not the address in `listen`: a server that listens on every address, or one whose public address is translated by its provider. |
+| `nat` | `false` | Pass the peers' traffic on to other networks under the server's own address, which is what a device with `full_tunnel` needs from its server. While it runs, the server turns on IPv4 forwarding and installs the translation; see [Running a server](server.md#letting-clients-reach-each-other-and-the-internet). |
+
 ## `[client]`
 
 Only valid when `role = "client"`. Every key is optional.

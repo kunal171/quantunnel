@@ -368,10 +368,18 @@ pub struct StatusSocket {
 
 impl StatusSocket {
     /// Binds `path`, replacing a stale socket but never any other kind of
-    /// file.
+    /// file. The directory is created if it is missing, as `/run/quantunnel`
+    /// is when the tunnel is started by hand instead of as a service.
     ///
     /// Must be called inside a `tokio` runtime.
     pub fn bind(path: &Path) -> io::Result<Self> {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent)?;
+        }
+
         let listener = bind_listener(path, SOCKET_MODE, None)?;
 
         Ok(Self {

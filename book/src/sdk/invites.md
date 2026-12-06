@@ -49,3 +49,19 @@ An invite's text contains the device's private identity. `to_text` returns a str
 itself when dropped, but whatever you write it to does not. Whoever can read an invite can
 connect as that device until it is revoked, so carry it over a channel that is at least as
 trusted as the network it gives access to, and let it expire in your own system.
+
+## Creating the server itself
+
+`quantunnel::setup` is what `quantunnel server setup` uses, without the parts that belong to
+one machine:
+
+- `setup::create_server(&ServerSetup)` writes a new server's key pair and configuration file,
+  and refuses to touch a network that exists. A `ServerSetup` is a plain value: directory,
+  name, tunnel address, port, public endpoint, and whether to pass traffic on.
+- `setup::reachable_address()` is the machine's own address if devices elsewhere could reach
+  it, found without sending anything; `setup::is_public` is the test it applies.
+- `setup::HostFirewall::commands` are the commands that open a firewall for a server.
+
+The endpoint lands in the configuration's `[server]` section, so `invite::create` needs no
+endpoint afterwards. A program that manages servers for people calls `create_server` once and
+`invite::create` per device, and never writes a file by hand.
