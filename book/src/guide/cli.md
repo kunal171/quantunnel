@@ -23,6 +23,7 @@ quantunnel kill-switch off
 | `revoke` | Removes a device from a server's configuration | write access to the configuration |
 | `daemon` | Runs the service that connects this device's networks on request. See [The daemon](daemon.md). | yes |
 | `net …` | Asks the daemon to list, join, connect, disconnect, or leave networks | no: membership of the daemon's group |
+| `quantunnel-app` | A separate program: [the desktop application](app.md) | no |
 | `check` | Validates a configuration and every key file it names, and prints a summary | no |
 | `up` | Runs the tunnel until `SIGINT` or `SIGTERM`, then undoes every system change | yes |
 | `status` | Asks the running tunnel described by the file what it is doing, through its `status_socket`; `--json` prints the report as JSON | the socket's owner |

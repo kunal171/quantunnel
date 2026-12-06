@@ -56,8 +56,9 @@ ping 10.210.0.1
 
 Delete `laptop.invite` on both machines once the device is connected.
 
-To connect and disconnect without `sudo`, and for desktop applications, run
-[the daemon](daemon.md) on the device instead of `quantunnel up`.
+On a desktop, skip the terminal: install [the application](app.md), choose `laptop.invite` in
+its window, and click **Connect**. It uses [the daemon](daemon.md), which also gives you
+`quantunnel net connect` without `sudo`.
 
 ## Next
 

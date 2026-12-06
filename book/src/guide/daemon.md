@@ -11,12 +11,13 @@ quantunnel net list
 quantunnel net disconnect
 ```
 
-None of these need `sudo`. It is also what a desktop application talks to; see
-[The daemon and its protocol](../sdk/daemon.md) to build one.
+None of these need `sudo`. It is also what [the desktop application](app.md) talks to; see
+[The daemon and its protocol](../sdk/daemon.md) to build your own.
 
 ## Install it
 
-From the release archive, or from `packaging/` in the repository:
+[The installer](install.md) does all of this. By hand, from the release archive or from
+`packaging/` in the repository:
 
 ```bash
 sudo install -m 0644 sysusers.d/quantunnel.conf /etc/sysusers.d/
