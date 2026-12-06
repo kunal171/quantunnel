@@ -21,7 +21,7 @@ guide, or go straight to the
   added and removed while the server runs.
 - **Invites**: one command on the server and one on the device adds it to the network.
 - **A desktop application**: install the `.deb`, choose an invite file, click Connect. The
-  connection comes back by itself after a reboot.
+  connection comes back by itself after a reboot, and whenever it stops.
 - **No root to connect**: a daemon holds the privileges; `quantunnel net connect office`, or
   your own application over its socket, does the rest.
 - **Full tunnel**: all IPv4 and DNS through the tunnel, IPv6 blocked.
@@ -63,7 +63,7 @@ with the unit in [`packaging/systemd/`](packaging/systemd/).
 ## Use it as a library
 
 ```toml
-quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.10.0", default-features = false }
+quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.11.0", default-features = false }
 ```
 
 | Level | You provide | Guide |

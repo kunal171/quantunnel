@@ -10,7 +10,8 @@
 - Replay protection for traffic, and a handshake in which nothing is trusted before it is
   proven.
 - With the kill switch, no traffic leaves outside the tunnel while it reconnects or after the
-  client dies. IPv6 is blocked in every full tunnel.
+  client dies, including while the daemon starts a stopped tunnel again. IPv6 is blocked in
+  every full tunnel.
 
 ## What it does not provide
 

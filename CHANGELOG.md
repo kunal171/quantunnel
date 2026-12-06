@@ -4,6 +4,35 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.11.0
+
+### Added
+
+- The daemon starts again a tunnel that ends by itself, after one second, then two, four, and
+  so on up to a minute between attempts, until it works or someone disconnects. The network
+  shows as `reconnecting` with the reason meanwhile, in `quantunnel net list`, in
+  `quantunnel net status`, and in the application.
+- `Manager::attention` and `Manager::tend` for programs that drive a manager themselves,
+  `Manager::retrying`, `Manager::with_retry_pauses`, and `Manager::with_release` with the
+  `Release` type.
+
+### Changed
+
+- A network being reconnected is still the one in use: connecting another, or leaving it, is
+  refused until it is disconnected. `connect` on it makes the next attempt at once.
+- A network whose tunnel ended by itself is `reconnecting`, not `failed`. `failed` now means
+  only that a connection someone asked for could not start. A restored connection that cannot
+  start is tried again too, instead of waiting for the next start of the daemon.
+- `disconnect` removes the kill switch that a failed tunnel left in place, and so does a
+  connection that was asked for and could not start. Before, the device stayed closed until
+  `quantunnel kill-switch off`.
+
+### Fixed
+
+- A tunnel whose interface was deleted went on running and reported itself connected while
+  carrying nothing. It now ends with "the interface … was removed"; under the daemon and
+  under `quantunnel@.service` it is then started again.
+
 ## 0.10.0
 
 ### Added

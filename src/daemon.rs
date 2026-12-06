@@ -18,6 +18,11 @@
 //!   client side of it.
 //! - `run` is the whole service, which is what `quantunnel daemon` calls.
 //!
+//! A network that was connected stays wanted until someone disconnects it.
+//! A tunnel that ends by itself is started again, after a pause that grows
+//! with each failure; `Manager::attention` and `Manager::tend` are how a
+//! program that drives a manager itself keeps that going.
+//!
 //! Whoever may connect to the socket may choose which of this device's
 //! networks carries its traffic, and may join new ones. By default that is
 //! the socket's owner only; `ControlSocket::bind` can open it to one group.
@@ -33,10 +38,12 @@ use tokio::io::AsyncReadExt;
 use tokio::net::UnixStream;
 use tokio::sync::oneshot;
 use tokio::task::{JoinError, JoinHandle};
+use tokio::time::Instant;
 use zeroize::Zeroize;
 
 use crate::config::{Config, RoleConfig};
 use crate::invite::{self, Invite, JoinedFiles, validate_name};
+use crate::platform::linux::firewall::remove_kill_switch;
 use crate::runtime::{self, StatusReport};
 
 mod control;
@@ -61,6 +68,14 @@ const STARTUP_WAIT: Duration = Duration::from_millis(300);
 /// How long a tunnel may take to undo its routes and rules when asked to
 /// stop.
 const STOP_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long the manager waits before starting again a tunnel that ended by
+/// itself. Each further failure doubles the pause, up to [`LONGEST_RETRY`].
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+
+/// The longest pause between two attempts, and how long a tunnel must have
+/// run for its next failure to count as the first.
+const LONGEST_RETRY: Duration = Duration::from_secs(60);
 
 /// How long a running tunnel may take to answer on its status socket.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(1);
@@ -214,13 +229,55 @@ pub struct NetworkInfo {
 pub type Launcher =
     Box<dyn FnMut(Config, oneshot::Receiver<()>) -> JoinHandle<Result<(), String>> + Send + Sync>;
 
+/// Undoes what a tunnel that failed leaves behind on purpose, and says
+/// whether there was anything.
+///
+/// A tunnel with a kill switch keeps it when it ends with an error, so that
+/// the host does not fall back to the open network while the manager tries
+/// again. Once the person disconnects, nothing should be blocked any more:
+/// that is when the manager calls this.
+pub type Release = Box<dyn FnMut() -> Result<bool, String> + Send + Sync>;
+
 /// The tunnel that is running now.
 struct Active {
     network: String,
     /// Taken when the tunnel has been asked to stop.
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<Result<(), String>>,
+    /// How the task ended, once [`Manager::attention`] has seen it end. The
+    /// task must not be awaited again after that.
+    ended: Option<Result<Result<(), String>, JoinError>>,
     status_socket: Option<PathBuf>,
+    started: Instant,
+    /// How many attempts in a row had failed before this one.
+    failed_before: u32,
+}
+
+/// A network that should be connected and is waiting for its next attempt.
+struct Retry {
+    network: String,
+    /// How many attempts in a row have failed.
+    failed: u32,
+    due: Instant,
+    /// Why the last attempt ended.
+    reason: String,
+}
+
+/// Why a tunnel could not be started.
+enum StartError {
+    /// The network is not one this device has joined, so trying again
+    /// would not help.
+    Gone(String),
+    /// Anything else: it may work the next time.
+    Failed(String),
+}
+
+impl StartError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Gone(message) | Self::Failed(message) => message,
+        }
+    }
 }
 
 /// What a file in the daemon's directory turned out to be.
@@ -244,6 +301,11 @@ pub struct Manager {
     failures: BTreeMap<String, String>,
     /// Where the network to connect again at the next start is recorded.
     state: Option<PathBuf>,
+    /// The network whose tunnel ended by itself and is to be started again.
+    retry: Option<Retry>,
+    /// The first and the longest pause before starting a tunnel again.
+    pauses: (Duration, Duration),
+    release: Option<Release>,
 }
 
 /// What a manager keeps between runs.
@@ -320,7 +382,51 @@ impl Manager {
             active: None,
             failures: BTreeMap::new(),
             state: None,
+            retry: None,
+            pauses: (FIRST_RETRY, LONGEST_RETRY),
+            release: None,
         }
+    }
+
+    /// Gives the manager the means to undo what a failed tunnel leaves
+    /// behind. It is called when a network that is not running stops being
+    /// wanted: after a disconnect, after a connection the person asked for
+    /// could not start, and when a network being reconnected is gone.
+    ///
+    /// [`Manager::linux`] removes the kill switch this way.
+    #[must_use]
+    pub fn with_release(mut self, release: Release) -> Self {
+        self.release = Some(release);
+        self
+    }
+
+    /// Opens the host again after a tunnel that failed. What goes wrong is
+    /// logged: the request it follows has been carried out.
+    fn release(&mut self) {
+        let Some(release) = &mut self.release else {
+            return;
+        };
+
+        match release() {
+            Ok(true) => log::info!("removed what the failed tunnel had left in place"),
+            Ok(false) => {}
+            Err(error) => log::error!(
+                "could not undo what the failed tunnel left in place: {error}; \
+                 `quantunnel kill-switch off` removes a kill switch"
+            ),
+        }
+    }
+
+    /// Changes how long the manager waits before starting again a tunnel
+    /// that ended by itself: `first` after the first failure, doubling with
+    /// each one after it, and never more than `longest`. A tunnel that ran
+    /// for `longest` before it ended starts from `first` again.
+    ///
+    /// The default is one second and one minute.
+    #[must_use]
+    pub fn with_retry_pauses(mut self, first: Duration, longest: Duration) -> Self {
+        self.pauses = (first, longest.max(first));
+        self
     }
 
     /// Makes the manager remember, in the file at `path`, the network that
@@ -342,7 +448,8 @@ impl Manager {
     ///
     /// Call it once, before serving requests. A network that has been left
     /// in the meantime is forgotten; one that cannot start is reported in
-    /// the log and shown as failed, and stays remembered.
+    /// the log, stays remembered, and is tried again like a tunnel that
+    /// ended by itself.
     pub async fn restore(&mut self) -> Option<String> {
         let network = self.remembered()?;
 
@@ -356,17 +463,18 @@ impl Manager {
             return None;
         }
 
-        match self.connect(&network).await {
-            Ok(_) => {
+        match self.start(&network, 0).await {
+            Ok(()) => {
                 log::info!("{network} was connected before; connecting it again");
 
                 Some(network)
             }
             Err(error) => {
-                log::error!("{network} was connected before: {error}");
+                let reason = error.into_message();
 
-                // `connect` records only tunnels that started.
-                self.failures.entry(network).or_insert(error);
+                log::error!("{network} was connected before: {reason}");
+                self.failures.remove(&network);
+                self.schedule(network, 0, reason);
 
                 None
             }
@@ -443,11 +551,101 @@ impl Manager {
                 })
             }),
         )
+        .with_release(Box::new(|| {
+            remove_kill_switch().map_err(|error| error.to_string())
+        }))
     }
 
     /// The name of the network that is connected or connecting.
     pub fn active(&self) -> Option<&str> {
         self.active.as_ref().map(|active| active.network.as_str())
+    }
+
+    /// The name of the network whose tunnel ended by itself and is waiting
+    /// to be started again.
+    pub fn retrying(&self) -> Option<&str> {
+        self.retry.as_ref().map(|retry| retry.network.as_str())
+    }
+
+    /// Completes when [`Manager::tend`] has something to do: the tunnel has
+    /// ended by itself, or it is time to start one again. Until then it
+    /// waits, for ever if nothing is connected.
+    ///
+    /// Dropping it loses nothing. [`ControlSocket::serve`] does this for
+    /// the managers it serves; a program that drives a manager directly
+    /// runs it beside its own work:
+    ///
+    /// ```no_run
+    /// # async fn example(mut manager: quantunnel::daemon::Manager) {
+    /// loop {
+    ///     manager.attention().await;
+    ///     manager.tend().await;
+    /// }
+    /// # }
+    /// ```
+    pub async fn attention(&mut self) {
+        if let Some(active) = &mut self.active {
+            if active.ended.is_none() {
+                // Kept, because a task's result can be taken only once.
+                active.ended = Some((&mut active.task).await);
+            }
+        } else if let Some(retry) = &self.retry {
+            tokio::time::sleep_until(retry.due).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// Notices a tunnel that ended by itself and starts one again when it
+    /// is time. Cheap when there is nothing to do.
+    pub async fn tend(&mut self) {
+        self.reap().await;
+
+        if self.active.is_some()
+            || self
+                .retry
+                .as_ref()
+                .is_none_or(|retry| Instant::now() < retry.due)
+        {
+            return;
+        }
+
+        let Some(retry) = self.retry.take() else {
+            return;
+        };
+
+        match self.start(&retry.network, retry.failed).await {
+            Ok(()) => log::info!("connecting {} again", retry.network),
+            Err(StartError::Gone(reason)) => {
+                log::warn!("no longer trying to connect {}: {reason}", retry.network);
+                self.remember(None);
+                self.release();
+            }
+            Err(StartError::Failed(reason)) => {
+                log::warn!("could not connect {} again: {reason}", retry.network);
+                self.schedule(retry.network, retry.failed, reason);
+            }
+        }
+    }
+
+    /// Plans the next attempt for `network`, whose last one ended with
+    /// `reason` after `failed_before` failures in a row.
+    fn schedule(&mut self, network: String, failed_before: u32, reason: String) {
+        let (first, longest) = self.pauses;
+        let pause = first
+            .checked_mul(2_u32.saturating_pow(failed_before))
+            .map_or(longest, |pause| pause.min(longest));
+
+        log::info!("trying {network} again in {:.1} s", pause.as_secs_f64());
+
+        // The plan says more than the last failure does.
+        self.failures.remove(&network);
+        self.retry = Some(Retry {
+            network,
+            failed: failed_before.saturating_add(1),
+            due: Instant::now() + pause,
+            reason,
+        });
     }
 
     /// Carries out one request. Never fails: what went wrong is a
@@ -463,7 +661,25 @@ impl Manager {
                 // Forgotten first: whatever stopping the tunnel reports,
                 // the person no longer wants it back.
                 self.remember(None);
-                self.disconnect().await
+
+                let stopped = self.disconnect().await;
+                let retry = self.retry.take();
+
+                // A tunnel that stopped when asked has undone everything.
+                // One that failed earlier, or did not stop, may have left
+                // its kill switch, and the person wants to be off it.
+                if retry.is_some() || stopped.is_err() {
+                    self.release();
+                }
+
+                // A tunnel that was waiting to be started again is as
+                // disconnected as one that was running.
+                match (stopped, retry) {
+                    (Ok(Response::Done { network: None }), Some(retry)) => Ok(Response::Done {
+                        network: Some(retry.network),
+                    }),
+                    (stopped, _) => stopped,
+                }
             }
             Request::Join { mut invite } => {
                 let result = self.join(&invite);
@@ -486,24 +702,34 @@ impl Manager {
         if let Err(error) = self.disconnect().await {
             log::error!("{error}");
         }
+
+        self.retry = None;
     }
 
-    /// Notices a tunnel that ended without being asked to.
+    /// Notices a tunnel that ended without being asked to, and plans to
+    /// start it again: it was connected and nobody has disconnected it.
     async fn reap(&mut self) {
         let Some(active) = &mut self.active else {
             return;
         };
-
-        if !active.task.is_finished() {
-            return;
-        }
-
-        let reason = outcome((&mut active.task).await);
+        let ended = match active.ended.take() {
+            Some(ended) => ended,
+            None if active.task.is_finished() => (&mut active.task).await,
+            None => return,
+        };
+        let reason = outcome(ended);
 
         log::warn!("{} is no longer connected: {reason}", active.network);
 
         if let Some(active) = self.active.take() {
-            self.failures.insert(active.network, reason);
+            // A tunnel that held for a while has earned a prompt attempt.
+            let failed_before = if active.started.elapsed() >= self.pauses.1 {
+                0
+            } else {
+                active.failed_before
+            };
+
+            self.schedule(active.network, failed_before, reason);
         }
     }
 
@@ -558,6 +784,11 @@ impl Manager {
 
                 if let Some(state) = running {
                     info.state = state;
+                } else if let Some(retry) =
+                    self.retry.as_ref().filter(|retry| retry.network == network)
+                {
+                    info.state = NetworkState::Reconnecting;
+                    info.error = Some(retry.reason.clone());
                 } else if let Some(error) = self.failures.get(network) {
                     info.state = NetworkState::Failed;
                     info.error = Some(error.clone());
@@ -616,8 +847,15 @@ impl Manager {
         self.reap().await;
 
         let Some(network) = self.active().map(str::to_owned) else {
+            // Between two attempts there is no tunnel to report, and the
+            // network is still the one this device is on.
+            let network = self.retrying().and_then(|network| {
+                self.find(network)
+                    .and_then(|found| self.describe(network, &found, None))
+            });
+
             return Response::Status {
-                network: None,
+                network,
                 report: None,
             };
         };
@@ -649,19 +887,63 @@ impl Manager {
             ));
         }
 
+        // Asking for the network that is waiting for its next attempt is
+        // asking for that attempt now.
+        let failed_before = match &self.retry {
+            Some(retry) if retry.network == network => retry.failed,
+            Some(retry) => {
+                return Err(format!(
+                    "{} is being reconnected; disconnect it before connecting {network}",
+                    retry.network
+                ));
+            }
+            None => 0,
+        };
+
+        match self.start(network, failed_before).await {
+            Ok(()) => {
+                self.retry = None;
+                log::info!("connecting {network}");
+                self.remember(Some(network));
+
+                Ok(Response::Done {
+                    network: Some(network.to_owned()),
+                })
+            }
+            Err(error) => {
+                let reason = error.into_message();
+
+                if let Some(retry) = &mut self.retry {
+                    // Still wanted, so it is still tried; `start` has
+                    // recorded a failure that would hide that.
+                    self.failures.remove(network);
+                    retry.reason.clone_from(&reason);
+                } else {
+                    // Not connected, so nothing may stay blocked.
+                    self.release();
+                }
+
+                Err(reason)
+            }
+        }
+    }
+
+    /// Starts the tunnel of `network`, which must not be running, and waits
+    /// just long enough to catch one that fails at once.
+    async fn start(&mut self, network: &str, failed_before: u32) -> Result<(), StartError> {
         let mut config = match self.find(network) {
             Some(Found::Client(config)) => *config,
-            Some(Found::Invalid(error)) => return Err(error),
+            Some(Found::Invalid(error)) => return Err(StartError::Failed(error)),
             Some(Found::Server) | None => {
-                return Err(format!(
+                return Err(StartError::Gone(format!(
                     "this device has not joined a network called {network:?}"
-                ));
+                )));
             }
         };
 
         // Found now, and not a moment later inside a task: a key file that
         // is missing or has the wrong mode is the commonest mistake.
-        runtime::load_keys(&config).map_err(|error| error.to_string())?;
+        runtime::load_keys(&config).map_err(|error| StartError::Failed(error.to_string()))?;
 
         // The tunnel's status socket is how its state is known.
         let _ = std::fs::create_dir_all(&self.runtime_directory);
@@ -681,7 +963,10 @@ impl Manager {
             network: network.to_owned(),
             stop: Some(stop),
             task,
+            ended: None,
             status_socket: Some(status_socket),
+            started: Instant::now(),
+            failed_before,
         });
 
         if let Ok(ended) = tokio::time::timeout(STARTUP_WAIT, &mut active.task).await {
@@ -690,15 +975,12 @@ impl Manager {
             self.active = None;
             self.failures.insert(network.to_owned(), reason.clone());
 
-            return Err(format!("could not connect {network}: {reason}"));
+            return Err(StartError::Failed(format!(
+                "could not connect {network}: {reason}"
+            )));
         }
 
-        log::info!("connecting {network}");
-        self.remember(Some(network));
-
-        Ok(Response::Done {
-            network: Some(network.to_owned()),
-        })
+        Ok(())
     }
 
     async fn disconnect(&mut self) -> Result<Response, String> {
@@ -761,6 +1043,12 @@ impl Manager {
         if self.active() == Some(network) {
             return Err(format!(
                 "{network} is connected; disconnect it before leaving it"
+            ));
+        }
+
+        if self.retrying() == Some(network) {
+            return Err(format!(
+                "{network} is being reconnected; disconnect it before leaving it"
             ));
         }
 

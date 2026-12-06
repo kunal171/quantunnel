@@ -48,7 +48,7 @@ A network is:
 | `endpoint` | string | The server's address; absent when `invalid` |
 | `full_tunnel` | boolean | |
 | `kill_switch` | boolean | |
-| `error` | string | Present when `failed` or `invalid` |
+| `error` | string | Present when `failed` or `invalid`, and when `reconnecting` because the tunnel ended and is being started again |
 
 `report` in a status answer is the tunnel's own
 [status report](../guide/status.md): the peer's state, its traffic counters, and how long ago
@@ -102,8 +102,36 @@ until its routes and firewall rules are gone.
 `Manager::restore` connects it again after a restart. A `Request::Disconnect` forgets it;
 `Manager::shutdown` does not, which is the difference between the person's wish and a reboot.
 
-`daemon::run` is all of it together: the manager, the socket, restoring, readiness and
-watchdog reports to `systemd`, and a clean stop.
+### Staying connected
+
+A network that was connected stays wanted until a `Request::Disconnect`. When its tunnel ends
+by itself, the manager starts it again: after one second, then two, four, and so on up to a
+minute, starting over once a tunnel has held for a minute. `Manager::with_retry_pauses(first,
+longest)` changes the two numbers.
+
+The manager has no task of its own, so something has to give it the chance.
+`ControlSocket::serve` does, between requests. If you drive a manager yourself, run this
+beside your own work:
+
+```rust,ignore
+loop {
+    manager.attention().await; // the tunnel ended, or it is time to try again
+    manager.tend().await;      // notice it, or start it
+}
+```
+
+`attention` can be dropped at any point, so it fits in a `select!` with whatever else you
+wait for. `Manager::retrying` names the network that is waiting for its next attempt; in the
+list it is `reconnecting`, with the reason in `error`.
+
+A tunnel with a kill switch leaves it in place when it ends with an error. That is what keeps
+the device closed between attempts. `Manager::with_release` gives the manager the function
+that removes it, which it calls once the network is no longer wanted: on disconnect, when a
+connection that was asked for could not start, and when the network has been removed.
+`Manager::linux` sets it up.
+
+`daemon::run` is all of it together: the manager, the socket, restoring, reconnecting,
+readiness and watchdog reports to `systemd`, and a clean stop.
 
 Run the whole example with `cargo run --example daemon_control`.
 

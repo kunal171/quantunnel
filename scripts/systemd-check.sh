@@ -240,15 +240,38 @@ connected="$(as_member quantunnel net connect checkclient)" ||
 ip link show qtun0 >/dev/null 2>&1 || fail "the daemon's tunnel interface is missing"
 pass "the daemon connects from behind its sandbox"
 
-listed="$(as_member quantunnel net list)"
-[[ "$listed" == checkclient*connected* ]] || fail "unexpected list: $listed"
+# "disconnected" must not pass for "connected".
+is_connected() {
+    [[ "$(as_member quantunnel net list 2>/dev/null)" =~ ^checkclient\ +connected\  ]]
+}
+
+is_connected || fail "unexpected list: $(as_member quantunnel net list)"
 pass "the member sees the network as connected"
+
+# A tunnel that ends by itself is started again by the daemon, from behind
+# its sandbox, without anybody asking.
+ip link delete qtun0 || fail "could not delete the tunnel's interface"
+again=
+for _ in $(seq 1 60); do
+    if journalctl -u "$DAEMON_UNIT" --no-pager -n 200 | grep -q "connecting checkclient again" &&
+        is_connected; then
+        again=yes
+        break
+    fi
+    sleep 0.25
+done
+[ -n "$again" ] || {
+    journalctl -u "$DAEMON_UNIT" --no-pager -n 40 >&2 || true
+    fail "the daemon did not start again a tunnel whose interface was deleted"
+}
+ip link show qtun0 >/dev/null 2>&1 || fail "the tunnel that was started again has no interface"
+pass "the daemon starts again a tunnel that ended by itself"
 
 # A restart is what a reboot does to the daemon: the connection comes back.
 systemctl restart "$DAEMON_UNIT" || fail "the daemon did not restart"
 restored=
 for _ in $(seq 1 40); do
-    if [[ "$(as_member quantunnel net list 2>/dev/null)" == checkclient*connected* ]]; then
+    if is_connected; then
         restored=yes
         break
     fi

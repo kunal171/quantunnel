@@ -4,6 +4,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tokio::sync::oneshot;
 
@@ -440,19 +441,26 @@ async fn a_tunnel_that_dies_later_is_noticed() {
 
     let listed = networks(&mut manager).await;
 
-    assert_eq!(listed[0].state, NetworkState::Failed);
+    // It was connected and nobody disconnected it, so it is not "failed":
+    // it is on its way back, and says why it went.
+    assert_eq!(listed[0].state, NetworkState::Reconnecting);
     assert_eq!(
         listed[0].error.as_deref(),
         Some("the interface disappeared")
     );
     assert_eq!(manager.active(), None);
-    assert_eq!(
-        manager.handle(Request::Status).await,
-        Response::Status {
-            network: None,
-            report: None
-        }
-    );
+    assert_eq!(manager.retrying(), Some("office"));
+
+    let Response::Status {
+        network: Some(network),
+        report: None,
+    } = manager.handle(Request::Status).await
+    else {
+        panic!("expected the network that is being reconnected");
+    };
+
+    assert_eq!(network.name, "office");
+    assert_eq!(network.state, NetworkState::Reconnecting);
 }
 
 #[tokio::test]
@@ -805,7 +813,7 @@ async fn a_tunnel_that_died_is_still_restored() {
     first.handle(connect("office")).await;
     tunnels.fail_running("the interface disappeared");
     tokio::task::yield_now().await;
-    assert_eq!(states(&mut first).await[0].1, NetworkState::Failed);
+    assert_eq!(states(&mut first).await[0].1, NetworkState::Reconnecting);
     drop(first);
 
     let mut second = remembering(&directory, &tunnels);
@@ -834,8 +842,10 @@ async fn what_cannot_be_restored_is_reported_and_never_stops_the_start() {
 
     let listed = networks(&mut second).await;
 
-    assert_eq!(listed[0].state, NetworkState::Failed);
+    // Not given up on: it is tried again while this daemon runs, too.
+    assert_eq!(listed[0].state, NetworkState::Reconnecting);
     assert!(listed[0].error.is_some());
+    assert_eq!(second.retrying(), Some("office"));
     drop(second);
 
     // It is tried again at the next start, and works.
@@ -907,4 +917,339 @@ async fn a_manager_that_does_not_remember_starts_idle() {
 
     assert_eq!(second.restore().await, None);
     assert!(!directory.0.join("state").exists());
+}
+
+/// Lets the manager do what it does between requests, once.
+async fn tend(manager: &mut Manager) {
+    manager.attention().await;
+    manager.tend().await;
+}
+
+/// How long the manager waits before its next attempt.
+async fn pause_before_next_attempt(manager: &mut Manager) -> Duration {
+    let before = tokio::time::Instant::now();
+
+    tend(manager).await;
+
+    before.elapsed()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tunnel_that_ends_by_itself_is_started_again() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = remembering(&directory, &tunnels);
+
+    join(&mut manager, "office").await;
+    manager.handle(connect("office")).await;
+    tunnels.fail_running("the interface disappeared");
+
+    // Noticed without a request having to arrive.
+    tend(&mut manager).await;
+    assert_eq!(manager.active(), None);
+    assert_eq!(manager.retrying(), Some("office"));
+    assert_eq!(tunnels.launched(), 1);
+
+    // And started again after the first pause.
+    assert_eq!(
+        pause_before_next_attempt(&mut manager).await,
+        Duration::from_secs(1) + super::STARTUP_WAIT
+    );
+    assert_eq!(manager.active(), Some("office"));
+    assert_eq!(manager.retrying(), None);
+    assert_eq!(tunnels.launched(), 2);
+
+    let listed = networks(&mut manager).await;
+
+    assert_eq!(listed[0].state, NetworkState::Connecting);
+    assert_eq!(listed[0].error, None);
+
+    // It is still the remembered network.
+    assert_eq!(
+        fs::read_to_string(directory.0.join("state/daemon.json")).unwrap(),
+        r#"{"connected":"office"}"#
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_pause_doubles_with_each_failure_up_to_the_longest() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels)
+        .with_retry_pauses(Duration::from_secs(2), Duration::from_secs(10));
+
+    join(&mut manager, "office").await;
+    manager.handle(connect("office")).await;
+    tunnels.behave(Behaviour::FailsAtOnce);
+    tunnels.fail_running("the interface disappeared");
+    tend(&mut manager).await;
+
+    for expected in [2, 4, 8, 10, 10, 10] {
+        assert_eq!(
+            pause_before_next_attempt(&mut manager).await,
+            Duration::from_secs(expected)
+        );
+        assert_eq!(manager.retrying(), Some("office"));
+
+        let listed = networks(&mut manager).await;
+
+        assert_eq!(listed[0].state, NetworkState::Reconnecting);
+        assert!(
+            listed[0]
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("could not create the interface")),
+            "{:?}",
+            listed[0].error
+        );
+    }
+
+    assert_eq!(tunnels.launched(), 7);
+
+    // A tunnel that starts and soon ends again does not start the pauses
+    // over: only one that held does.
+    tunnels.behave(Behaviour::Runs);
+    tend(&mut manager).await;
+    assert_eq!(manager.active(), Some("office"));
+    tunnels.fail_running("the interface disappeared");
+    tend(&mut manager).await;
+    assert_eq!(
+        pause_before_next_attempt(&mut manager).await,
+        Duration::from_secs(10) + super::STARTUP_WAIT
+    );
+
+    tokio::time::advance(Duration::from_secs(10)).await;
+    tunnels.fail_running("the interface disappeared");
+    tend(&mut manager).await;
+    assert_eq!(
+        pause_before_next_attempt(&mut manager).await,
+        Duration::from_secs(2) + super::STARTUP_WAIT
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnecting_ends_the_attempts() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = remembering(&directory, &tunnels);
+
+    join(&mut manager, "office").await;
+    manager.handle(connect("office")).await;
+    tunnels.fail_running("the interface disappeared");
+    tend(&mut manager).await;
+    assert_eq!(manager.retrying(), Some("office"));
+
+    // The same answer as for a tunnel that was running.
+    assert_eq!(manager.handle(Request::Disconnect).await, done("office"));
+    assert_eq!(manager.retrying(), None);
+    assert_eq!(
+        states(&mut manager).await,
+        [("office".to_owned(), NetworkState::Disconnected)]
+    );
+    assert_eq!(
+        fs::read_to_string(directory.0.join("state/daemon.json")).unwrap(),
+        "{}"
+    );
+
+    // Nothing is waiting any more.
+    let waited = tokio::time::timeout(Duration::from_secs(3600), manager.attention()).await;
+
+    assert!(waited.is_err(), "the manager still had something to do");
+    assert_eq!(tunnels.launched(), 1);
+    assert_eq!(
+        manager.handle(Request::Disconnect).await,
+        Response::Done { network: None }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_network_being_reconnected_is_still_the_one_in_use() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+
+    join(&mut manager, "office").await;
+    join(&mut manager, "home").await;
+    manager.handle(connect("office")).await;
+    tunnels.behave(Behaviour::FailsAtOnce);
+    tunnels.fail_running("the interface disappeared");
+    tend(&mut manager).await;
+
+    let message = refusal(manager.handle(connect("home")).await);
+
+    assert!(message.contains("office is being reconnected"), "{message}");
+
+    let message = refusal(
+        manager
+            .handle(Request::Leave {
+                network: "office".to_owned(),
+            })
+            .await,
+    );
+
+    assert!(message.contains("office is being reconnected"), "{message}");
+    assert_eq!(tunnels.launched(), 1);
+
+    // Asking for it is asking for the next attempt now. One that fails is
+    // an error, and the attempts go on.
+    let message = refusal(manager.handle(connect("office")).await);
+
+    assert!(
+        message.contains("could not create the interface"),
+        "{message}"
+    );
+    assert_eq!(tunnels.launched(), 2);
+    assert_eq!(manager.retrying(), Some("office"));
+    assert_eq!(
+        states(&mut manager).await[1],
+        ("office".to_owned(), NetworkState::Reconnecting)
+    );
+
+    // One that works ends them.
+    tunnels.behave(Behaviour::Runs);
+    assert_eq!(manager.handle(connect("office")).await, done("office"));
+    assert_eq!(manager.retrying(), None);
+    assert_eq!(manager.active(), Some("office"));
+    assert_eq!(tunnels.launched(), 3);
+    manager.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_network_that_is_gone_is_given_up_and_forgotten() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = remembering(&directory, &tunnels);
+
+    join(&mut manager, "office").await;
+    manager.handle(connect("office")).await;
+    tunnels.fail_running("the interface disappeared");
+    tend(&mut manager).await;
+
+    // Removed behind the daemon's back, as `quantunnel leave` would.
+    crate::invite::leave(&directory.networks(), "office").unwrap();
+    tend(&mut manager).await;
+
+    assert_eq!(manager.retrying(), None);
+    assert_eq!(manager.active(), None);
+    assert_eq!(tunnels.launched(), 1);
+    assert_eq!(
+        fs::read_to_string(directory.0.join("state/daemon.json")).unwrap(),
+        "{}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_the_manager_ends_the_attempts_and_keeps_the_wish() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut first = remembering(&directory, &tunnels);
+
+    join(&mut first, "office").await;
+    first.handle(connect("office")).await;
+    tunnels.fail_running("the interface disappeared");
+    tend(&mut first).await;
+    first.shutdown().await;
+    assert_eq!(first.retrying(), None);
+    drop(first);
+
+    let mut second = remembering(&directory, &tunnels);
+
+    assert_eq!(second.restore().await.as_deref(), Some("office"));
+    second.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_served_manager_reconnects_without_being_asked() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels)
+        .with_retry_pauses(Duration::from_millis(20), Duration::from_millis(20));
+    let path = directory.0.join("control.sock");
+    let socket = ControlSocket::bind(&path, None).unwrap();
+
+    join(&mut manager, "office").await;
+    manager.handle(connect("office")).await;
+
+    let serving = tokio::spawn(async move {
+        socket.serve(&mut manager).await;
+    });
+
+    tunnels.fail_running("the interface disappeared");
+
+    for _ in 0..200 {
+        if tunnels.launched() == 2 {
+            break;
+        }
+
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    assert_eq!(tunnels.launched(), 2, "the tunnel was not started again");
+
+    // Requests are answered all the while.
+    let Response::Networks { networks } = ask(&path, Request::Networks).await.unwrap().unwrap()
+    else {
+        panic!("expected the networks");
+    };
+
+    assert_eq!(networks[0].state, NetworkState::Connecting);
+
+    serving.abort();
+    let _ = serving.await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_a_failed_tunnel_left_is_undone_once_it_is_no_longer_wanted() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let released = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&released);
+    let mut manager = manager(&directory, &tunnels).with_release(Box::new(move || {
+        count.fetch_add(1, Ordering::Relaxed);
+
+        Ok(true)
+    }));
+    let released = || released.load(Ordering::Relaxed);
+
+    join(&mut manager, "office").await;
+
+    // A connection that works and is ended on request leaves nothing.
+    manager.handle(connect("office")).await;
+    assert_eq!(manager.handle(Request::Disconnect).await, done("office"));
+    assert_eq!(released(), 0);
+
+    // While the manager tries again, the host stays closed.
+    manager.handle(connect("office")).await;
+    tunnels.behave(Behaviour::FailsAtOnce);
+    tunnels.fail_running("the interface disappeared");
+    tend(&mut manager).await;
+    tend(&mut manager).await;
+    refusal(manager.handle(connect("office")).await);
+    assert_eq!(manager.retrying(), Some("office"));
+    assert_eq!(released(), 0);
+
+    // Until the person disconnects.
+    assert_eq!(manager.handle(Request::Disconnect).await, done("office"));
+    assert_eq!(released(), 1);
+
+    // A connection that was asked for and never started is not wanted
+    // either.
+    refusal(manager.handle(connect("office")).await);
+    assert_eq!(manager.retrying(), None);
+    assert_eq!(released(), 2);
+
+    // A network that disappears while it is being reconnected.
+    tunnels.behave(Behaviour::Runs);
+    manager.handle(connect("office")).await;
+    tunnels.fail_running("the interface disappeared");
+    tend(&mut manager).await;
+    crate::invite::leave(&directory.networks(), "office").unwrap();
+    tend(&mut manager).await;
+    assert_eq!(released(), 3);
+
+    // Stopping the manager is not a disconnect.
+    manager.shutdown().await;
+    assert_eq!(released(), 3);
 }

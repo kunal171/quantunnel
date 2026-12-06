@@ -407,6 +407,20 @@ impl Model {
                 Some(line)
             }
             NetworkState::Reconnecting => {
+                // The service gives a reason when the tunnel itself ended
+                // and it is starting another; otherwise the tunnel runs
+                // and only the server is silent.
+                if let Some(error) = &network.error {
+                    let mut line =
+                        format!("The connection stopped and is being started again: {error}.");
+
+                    if network.kill_switch {
+                        line.push_str(" Traffic is blocked until it is back.");
+                    }
+
+                    return Some(line);
+                }
+
                 let heard = self
                     .snapshot
                     .report

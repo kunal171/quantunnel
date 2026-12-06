@@ -1,6 +1,6 @@
 [package]
 name = "quantunnel"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 description = "A post-quantum VPN for Linux and a library for building private networks"
 repository = "https://github.com/kunal171/quantunnel"
@@ -47,4 +47,4 @@ x25519-dalek = { version = "3.0.0", features = ["getrandom", "static_secrets"] }
 zeroize = { version = "1.9.1", features = ["zeroize_derive"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }

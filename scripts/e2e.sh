@@ -498,6 +498,61 @@ net_says "^not connected$" "the daemon is idle again" status
 net_says "^connected to work$" "the same daemon connects a second time" connect work
 reaches "traffic flows again" "$SERVER_INNER"
 
+# A tunnel that ends by itself is started again: nobody disconnected it.
+# net_becomes <pattern> <description>
+net_becomes() {
+    local pattern="$1" description="$2"
+    for _ in $(seq 1 60); do
+        if net list | grep -q "$pattern"; then
+            pass "$description"
+            return
+        fi
+        sleep 0.25
+    done
+    fail "$description: expected '$pattern' in:
+$(net list)
+$(tail -n 20 "$WORK/daemon.log")"
+}
+
+# daemon_logs <text> <description>: the daemon's log must come to contain it.
+daemon_logs() {
+    for _ in $(seq 1 60); do
+        if grep -q "$1" "$WORK/daemon.log"; then
+            pass "$2"
+            return
+        fi
+        sleep 0.25
+    done
+    fail "$2: the daemon never logged '$1'"
+}
+
+client ip link delete qtun0
+daemon_logs "work is no longer connected" "the daemon notices a tunnel whose interface was deleted"
+daemon_logs "connecting work again" "and starts it again without being asked"
+net_becomes "^work  *connected " "the tunnel that was started again connects"
+reaches "traffic flows through the tunnel that was started again" "$SERVER_INNER"
+has_table quantunnel_killswitch || fail "the tunnel that was started again has no kill switch"
+pass "the tunnel that was started again has its kill switch"
+
+# While it cannot start, the device stays closed, and it is still the
+# network in use. Something else holding the interface's name is enough.
+client ip link delete qtun0
+client ip link add qtun0 type dummy
+net_becomes "^work  *reconnecting " "a tunnel that cannot start is shown as reconnecting"
+has_table quantunnel_killswitch || fail "the kill switch went while the tunnel was being started again"
+blocked "the kill switch holds between attempts" "$SERVER_OUTER"
+pass "the kill switch holds while the tunnel is being started again"
+
+# Disconnecting ends the attempts and opens the device again.
+net_says "^disconnected from work$" "a network being reconnected can be disconnected" disconnect
+! has_table quantunnel_killswitch || fail "disconnecting left the failed tunnel's kill switch"
+pass "disconnecting removes what the failed tunnel left"
+reaches "the device is open again" "$SERVER_OUTER"
+net_says "^work  *disconnected " "and it stays disconnected" list
+client ip link delete qtun0
+net_says "^connected to work$" "it connects again once the name is free" connect work
+reaches "traffic flows once more" "$SERVER_INNER"
+
 # Stopping the service is a clean disconnect.
 kill -TERM "$DAEMON_PID"
 wait_for_exit "$DAEMON_PID"
