@@ -8,3 +8,5 @@ pub mod full_tunnel;
 pub mod ipv4;
 /// Longest-prefix lookup from an inner address to the peer that owns it.
 pub mod routing;
+/// Where a server is reached: an address, or a host name.
+pub mod server_address;
