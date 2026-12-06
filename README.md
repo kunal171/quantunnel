@@ -43,7 +43,8 @@ sudo quantunnel invite office laptop --full-tunnel --dns 9.9.9.9 --kill-switch
 
 The first command creates the server and starts it as a service; the second adds a device
 whose traffic all goes through it. Open UDP port 51820 in the machine's firewall
-([how](https://kunal171.github.io/quantunnel/guide/server.html)). If a device cannot connect,
+([how](https://kunal171.github.io/quantunnel/guide/server.html)). The server can be any Linux:
+there is a `.deb`, an `.rpm`, and a statically linked command. If a device cannot connect,
 `sudo quantunnel server doctor office` says why.
 
 Send `laptop.invite` to the device over a channel you trust; it contains the device's private
@@ -70,7 +71,7 @@ with the unit in [`packaging/systemd/`](packaging/systemd/).
 ## Use it as a library
 
 ```toml
-quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.16.0", default-features = false }
+quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.17.0", default-features = false }
 ```
 
 | Level | You provide | Guide |
