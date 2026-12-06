@@ -342,6 +342,16 @@ quantunnel status "$CONFIG_DIR/$SETUP_NAME.toml" | grep -q "^role       server$"
     fail "the server that was set up does not answer status requests"
 pass "its status socket is where the sandbox lets it be"
 
+# By name alone, as the person who set it up would ask.
+examined="$(quantunnel server doctor "$SETUP_NAME" 2>&1)" || true
+[[ "$examined" == *"ok       The server is running as quantunnel@$SETUP_NAME and starts with the machine."* ]] ||
+    fail "the doctor does not see the running service: $examined"
+[[ "$examined" == *"Nothing has arrived on UDP port 51878"* ]] ||
+    fail "the doctor could not ask the sandboxed server: $examined"
+[[ "$examined" == *"ok       Devices' traffic is passed on to the internet"* ]] ||
+    fail "the doctor does not see the server's forwarding and translation: $examined"
+pass "the doctor sees the service, asks it, and finds its translation"
+
 # A device is added by the network's name alone, and the running server
 # learns of it without anyone reloading it.
 invited="$(quantunnel invite "$SETUP_NAME" phone --output "$SCRATCH/phone.invite")" ||
@@ -368,6 +378,15 @@ systemctl disable --now "$SETUP_UNIT" 2>/dev/null
 ! nft list table ip quantunnel_nat >/dev/null 2>&1 ||
     fail "the stopped server left its translation behind"
 [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ] || fail "the stopped server left forwarding on"
+
+if examined="$(quantunnel server doctor "$SETUP_NAME" 2>&1)"; then
+    fail "the doctor found nothing wrong with a stopped service: $examined"
+fi
+[[ "$examined" == *"problem  The server is not running."* ]] ||
+    fail "the doctor did not say the service is stopped: $examined"
+[[ "$examined" == *"sudo systemctl enable --now quantunnel@$SETUP_NAME"* ]] ||
+    fail "the doctor did not say how to start the service: $examined"
+pass "the doctor says a stopped service is the problem, and how to start it"
 echo "$forwarding_before" >/proc/sys/net/ipv4/ip_forward
 pass "stopping it removes the translation and turns forwarding off again"
 
