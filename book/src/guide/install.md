@@ -47,7 +47,7 @@ This installs:
 | What | Where |
 |---|---|
 | `quantunnel`, the command | `/usr/local/bin` |
-| `quantunnel-app`, [the desktop application](app.md) | `/usr/local/bin`, with an entry in your applications menu |
+| `quantunnel-app`, [the desktop application](app.md) | `/usr/local/bin`, with an entry in your applications menu and one in `/etc/xdg/autostart` that shows its icon in the panel at login |
 | [The daemon](daemon.md), enabled and started | `quantunnel-daemon.service` |
 | The unit for [tunnels that start at boot](systemd.md) | `quantunnel@.service` |
 | The `quantunnel` group, with you in it | Takes effect at once |

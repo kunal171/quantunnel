@@ -18,7 +18,8 @@
 | A tunnel that stops is started again, with its kill switch held in between | Done |
 | A server set up in one command, passing traffic on by itself | Done |
 | Packages for x86-64 and Arm, from Ubuntu 22.04 and Debian 12 on | Done |
-| A test between real machines, a tray icon, other platforms | Next |
+| An icon in the panel that shows the state and connects from its menu | Done |
+| A test between real machines, host names for servers, other platforms | Next |
 | Inner IPv6, other platforms, a network management API | Later |
 
 How it is built, and the reasoning behind it, is in

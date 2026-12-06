@@ -197,15 +197,37 @@ the privileges live in a small service, and everything else talks to it.
 
 ## The desktop application
 
-`app/` is four parts, so that almost all of it is tested without a window:
+`app/` is in parts, so that almost all of it is tested without a window:
 
 - `model`: what is known and what the person is doing. Pure.
 - `worker`: a thread that talks to the daemon and polls it, behind a `Transport` trait.
 - `ui`: a function from the model to widgets and a list of actions the person asked for.
 - `app`: the `eframe` glue between them.
+- `tray`: the icon in the panel.
+- `instance`: one window per session.
 
 The interface is exercised by headless click tests. It has no privileges and stores nothing:
 closing the window changes nothing, because the daemon holds the connection.
+
+**The icon in the panel is a process of its own**, `quantunnel-app --tray`, started at login
+from `/etc/xdg/autostart` and by the window when it opens. It is the same model and worker
+with a different face: `tray::view` is a function from the model to a colour, a line of text
+and a menu, and a thin layer publishes that as a `StatusNotifierItem` on the session's D-Bus.
+
+- *Why not inside the window's process.* The icon has to be there when no window is, and a
+  hidden window is not reliably given turns by every desktop. A process without a window has
+  no such problem, uses no graphics memory, and is there after login before anyone opens
+  anything. Each can end without the other.
+- *Why `StatusNotifierItem` directly.* It is what current panels read, and speaking it over
+  D-Bus (the `ksni` crate, on `zbus`, which the window's accessibility support already
+  brings) needs no GTK. The usual tray libraries bring GTK and its main loop.
+- *The picture is drawn in code* and sent as pixels, so it does not depend on an icon theme
+  having been refreshed after the install.
+- *What it shows changes only when the state does.* Traffic counters are left out, so the
+  panel is told something a few times a session, not every second.
+- A lock in the session's runtime directory keeps it to one icon. The window is kept to one
+  by a socket there: a later start asks the first to come to the front and ends. That is how
+  the icon's **Open Quantunnel** works: it only starts the program.
 
 ## Running as a service
 
@@ -242,6 +264,7 @@ the networks and keys; purging deletes them.
 | Loopback sockets | real UDP handshakes and traffic, the control socket, the command line | no |
 | `scripts/e2e.sh` | the real program with TUN interfaces, routes and `nftables` in throwaway network namespaces: tunnels, kill switch, reloads, the daemon, a deleted interface, a server passing traffic to a stand-in internet | no, with user namespaces |
 | `scripts/systemd-check.sh` | both units under a real `systemd` with their sandboxes | yes |
+| `scripts/tray-check.sh` | the icon in the panel on a session bus of its own, against a real daemon: read and clicked over D-Bus as a panel does | no |
 | `scripts/install-check.sh`, `scripts/deb-check.sh` | the installer and the package, installed as a person would | yes |
 
 CI runs all of it on every change, on the newest Ubuntu and on Ubuntu 22.04 for both processor
