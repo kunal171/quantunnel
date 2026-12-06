@@ -1,23 +1,18 @@
 # Quick start
 
-This connects one client to one server. Both need `quantunnel` installed.
+This sets up a server and connects one device to it. Both need `quantunnel`
+[installed](install.md).
 
-## 1. Create an identity on each machine
+## 1. Set up the server
+
+Create the server's identity and a configuration with no devices yet:
 
 ```bash
-quantunnel keygen server.key server.pub      # on the server
-quantunnel keygen laptop.key laptop.pub      # on the client
+sudo mkdir -p /etc/quantunnel && cd /etc/quantunnel
+sudo quantunnel keygen server.key server.pub
 ```
 
-The private file stays where it was made. The public file goes to the other side.
-
-`keygen` prints an *identity ID*, a 64-character fingerprint of the public key.
-`quantunnel id <public-key-file>` prints it again, so two people can read it to each other and
-know they hold the right key.
-
-## 2. Describe the server
-
-`server.toml`, next to `server.key` and `laptop.pub`:
+`/etc/quantunnel/office.toml`:
 
 ```toml
 [interface]
@@ -25,48 +20,46 @@ role        = "server"
 address     = "10.210.0.1/24"
 private_key = "server.key"
 listen      = "0.0.0.0:51820"
-
-[[peer]]
-name        = "laptop"
-public_key  = "laptop.pub"
-allowed_ips = ["10.210.0.2/32"]
 ```
 
-Add one `[[peer]]` block for each further client, each with its own address.
-
-## 3. Describe the client
-
-`laptop.toml`, next to `laptop.key` and `server.pub`:
-
-```toml
-[interface]
-role        = "client"
-address     = "10.210.0.2/24"
-private_key = "laptop.key"
-
-[peer]
-public_key  = "server.pub"
-endpoint    = "203.0.113.10:51820"     # the server's public address
-allowed_ips = ["10.210.0.0/24"]
-```
-
-## 4. Check, then run
+Start it:
 
 ```bash
-quantunnel check laptop.toml         # needs no privileges
-sudo quantunnel up server.toml       # on the server
-sudo quantunnel up laptop.toml       # on the client; runs until Ctrl+C or SIGTERM
-ping 10.210.0.1                      # from the client
+sudo quantunnel up /etc/quantunnel/office.toml
 ```
 
-`quantunnel check` reports the first problem with the key that caused it, for example:
+Open UDP port 51820 in the host's firewall. To keep it running across reboots, see
+[Running as a service](systemd.md).
 
-```text
-error: interface.address: 10.210.0.0 is the network or broadcast address of 10.210.0.0/24
+## 2. Invite a device
+
+On the server, with the address devices will use to reach it:
+
+```bash
+sudo quantunnel invite /etc/quantunnel/office.toml laptop --endpoint 203.0.113.10:51820
+sudo systemctl reload quantunnel@office      # or: sudo kill -HUP "$(pidof quantunnel)"
 ```
+
+This writes `laptop.invite`. The device's address and keys have been chosen for you, and the
+server now knows the device.
+
+Send `laptop.invite` to the device over a channel you trust. **It contains the device's private
+key**, so treat it like a password.
+
+## 3. Join from the device
+
+```bash
+sudo quantunnel join laptop.invite
+sudo quantunnel up /etc/quantunnel/office.toml
+ping 10.210.0.1
+```
+
+Delete `laptop.invite` on both machines once the device is connected.
 
 ## Next
 
-- Send *all* traffic through the tunnel: [Full tunnel, DNS, and the kill switch](full-tunnel.md).
-- Let clients reach the internet through the server: [Running a server](server.md).
-- Start the tunnel at boot and keep it running: [Running as a service](systemd.md).
+- Send *all* of a device's traffic through the tunnel: add `--full-tunnel` to the invite. See
+  [Inviting devices](invites.md) and [Full tunnel, DNS, and the kill switch](full-tunnel.md).
+- Let devices reach the internet through the server: [Running a server](server.md).
+- Prefer to write the files yourself, or need a key the server has never seen? See
+  [Doing it by hand](invites.md#doing-it-by-hand).

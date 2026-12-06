@@ -1,6 +1,8 @@
 # Running a server
 
-A server needs a UDP port that clients can reach, and one `[[peer]]` block per client.
+A server needs a UDP port that clients can reach, and one `[[peer]]` block per client. It may
+start with none: [`quantunnel invite`](invites.md) writes the blocks for you, and this page
+describes what they mean.
 
 ```toml
 [interface]
@@ -45,7 +47,8 @@ With forwarding on, clients can also reach each other through the server.
 
 ## Adding and removing peers
 
-A running server applies changes to its `[[peer]]` blocks when it receives `SIGHUP`:
+A running server applies changes to its `[[peer]]` blocks, whether you edited them or
+`quantunnel invite` and `quantunnel revoke` did, when it receives `SIGHUP`:
 
 ```bash
 quantunnel check server.toml       # a file with a mistake would be refused anyway

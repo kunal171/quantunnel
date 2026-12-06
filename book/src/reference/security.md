@@ -18,6 +18,9 @@
   independently. Do not rely on it for sensitive traffic yet.
 - An active attacker who impersonates the server can learn which identity ID is connecting. It
   learns nothing else and cannot complete the handshake.
+- An [invite file](../guide/invites.md) contains the device's private key, and the person who
+  created it has seen that key. Whoever reads the file can connect as the device until it is
+  revoked. Invites do not expire.
 - The kill switch starts with the tunnel. Traffic sent before `quantunnel up` is not covered.
 - `allow_lan` trusts every private IPv4 range, not only the network the host is attached to.
 - Inner IPv4 only; IPv6 is blocked, not tunnelled.

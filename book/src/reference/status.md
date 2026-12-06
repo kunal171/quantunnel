@@ -11,6 +11,8 @@
 | systemd service with readiness notification and watchdog | Done |
 | Status socket and `quantunnel status`, with traffic statistics | Done |
 | Adding and removing peers while the server runs | Done |
+| Invites: one command to add a device, one to join | Done |
+| A local control API and a desktop application | Next |
 | Inner IPv6, other platforms, a network management API | Later |
 
 The order of work and the reasoning behind it are in

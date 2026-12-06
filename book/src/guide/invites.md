@@ -1,0 +1,129 @@
+# Inviting devices
+
+An invite is one small file that carries everything a device needs to join: its address, its
+keys, the server's public key, and where the server is. Nobody writes TOML or copies key files.
+
+```text
+server                                         device
+  quantunnel invite office.toml laptop
+        │
+        └── laptop.invite ───────────────────▶  quantunnel join laptop.invite
+                                                quantunnel up /etc/quantunnel/office.toml
+```
+
+## Create an invite
+
+```bash
+sudo quantunnel invite /etc/quantunnel/office.toml laptop --endpoint 203.0.113.10:51820
+```
+
+```text
+added      laptop to /etc/quantunnel/office.toml
+address    10.210.0.2/24
+identity   1d16fc19…
+invite     laptop.invite (contains a private key: treat it like a password)
+```
+
+What it does on the server:
+
+- picks the first free address in the tunnel network;
+- creates the device's identity;
+- writes the device's public key to `peers/laptop.pub` beside the configuration;
+- appends a `[[peer]]` block to the configuration file, leaving the rest of the file, comments
+  included, as it was.
+
+A running server takes the device on when it is reloaded:
+`sudo systemctl reload quantunnel@office` or `sudo kill -HUP "$(pidof quantunnel)"`. Devices
+already connected are not disturbed.
+
+| Option | Meaning |
+|---|---|
+| `--endpoint ADDRESS:PORT` | Where devices reach the server. Needed when the server listens on every address (`0.0.0.0`). Host names are not supported yet. |
+| `--full-tunnel` | Send all of the device's IPv4 traffic through the tunnel. Without it, only traffic for the tunnel network. |
+| `--dns ADDRESS` | A resolver for the device to use through the tunnel; repeatable. Needs `--full-tunnel`. |
+| `--kill-switch` | Turn the device's [kill switch](full-tunnel.md#kill_switch) on. Needs `--full-tunnel`. |
+| `--network NAME` | What the device calls this network, and the name of its files. Defaults to the configuration file's name. |
+| `--output FILE` | Where to write the invite. Defaults to `<name>.invite`. |
+
+## Join
+
+```bash
+sudo quantunnel join laptop.invite
+```
+
+This writes, in `/etc/quantunnel` (or `--dir`):
+
+| File | Contents |
+|---|---|
+| `office.toml` | The device's configuration |
+| `office.key` | The device's private key, readable by its owner only |
+| `office.pub` | The device's public key |
+| `office-server.pub` | The server's public key |
+
+Nothing is ever overwritten: if the device has already joined a network of that name, `join`
+stops and says so. Then:
+
+```bash
+sudo quantunnel up /etc/quantunnel/office.toml           # now
+sudo systemctl enable --now quantunnel@office            # or as a service
+```
+
+## Remove a device
+
+```bash
+sudo quantunnel revoke /etc/quantunnel/office.toml laptop
+sudo systemctl reload quantunnel@office
+```
+
+The device's block and its key are removed from the server. After the reload it is cut off at
+once and its address is free for the next invite.
+
+## How secret is an invite?
+
+**Whoever holds the invite file can connect as that device**, until the device is revoked. The
+file is created readable by its owner only.
+
+- Send it over a channel you already trust: `scp`, a password manager, an encrypted message.
+- Delete it on both sides after the device has joined.
+- If an invite may have been seen by someone else, revoke the device and invite it again.
+
+An invite also means the person who created it has seen the device's private key. That is the
+same trust a device already places in the server, which carries its traffic. Where that is not
+acceptable, do it by hand.
+
+## Doing it by hand
+
+The device creates its own key, and only the public half ever leaves it.
+
+On the device:
+
+```bash
+quantunnel keygen laptop.key laptop.pub
+```
+
+Send `laptop.pub` to the server, and add to the server's configuration:
+
+```toml
+[[peer]]
+name        = "laptop"
+public_key  = "laptop.pub"
+allowed_ips = ["10.210.0.2/32"]
+```
+
+Get `server.pub` from the server, and write the device's configuration:
+
+```toml
+[interface]
+role        = "client"
+address     = "10.210.0.2/24"
+private_key = "laptop.key"
+
+[peer]
+public_key  = "server.pub"
+endpoint    = "203.0.113.10:51820"
+allowed_ips = ["10.210.0.0/24"]
+```
+
+`quantunnel id <public-key-file>` prints a key's identity ID on either machine, so two people
+can read it to each other and know the key arrived unchanged. Every key is described in the
+[Configuration reference](configuration.md).

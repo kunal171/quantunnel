@@ -1,5 +1,5 @@
-//! Short, runnable tours of the library's building blocks: identities, key
-//! files, the server's peer table, and firewall rules. Needs no privileges.
+//! Short, runnable tours of the library's building blocks: invites,
+//! identities, key files, the server's peer table, and firewall rules. Needs no privileges.
 //!
 //!     cargo run --example sdk_tour
 //!
@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use quantunnel::crypto::identity::{PrivateIdentity, PublicIdentity};
+use quantunnel::invite::{self, Invite, InviteOptions};
 use quantunnel::platform::linux::firewall::{KillSwitch, ipv6_block_ruleset};
 use quantunnel::runtime::key_files::{load_private_identity, load_public_identity, write_identity};
 use quantunnel::tunnel::{Limits, PeerError, ServerPeer, ServerTunnel, Timers};
@@ -109,7 +110,57 @@ fn firewall_rules() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn invites() -> Result<(), Box<dyn Error>> {
+    let directory = std::env::temp_dir().join(format!("quantunnel-invite-{}", std::process::id()));
+    std::fs::create_dir(&directory)?;
+
+    // A server with no devices yet.
+    let server_config = directory.join("office.toml");
+    write_identity(
+        &PrivateIdentity::generate()?,
+        &directory.join("server.key"),
+        &directory.join("server.pub"),
+    )?;
+    std::fs::write(
+        &server_config,
+        "[interface]\nrole = \"server\"\naddress = \"10.210.0.1/24\"\n\
+         private_key = \"server.key\"\nlisten = \"0.0.0.0:51820\"\n",
+    )?;
+
+    let device_directory = directory.join("device");
+
+    // ANCHOR: invites
+    // On the server: add a device. This picks its address, creates its
+    // identity, and appends a [[peer]] block to the configuration file.
+    let invite = invite::create(
+        &server_config,
+        "laptop",
+        &InviteOptions {
+            endpoint: Some("203.0.113.10:51820".parse()?),
+            ..InviteOptions::default()
+        },
+    )?;
+    println!("laptop will be {}", invite.address);
+
+    // The invite travels as text: a file, a message, an API response.
+    let text = invite.to_text();
+
+    // On the device: read it and write a configuration and keys.
+    let received = Invite::from_text(&text)?;
+    let files = invite::accept(&received, &device_directory)?;
+    println!("run: quantunnel up {}", files.config.display());
+
+    // Later, on the server: take the device out again.
+    invite::revoke(&server_config, "laptop")?;
+    // ANCHOR_END: invites
+
+    std::fs::remove_dir_all(&directory)?;
+
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
+    invites()?;
     identities_in_memory()?;
     identities_as_files()?;
     managing_peers()?;
