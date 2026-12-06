@@ -44,8 +44,8 @@ Two things are different there, and both are outside the machine:
 - **The address.** Give `--endpoint` the public address the console shows.
 
 Oracle Cloud's Ubuntu images also reject everything but SSH with `iptables` rules of their own;
-that is the third row of the table above. The release packages are for 64-bit Intel and AMD
-processors, so choose a shape with one of those, not an Arm one, and Ubuntu 24.04 or newer.
+that is the third row of the table above. Either kind of shape works there, AMD or Ampere
+(Arm), with Ubuntu 22.04 or newer: install the `.deb` that matches.
 
 ## The configuration it writes
 
