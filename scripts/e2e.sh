@@ -751,9 +751,42 @@ grep -q "endpoint *= *\"$SERVER_OUTER:$NAT_PORT\"" "$WORK/traveller/e2e.toml" ||
     fail "the invite did not carry the server's endpoint"
 pass "an invite to it needs no endpoint"
 
+# The doctor judges the server from where the server is. Outside the
+# service's directory a server has no status socket unless it is given one.
+sed -i "/^listen /a status_socket = \"$WORK/setup/e2e.sock\"" "$WORK/setup/e2e.toml"
+doctor() { server "$BINARY" server doctor "$WORK/setup/e2e.toml" 2>&1; }
+
+# doctor_says <text> <description>
+doctor_says() {
+    local printed
+    printed="$(doctor)" || true
+    echo "$printed" | grep -qF "$1" || fail "$2: expected '$1' in:
+$printed"
+    pass "$2"
+}
+
+if printed="$(doctor)"; then
+    fail "the doctor found nothing wrong with a server that is not running:
+$printed"
+fi
+echo "$printed" | grep -qF "problem  The server is not running." ||
+    fail "the doctor did not say the server is not running:
+$printed"
+echo "$printed" | grep -qF "sudo quantunnel up $WORK/setup/e2e.toml" ||
+    fail "the doctor did not say how to start the server:
+$printed"
+pass "the doctor says a stopped server is the problem, and how to start it"
+
 nsenter --net="/run/netns/$SERVER_NS" "$BINARY" up "$WORK/setup/e2e.toml" \
     >"$WORK/nat-server.log" 2>&1 &
 SERVER_PID=$!
+for _ in $(seq 1 40); do
+    [ -S "$WORK/setup/e2e.sock" ] && break
+    sleep 0.25
+done
+
+doctor_says "Nothing has arrived on UDP port $NAT_PORT since the server started" \
+    "the doctor sees that nothing has reached a server nobody has tried"
 
 CLIENT_CONFIG="$WORK/traveller/e2e.toml"
 start_client
@@ -766,6 +799,27 @@ pass "the server turns forwarding on and installs its translation"
 
 reaches "the device reaches the internet through the server" "$INTERNET"
 blocked "and only through the server" "$SERVER_OUTER"
+
+doctor_says "Datagrams arrive on UDP port $NAT_PORT" "the doctor sees that datagrams arrive"
+doctor_says "1 of 1 device is connected now." "and that the device is connected"
+doctor_says "ok       Devices' traffic is passed on to the internet" \
+    "and that its traffic is passed on"
+doctor_says "at $SERVER_OUTER:$NAT_PORT, a private address" \
+    "and that the address devices are told is a private one"
+doctor >/dev/null || fail "the doctor found a problem with a server that works:
+$(doctor)"
+pass "the doctor finds no problem with a server that works"
+
+# Something else on the machine takes the server's translation away.
+server nft delete table ip quantunnel_nat
+if printed="$(doctor)"; then
+    fail "the doctor did not notice the missing translation:
+$printed"
+fi
+echo "$printed" | grep -qF "problem  The server's address translation is gone" ||
+    fail "the doctor did not name the missing translation:
+$printed"
+pass "the doctor notices when the server's translation has been removed"
 
 stop_client TERM
 kill -TERM "$SERVER_PID"

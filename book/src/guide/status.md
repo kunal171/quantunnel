@@ -26,8 +26,11 @@ peer       server 097ba05a…, established at 203.0.113.10:51820
            sent 8421 packets (12.3 MB), received 71002 packets (98.1 MB), 67 rekeys, handshake 42s ago, heard 1s ago
 ```
 
-On a server, every peer gets its lines, with the address it was last heard from, and the number
-of handshakes waiting for a client to continue:
+On a server, every peer gets its lines, with the address it was last heard from. Before them
+are the number of handshakes waiting for a client to continue, and how many datagrams have
+arrived from anyone since the server started. Zero there, on a server that devices have tried
+to reach, means a firewall is dropping them on the way; see
+[When a device cannot connect](server.md#when-a-device-cannot-connect).
 
 ```text
 role       server
@@ -35,6 +38,7 @@ interface  qtun0, UDP 0.0.0.0:51820
 identity   097ba05a…
 uptime     3d 1h 0m 12s (version 0.5.0)
 handshakes 0 pending
+arrived    79431 datagrams since it started
 peer       laptop 9bff07d4…, established at 198.51.100.7:40123
            sent 71002 packets (98.1 MB), received 8421 packets (12.3 MB), 67 rekeys, handshake 42s ago, heard 1s ago
 peer       phone  4c1e9a30…, handshaking
@@ -81,7 +85,7 @@ quantunnel status --json /etc/quantunnel/office.toml
       "traffic": { "packets_sent": 0, "bytes_sent": 0, "packets_received": 0, "bytes_received": 0, "frames_rejected": 0, "rekeys": 0 }
     }
   ],
-  "server": { "pending_handshakes": 0, "under_load": false }
+  "server": { "pending_handshakes": 0, "under_load": false, "datagrams_received": 79431 }
 }
 ```
 

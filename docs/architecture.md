@@ -185,6 +185,22 @@ works on the address found.
 - A false DNS answer cannot impersonate the server, whose identity is pinned; it can only
   stop the device connecting.
 
+**`quantunnel server doctor` says why devices cannot connect.** The cause is nearly always
+outside the tunnel, and found in a different place each time: the service manager, the
+machine's firewall, the provider's. `doctor::examine` is a pure function from a `ServerFacts`
+value to findings, each with a level and the commands that put it right; the command only
+gathers the facts. A program that manages servers can gather them its own way.
+
+- *The signal it turns on.* The server counts every datagram that reaches its port, from
+  anyone, and reports the count on its status socket. Whether a provider's firewall lets the
+  port through cannot be seen from the machine, and asking a service on the internet to probe
+  it would be a request to a third party. Zero arrivals after a device has tried says the same
+  thing, and needs nobody.
+- *Arrivals outrank rules.* A firewall whose rules do not look like the ones setup suggests is
+  only called closed while nothing arrives. Once datagrams arrive it is evidently open.
+- *It changes nothing.* It prints commands for the person to run, as setup does: a server does
+  not change a firewall it did not install.
+
 ## The daemon
 
 Starting a tunnel takes `CAP_NET_ADMIN`. A desktop application should have none of that, so
@@ -277,7 +293,7 @@ the networks and keys; purging deletes them.
 | Unit | codecs, key schedule, state machines, configuration, rule builders, the daemon's manager on paused time, the application's model and interface | no |
 | Simulated network | client and server state machines with loss, duplication, delay and reordering | no |
 | Loopback sockets | real UDP handshakes and traffic, the control socket, the command line | no |
-| `scripts/e2e.sh` | the real program with TUN interfaces, routes and `nftables` in throwaway network namespaces: tunnels, kill switch, reloads, the daemon, a deleted interface, a server found by name, a server passing traffic to a stand-in internet | no, with user namespaces |
+| `scripts/e2e.sh` | the real program with TUN interfaces, routes and `nftables` in throwaway network namespaces: tunnels, kill switch, reloads, the daemon, a deleted interface, a server found by name, a server passing traffic to a stand-in internet and judged by the doctor | no, with user namespaces |
 | `scripts/systemd-check.sh` | both units under a real `systemd` with their sandboxes | yes |
 | `scripts/tray-check.sh` | the icon in the panel on a session bus of its own, against a real daemon: read and clicked over D-Bus as a panel does | no |
 | `scripts/install-check.sh`, `scripts/deb-check.sh` | the installer and the package, installed as a person would | yes |

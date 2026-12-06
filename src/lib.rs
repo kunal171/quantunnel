@@ -30,6 +30,8 @@ pub mod config;
 pub mod crypto;
 /// A privileged service that connects this device to its networks on request.
 pub mod daemon;
+/// Judges a server from what its machine says about it: what is wrong, and what to run.
+pub mod doctor;
 /// The hybrid post-quantum handshake as two I/O-free state machines.
 pub mod handshake;
 /// Enrolling a device with one invite file.

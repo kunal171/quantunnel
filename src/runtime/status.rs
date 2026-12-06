@@ -194,6 +194,10 @@ pub struct ServerReport {
     pub pending_handshakes: usize,
     /// Whether new clients currently have to present a cookie.
     pub under_load: bool,
+    /// Datagrams that have arrived since the server started, from anyone.
+    /// Absent from servers older than this field, which read as zero.
+    #[serde(default)]
+    pub datagrams_received: u64,
 }
 
 /// The word a report uses for a [`TunnelState`].
@@ -207,7 +211,7 @@ pub const fn state_label(state: TunnelState) -> &'static str {
 }
 
 /// Formats seconds as `1d 2h 3m 4s`, leaving out leading zero parts.
-fn uptime(seconds: u64) -> String {
+pub(crate) fn uptime(seconds: u64) -> String {
     let (days, rest) = (seconds / 86_400, seconds % 86_400);
     let (hours, rest) = (rest / 3_600, rest % 3_600);
     let (minutes, seconds) = (rest / 60, rest % 60);
@@ -285,6 +289,11 @@ impl fmt::Display for StatusReport {
                 } else {
                     ""
                 }
+            )?;
+            writeln!(
+                formatter,
+                "arrived    {} datagrams since it started",
+                server.datagrams_received
             )?;
         }
 
@@ -522,6 +531,7 @@ mod tests {
             server: Some(ServerReport {
                 pending_handshakes: 1,
                 under_load: false,
+                datagrams_received: 12,
             }),
         }
     }
@@ -556,27 +566,28 @@ mod tests {
         assert_eq!(lines[2], format!("identity   {}", "ab".repeat(32)));
         assert_eq!(lines[3], "uptime     1d 1h 1m 1s (version 0.3.0)");
         assert_eq!(lines[4], "handshakes 1 pending");
+        assert_eq!(lines[5], "arrived    12 datagrams since it started");
         assert_eq!(
-            lines[5],
+            lines[6],
             format!(
                 "peer       laptop {}, established at 198.51.100.7:40000",
                 "01".repeat(32)
             )
         );
         assert_eq!(
-            lines[6],
+            lines[7],
             "           sent 8421 packets (12.3 MB), received 1 packet (24 B), 3 rekeys, \
              2 frames rejected, handshake 42s ago, heard 1s ago"
         );
         assert_eq!(
-            lines[7],
+            lines[8],
             format!("peer       phone {}, handshaking", "02".repeat(32))
         );
         assert_eq!(
-            lines[8],
+            lines[9],
             "           sent 0 packets (0 B), received 0 packets (0 B), 0 rekeys, no handshake yet"
         );
-        assert_eq!(lines.len(), 9);
+        assert_eq!(lines.len(), 10);
     }
 
     #[test]

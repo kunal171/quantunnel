@@ -896,6 +896,73 @@ fn a_server_set_up_with_a_host_name_hands_that_name_to_its_devices() {
 }
 
 #[test]
+fn the_doctor_judges_a_server_and_fails_when_something_has_to_be_put_right() {
+    let directory = TempDir::new();
+    let networks = directory.file("networks");
+    let printed = succeed(&[
+        "server",
+        "setup",
+        "home",
+        "--dir",
+        text(&networks),
+        "--endpoint",
+        "10.1.2.3",
+        "--no-nat",
+        "--no-start",
+    ]);
+    let config = networks.join("home.toml");
+
+    assert!(
+        printed.contains(&format!(
+            "sudo quantunnel server doctor {}",
+            config.display()
+        )),
+        "{printed}"
+    );
+
+    // Nothing runs it, which is the one thing that has to be put right.
+    let output = quantunnel(&["server", "doctor", text(&config)]);
+    let examined = stdout(&output);
+
+    assert_eq!(output.status.code(), Some(1), "{examined}");
+    assert_eq!(
+        stderr(&output).trim(),
+        "error: 1 of the above has to be put right"
+    );
+
+    for expected in [
+        &format!("Looking at home ({})", config.display()),
+        "problem  The server is not running.",
+        &format!("         sudo quantunnel up {}", config.display()),
+        "note     No device has been invited yet.",
+        &format!(
+            "         sudo quantunnel invite {} laptop\n",
+            config.display()
+        ),
+        "warning  Devices are told to find this server at 10.1.2.3:51820, a private address.",
+        "note     This server does not pass traffic on to the internet",
+    ] {
+        assert!(
+            examined.contains(expected),
+            "{expected:?} is not in:\n{examined}"
+        );
+    }
+
+    // A device's configuration is not a server.
+    let invite = directory.file("laptop.invite");
+
+    succeed(&["invite", text(&config), "laptop", "--output", text(&invite)]);
+
+    let device = directory.file("device");
+
+    succeed(&["join", text(&invite), "--dir", text(&device)]);
+    assert!(
+        fail(&["server", "doctor", text(&device.join("home.toml"))])
+            .contains("is a device's configuration")
+    );
+}
+
+#[test]
 fn server_setup_says_what_it_needs_and_refuses_what_cannot_work() {
     let directory = TempDir::new();
     let networks = directory.file("networks");
