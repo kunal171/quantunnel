@@ -37,6 +37,7 @@ CLIENT_CONFIG="$WORK/client.toml"
 CLIENT_PID=
 NOTIFY_PID=
 NOTIFY_SOCK=
+DAEMON_PID=
 WATCHDOG_USEC_E2E=
 CHECKS=0
 
@@ -44,6 +45,7 @@ cleanup() {
     [ -z "$CLIENT_PID" ] || kill -KILL "$CLIENT_PID" 2>/dev/null || true
     [ -z "$SERVER_PID" ] || kill -KILL "$SERVER_PID" 2>/dev/null || true
     [ -z "$NOTIFY_PID" ] || kill -KILL "$NOTIFY_PID" 2>/dev/null || true
+    [ -z "$DAEMON_PID" ] || kill -KILL "$DAEMON_PID" 2>/dev/null || true
     rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -428,6 +430,96 @@ wait_for_log server.log "reloaded: 0 added, 1 removed, 0 replaced, 0 renamed, 2 
 blocked "a revoked device is cut off" "$SERVER_INNER"
 stop_client TERM
 CLIENT_CONFIG="$WORK/client.toml"
+
+# --- daemon -----------------------------------------------------------------
+
+# The service a desktop application talks to: it holds the privileges, and
+# every step below is a request on its socket.
+DAEMON_SOCK="$WORK/daemon-run/control.sock"
+net() { "$BINARY" net --socket "$DAEMON_SOCK" "$@"; }
+
+# net_says <pattern> <description> <net arguments...>
+net_says() {
+    local pattern="$1" description="$2" printed
+    shift 2
+    printed="$(net "$@")" || fail "$description: quantunnel net $* failed"
+    echo "$printed" | grep -q "$pattern" || fail "$description: expected '$pattern' in:
+$printed"
+    pass "$description"
+}
+
+start_daemon() {
+    nsenter --net="/run/netns/$CLIENT_NS" \
+        "$BINARY" daemon --dir "$WORK/daemon-networks" --socket "$DAEMON_SOCK" \
+        >>"$WORK/daemon.log" 2>&1 &
+    DAEMON_PID=$!
+    for _ in $(seq 1 40); do
+        [ -S "$DAEMON_SOCK" ] && return
+        sleep 0.05
+    done
+    fail "the daemon did not open its socket"
+}
+
+"$BINARY" invite "$WORK/server.toml" tablet --endpoint "$SERVER_OUTER:$PORT" \
+    --network work --full-tunnel --kill-switch --output "$WORK/tablet.invite" >/dev/null
+kill -HUP "$SERVER_PID"
+for _ in $(seq 1 40); do
+    "$BINARY" status "$WORK/server.toml" | grep -q "^peer       tablet " && break
+    sleep 0.25
+done
+status_says server.toml "^peer       tablet .*, handshaking$" "the server expects the new device"
+
+start_daemon
+net_says "no networks yet" "a new daemon has no networks" list
+net_says "^joined work$" "the daemon joins a network from an invite" join "$WORK/tablet.invite"
+net_says "^work  *disconnected  *10\.210\.0\..*/24 via $SERVER_OUTER:$PORT, full tunnel, kill switch$" \
+    "the daemon lists the network it joined" list
+blocked "nothing is connected before the daemon is asked" "$SERVER_INNER"
+
+net_says "^connected to work$" "net connect returns once the tunnel carries traffic" connect work
+reaches "traffic flows through the tunnel the daemon started" "$SERVER_INNER"
+has_table quantunnel_killswitch || fail "the daemon's tunnel has no kill switch"
+pass "the daemon's tunnel installs its kill switch"
+net_says "^work  *connected " "the daemon reports the network as connected" list
+net_says "^peer       server .*, established at $SERVER_OUTER:$PORT$" \
+    "net status carries the tunnel's own report" status
+net_says '"state": "connected"' "the same is available as JSON" list --json
+status_says server.toml "^peer       tablet .*, established at $CLIENT_OUTER:" \
+    "the server sees the device the daemon connected"
+
+net_says "^disconnected from work$" "net disconnect stops the tunnel" disconnect
+blocked "nothing flows after a disconnect" "$SERVER_INNER"
+! has_table quantunnel_killswitch || fail "a disconnect left the kill switch behind"
+! client ip link show qtun0 >/dev/null 2>&1 || fail "a disconnect left the interface behind"
+pass "a disconnect removes the kill switch and the interface"
+net_says "^not connected$" "the daemon is idle again" status
+
+net_says "^connected to work$" "the same daemon connects a second time" connect work
+reaches "traffic flows again" "$SERVER_INNER"
+
+# Stopping the service is a clean disconnect.
+kill -TERM "$DAEMON_PID"
+wait_for_exit "$DAEMON_PID"
+wait "$DAEMON_PID" || fail "the daemon did not exit cleanly on SIGTERM"
+DAEMON_PID=
+! has_table quantunnel_killswitch || fail "a stopped daemon left the kill switch behind"
+! client ip link show qtun0 >/dev/null 2>&1 || fail "a stopped daemon left the interface behind"
+[ ! -e "$DAEMON_SOCK" ] || fail "a stopped daemon left its socket behind"
+pass "SIGTERM disconnects, removes the kill switch, and removes the socket"
+
+# A daemon that starts again still knows the network, and leaving forgets it.
+start_daemon
+net_says "^work  *disconnected " "a restarted daemon finds the network again" list
+net_says "^left work" "net leave forgets the network" leave work
+[ ! -e "$WORK/daemon-networks/work.key" ] || fail "leaving kept the private key"
+pass "leaving deletes the device's key"
+kill -TERM "$DAEMON_PID"
+wait_for_exit "$DAEMON_PID"
+wait "$DAEMON_PID" 2>/dev/null || true
+DAEMON_PID=
+
+"$BINARY" revoke "$WORK/server.toml" tablet >/dev/null
+kill -HUP "$SERVER_PID"
 
 # --- readiness notification -------------------------------------------------
 
