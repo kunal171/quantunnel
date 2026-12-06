@@ -15,10 +15,10 @@ set -Eeuo pipefail
 
 PACKAGE="$(realpath "$1")"
 shift
-# The oldest of the family, the one Oracle Cloud offers first, and a
-# current Fedora.
+# The oldest of the family, the one Oracle Cloud offers first, a current
+# Fedora, and Amazon's.
 IMAGES=("$@")
-[ "${#IMAGES[@]}" -gt 0 ] || IMAGES=(almalinux:8 oraclelinux:9 fedora:latest)
+[ "${#IMAGES[@]}" -gt 0 ] || IMAGES=(almalinux:8 oraclelinux:9 fedora:latest amazonlinux:2023)
 
 CHECKS=0
 
@@ -40,14 +40,15 @@ echo "ok   the package installs with its dependencies"
 echo "ok   the command runs on this system'"'"'s C library"
 
 getent group quantunnel >/dev/null || fail "the quantunnel group was not created"
+# Not the documents: container images are set up to leave those out.
 for file in /usr/lib/systemd/system/quantunnel-daemon.service \
     /usr/lib/systemd/system/quantunnel@.service /usr/lib/sysusers.d/quantunnel.conf \
-    /usr/share/licenses/quantunnel/LICENSE-MIT /usr/share/doc/quantunnel/README.md; do
+    /usr/share/licenses/quantunnel/LICENSE-MIT; do
     [ -f "$file" ] || fail "$file is missing"
 done
 grep -q "^ExecStart=/usr/bin/quantunnel " /usr/lib/systemd/system/quantunnel@.service ||
     fail "the unit does not start /usr/bin/quantunnel"
-echo "ok   the group, the units and the documents are in place"
+echo "ok   the group, the units and the licences are in place"
 
 # A whole server, short of starting it: a container has no service manager.
 printed="$(quantunnel server setup office --endpoint vpn.example.com --no-start)" ||

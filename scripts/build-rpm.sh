@@ -7,7 +7,7 @@
 # statically linked command. The package holds the command and its
 # services, not the desktop application, so it needs nothing of the system
 # it is installed on and suits every RPM distribution: Fedora, RHEL and its
-# relatives from 8 on, Oracle Linux, Amazon Linux, openSUSE.
+# relatives from 8 on, Oracle Linux, Amazon Linux.
 #
 # Needs: rpmbuild (the `rpm` package on Debian and Ubuntu, `rpm-build` on
 # RPM distributions).
