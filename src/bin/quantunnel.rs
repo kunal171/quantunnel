@@ -130,6 +130,13 @@ enum Command {
         /// besides the user it runs as.
         #[arg(long, value_name = "GROUP")]
         group: Option<String>,
+        /// Where to remember the connected network, to connect it again
+        /// when the daemon next starts.
+        #[arg(long, value_name = "FILE", default_value = daemon::DEFAULT_STATE)]
+        state: PathBuf,
+        /// Start idle every time, whatever was connected before.
+        #[arg(long)]
+        no_restore: bool,
     },
     /// Ask the daemon to list, join, connect, or disconnect networks.
     Net {
@@ -451,11 +458,17 @@ fn kill_switch_off() -> Result<(), RunError> {
     Ok(())
 }
 
-fn run_daemon(directory: &Path, socket: &Path, group: Option<&str>) -> Result<(), RunError> {
+fn run_daemon(
+    directory: &Path,
+    socket: &Path,
+    group: Option<&str>,
+    state: Option<&Path>,
+) -> Result<(), RunError> {
     let options = daemon::Options {
         directory: directory.to_owned(),
         socket: socket.to_owned(),
         group: group.map(daemon::group_id).transpose()?,
+        state: state.map(Path::to_owned),
     };
 
     tokio::runtime::Builder::new_current_thread()
@@ -482,7 +495,7 @@ fn ask(socket: &Path, request: &Request) -> Result<Response, RunError> {
     })?;
 
     match response {
-        Response::Error { message } => Err(message.into()),
+        Response::Error { message } | Response::Forbidden { message } => Err(message.into()),
         response => Ok(response),
     }
 }
@@ -697,7 +710,18 @@ fn execute(cli: &Cli) -> Result<(), RunError> {
         Command::KillSwitch {
             action: KillSwitchAction::Off,
         } => kill_switch_off(),
-        Command::Daemon { dir, socket, group } => run_daemon(dir, socket, group.as_deref()),
+        Command::Daemon {
+            dir,
+            socket,
+            group,
+            state,
+            no_restore,
+        } => run_daemon(
+            dir,
+            socket,
+            group.as_deref(),
+            (!no_restore).then_some(state.as_path()),
+        ),
         Command::Net { socket, action } => net(socket, action),
     }
 }

@@ -41,11 +41,15 @@ use crate::runtime::{self, StatusReport};
 
 mod control;
 
-pub use control::{ControlSocket, Options, group_id, request, run};
+pub use control::{ControlSocket, Options, group_id, is_member, request, run};
 
 /// Where the daemon looks for networks unless told otherwise; also where
 /// `quantunnel join` writes them.
 pub const DEFAULT_DIRECTORY: &str = "/etc/quantunnel";
+
+/// Where the daemon remembers which network to connect again when it
+/// starts, unless told otherwise.
+pub const DEFAULT_STATE: &str = "/var/lib/quantunnel/daemon.json";
 
 /// Where the daemon listens unless told otherwise.
 pub const DEFAULT_SOCKET: &str = "/run/quantunnel-daemon/control.sock";
@@ -137,6 +141,11 @@ pub enum Response {
     /// The request was refused or failed, and nothing else is implied.
     Error {
         /// Why, in words meant for the person who asked.
+        message: String,
+    },
+    /// This user may not use the daemon at all. The request was not read.
+    Forbidden {
+        /// Who may, and how to become one of them.
         message: String,
     },
 }
@@ -233,6 +242,16 @@ pub struct Manager {
     active: Option<Active>,
     /// Why a network's last attempt ended, until it is tried again.
     failures: BTreeMap<String, String>,
+    /// Where the network to connect again at the next start is recorded.
+    state: Option<PathBuf>,
+}
+
+/// What a manager keeps between runs.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Remembered {
+    /// The network the person connected and has not disconnected since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    connected: Option<String>,
 }
 
 impl fmt::Debug for Manager {
@@ -300,6 +319,100 @@ impl Manager {
             launch,
             active: None,
             failures: BTreeMap::new(),
+            state: None,
+        }
+    }
+
+    /// Makes the manager remember, in the file at `path`, the network that
+    /// was connected, so that [`Manager::restore`] can connect it again
+    /// after a restart.
+    ///
+    /// A network is remembered from the moment it is connected until the
+    /// person disconnects it. Stopping the manager, or the tunnel failing,
+    /// does not forget it: a connection that was asked for is kept until it
+    /// is asked to end, across reboots too.
+    #[must_use]
+    pub fn remembering(mut self, path: &Path) -> Self {
+        self.state = Some(path.to_owned());
+        self
+    }
+
+    /// Connects the network that was connected when the manager last
+    /// stopped, if there is one. Returns its name when a tunnel was started.
+    ///
+    /// Call it once, before serving requests. A network that has been left
+    /// in the meantime is forgotten; one that cannot start is reported in
+    /// the log and shown as failed, and stays remembered.
+    pub async fn restore(&mut self) -> Option<String> {
+        let network = self.remembered()?;
+
+        if !matches!(
+            self.find(&network),
+            Some(Found::Client(_) | Found::Invalid(_))
+        ) {
+            log::info!("{network} was connected before, and is no longer a network here");
+            self.remember(None);
+
+            return None;
+        }
+
+        match self.connect(&network).await {
+            Ok(_) => {
+                log::info!("{network} was connected before; connecting it again");
+
+                Some(network)
+            }
+            Err(error) => {
+                log::error!("{network} was connected before: {error}");
+
+                // `connect` records only tunnels that started.
+                self.failures.entry(network).or_insert(error);
+
+                None
+            }
+        }
+    }
+
+    fn remembered(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.state.as_ref()?).ok()?;
+        let remembered: Remembered = serde_json::from_str(&text)
+            .inspect_err(|error| log::warn!("ignoring what was remembered: {error}"))
+            .ok()?;
+
+        remembered
+            .connected
+            .filter(|network| validate_name("network", network).is_ok())
+    }
+
+    /// Records which network to connect again. Failing to is logged and
+    /// costs only the reconnection, so it never fails a request.
+    fn remember(&self, connected: Option<&str>) {
+        let Some(path) = &self.state else {
+            return;
+        };
+        let text = serde_json::to_string(&Remembered {
+            connected: connected.map(str::to_owned),
+        })
+        .expect("the record always serialises");
+        let mut temporary = path.as_os_str().to_owned();
+
+        temporary.push(".tmp");
+
+        let temporary = PathBuf::from(temporary);
+        // Written whole and moved into place, so a crash leaves the old
+        // record or the new one.
+        let written = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&temporary, text))
+            .and_then(|()| std::fs::rename(&temporary, path));
+
+        if let Err(error) = written {
+            log::warn!(
+                "could not record the connection in {}: {error}; it will not be restored \
+                 after a restart",
+                path.display()
+            );
         }
     }
 
@@ -346,7 +459,12 @@ impl Manager {
             }),
             Request::Status => Ok(self.status().await),
             Request::Connect { network } => self.connect(&network).await,
-            Request::Disconnect => self.disconnect().await,
+            Request::Disconnect => {
+                // Forgotten first: whatever stopping the tunnel reports,
+                // the person no longer wants it back.
+                self.remember(None);
+                self.disconnect().await
+            }
             Request::Join { mut invite } => {
                 let result = self.join(&invite);
 
@@ -361,6 +479,9 @@ impl Manager {
 
     /// Stops the connected tunnel, if any, and waits until it has undone
     /// its changes to the host. Call it before the process exits.
+    ///
+    /// Unlike a [`Request::Disconnect`] this does not forget the network:
+    /// [`Manager::restore`] connects it again.
     pub async fn shutdown(&mut self) {
         if let Err(error) = self.disconnect().await {
             log::error!("{error}");
@@ -573,6 +694,7 @@ impl Manager {
         }
 
         log::info!("connecting {network}");
+        self.remember(Some(network));
 
         Ok(Response::Done {
             network: Some(network.to_owned()),
@@ -644,6 +766,11 @@ impl Manager {
 
         invite::leave(&self.directory, network).map_err(|error| error.to_string())?;
         self.failures.remove(network);
+
+        if self.remembered().as_deref() == Some(network) {
+            self.remember(None);
+        }
+
         log::info!("left {network}");
 
         Ok(Response::Done {

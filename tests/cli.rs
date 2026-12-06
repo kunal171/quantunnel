@@ -764,6 +764,8 @@ impl Daemon {
                 text(&directory.file("networks")),
                 "--socket",
                 text(&socket),
+                "--state",
+                text(&directory.file("state/daemon.json")),
             ])
             .env_remove("QUANTUNNEL_LOG")
             .env_remove("NOTIFY_SOCKET")
