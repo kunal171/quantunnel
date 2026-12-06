@@ -8,8 +8,9 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use quantunnel::runtime::StatusReport;
 use quantunnel::runtime::status::{PeerReport, TrafficReport};
@@ -448,6 +449,8 @@ fn help_lists_every_command_and_bad_usage_exits_with_2() {
         "join",
         "revoke",
         "kill-switch",
+        "daemon",
+        "net",
     ] {
         assert!(help.contains(command), "{help}");
     }
@@ -741,4 +744,211 @@ fn revoke_removes_an_invited_device() {
     assert!(report.contains("peer       phone"), "{report}");
     assert!(!directory.file("peers/laptop.pub").exists());
     assert!(fail(&["revoke", text(&server), "laptop"]).contains("no peer called"));
+}
+
+/// A `quantunnel daemon` that is stopped when the test ends.
+struct Daemon {
+    child: Child,
+    socket: PathBuf,
+}
+
+impl Daemon {
+    /// Starts a daemon for the networks in `directory/networks` and waits
+    /// until it takes requests.
+    fn start(directory: &TempDir) -> Self {
+        let socket = directory.file("run/control.sock");
+        let child = Command::new(env!("CARGO_BIN_EXE_quantunnel"))
+            .args([
+                "daemon",
+                "--dir",
+                text(&directory.file("networks")),
+                "--socket",
+                text(&socket),
+            ])
+            .env_remove("QUANTUNNEL_LOG")
+            .env_remove("NOTIFY_SOCKET")
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the daemon should start");
+        let started = Instant::now();
+
+        while !socket.exists() {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "the daemon did not open its socket"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        Self { child, socket }
+    }
+
+    fn net(&self, arguments: &[&str]) -> Output {
+        let mut all = vec!["net", "--socket", text(&self.socket)];
+
+        all.extend_from_slice(arguments);
+
+        quantunnel(&all)
+    }
+
+    fn succeed(&self, arguments: &[&str]) -> String {
+        let output = self.net(arguments);
+
+        assert!(
+            output.status.success(),
+            "quantunnel net {arguments:?} failed: {}",
+            stderr(&output)
+        );
+
+        stdout(&output)
+    }
+
+    fn fail(&self, arguments: &[&str]) -> String {
+        let output = self.net(arguments);
+
+        assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+
+        stderr(&output)
+    }
+
+    /// Asks the daemon to stop the way a service manager does, and returns
+    /// whether it exited cleanly.
+    fn stop(mut self) -> bool {
+        Command::new("kill")
+            .arg(self.child.id().to_string())
+            .status()
+            .unwrap();
+
+        self.child.wait().unwrap().success()
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn net_commands_say_when_no_daemon_is_running() {
+    let directory = TempDir::new();
+    let message = fail(&[
+        "net",
+        "--socket",
+        text(&directory.file("absent.sock")),
+        "list",
+    ]);
+
+    assert!(message.contains("daemon is not running"), "{message}");
+}
+
+#[test]
+fn the_daemon_joins_lists_and_leaves_networks_for_an_unprivileged_client() {
+    let directory = TempDir::new();
+    let server = empty_server(&directory);
+    let invite = directory.file("laptop.invite");
+
+    succeed(&[
+        "invite",
+        text(&server),
+        "laptop",
+        "--endpoint",
+        "203.0.113.10:51820",
+        "--network",
+        "work",
+        "--output",
+        text(&invite),
+    ]);
+
+    let daemon = Daemon::start(&directory);
+    let mode = fs::metadata(&daemon.socket).unwrap().permissions().mode();
+
+    assert_eq!(mode & 0o777, 0o600, "the control socket is not private");
+    assert!(daemon.succeed(&["list"]).contains("no networks yet"));
+    assert_eq!(daemon.succeed(&["status"]).trim(), "not connected");
+    assert_eq!(daemon.succeed(&["disconnect"]).trim(), "not connected");
+
+    assert!(
+        daemon
+            .succeed(&["join", text(&invite)])
+            .contains("joined work")
+    );
+    assert!(daemon.fail(&["join", text(&invite)]).contains("already"));
+
+    let listed = daemon.succeed(&["list"]);
+
+    assert!(listed.starts_with("work "), "{listed}");
+    assert!(listed.contains("disconnected"), "{listed}");
+    assert!(
+        listed.contains("10.210.0.2/24 via 203.0.113.10:51820"),
+        "{listed}"
+    );
+
+    let json: serde_json::Value =
+        serde_json::from_str(&daemon.succeed(&["list", "--json"])).unwrap();
+
+    assert_eq!(json["result"], "networks");
+    assert_eq!(json["networks"][0]["name"], "work");
+    assert_eq!(json["networks"][0]["state"], "disconnected");
+
+    // What `join` wrote is an ordinary configuration.
+    succeed(&["check", text(&directory.file("networks/work.toml"))]);
+
+    assert!(
+        daemon
+            .fail(&["connect", "elsewhere"])
+            .contains("has not joined")
+    );
+    assert!(daemon.fail(&["leave", "../work"]).starts_with("error: "));
+
+    assert!(daemon.succeed(&["leave", "work"]).contains("left work"));
+    assert!(!directory.file("networks/work.key").exists());
+    assert!(daemon.succeed(&["list"]).contains("no networks yet"));
+
+    let socket = daemon.socket.clone();
+
+    assert!(daemon.stop(), "the daemon did not exit cleanly on SIGTERM");
+    assert!(!socket.exists(), "the control socket was left behind");
+}
+
+#[test]
+fn connecting_without_privileges_fails_with_the_reason_and_is_remembered() {
+    // As root this would create a real interface, which is the end-to-end
+    // test's business.
+    if fs::metadata("/proc/self")
+        .map(|proc| std::os::unix::fs::MetadataExt::uid(&proc))
+        .ok()
+        == Some(0)
+    {
+        return;
+    }
+
+    let directory = TempDir::new();
+    let server = empty_server(&directory);
+    let invite = directory.file("laptop.invite");
+
+    succeed(&[
+        "invite",
+        text(&server),
+        "laptop",
+        "--endpoint",
+        "203.0.113.10:51820",
+        "--output",
+        text(&invite),
+    ]);
+
+    let daemon = Daemon::start(&directory);
+
+    daemon.succeed(&["join", text(&invite)]);
+
+    let message = daemon.fail(&["connect", "office"]);
+
+    assert!(message.contains("could not connect office"), "{message}");
+
+    let listed = daemon.succeed(&["list"]);
+
+    assert!(listed.contains("failed"), "{listed}");
+    assert_eq!(daemon.succeed(&["status"]).trim(), "not connected");
+    assert!(daemon.stop());
 }
