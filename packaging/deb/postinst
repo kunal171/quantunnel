@@ -1,0 +1,43 @@
+#!/bin/sh
+# Runs after the package's files are in place.
+set -e
+
+if [ "$1" = configure ]; then
+    # The group whose members may use the daemon.
+    if ! getent group quantunnel >/dev/null; then
+        if command -v systemd-sysusers >/dev/null 2>&1; then
+            systemd-sysusers /usr/lib/sysusers.d/quantunnel.conf
+        else
+            groupadd --system quantunnel
+        fi
+    fi
+
+    # Whoever asked for the installation is the person who wants to use it:
+    # the user behind sudo, or behind the desktop's password window. When
+    # neither is known the application offers to do this itself.
+    user="${SUDO_USER:-}"
+    if [ -z "$user" ] && [ -n "${PKEXEC_UID:-}" ]; then
+        user="$(getent passwd "$PKEXEC_UID" | cut -d: -f1)"
+    fi
+    if [ -n "$user" ] && [ "$user" != root ] && id "$user" >/dev/null 2>&1; then
+        if ! id -nG "$user" | tr ' ' '\n' | grep -qx quantunnel; then
+            usermod -aG quantunnel "$user"
+            echo "quantunnel: $user may now connect and disconnect this computer's networks."
+        fi
+    fi
+
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        systemctl enable quantunnel-daemon.service >/dev/null 2>&1 || true
+        # Restarted, so that an upgrade runs the new program. A network that
+        # was connected is connected again by the daemon itself.
+        systemctl restart quantunnel-daemon.service || true
+    fi
+
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database -q /usr/share/applications || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+    fi
+fi

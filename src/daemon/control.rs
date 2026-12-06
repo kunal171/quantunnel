@@ -1,6 +1,7 @@
 //! The daemon's Unix socket, its client, and the service as a whole.
 
 use std::io::{self, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fmt, fs};
@@ -40,7 +41,15 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct ControlSocket {
     listener: UnixListener,
     path: PathBuf,
+    /// Asked about every connection's user when the socket's mode lets
+    /// anyone connect; `None` when the mode alone decides.
+    admit: Option<Admit>,
+    /// What a user who is not admitted is told.
+    refusal: String,
 }
+
+/// Decides whether a user, by ID, may use a socket.
+type Admit = Box<dyn Fn(u32) -> bool + Send + Sync>;
 
 impl fmt::Debug for ControlSocket {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -55,18 +64,79 @@ impl ControlSocket {
     /// Binds `path`, replacing a stale socket but never any other kind of
     /// file.
     ///
-    /// With no `group` only the socket's owner can connect (mode `0600`).
-    /// With a group ID the socket belongs to that group and its members can
-    /// connect too (mode `0660`). Everyone who can connect can choose where
-    /// this device's traffic goes, so the group is a grant of trust.
+    /// With no `group` only the socket's owner can connect: its mode is
+    /// `0600`. With a group ID, the owner, root, and the members of that
+    /// group may use it. Membership is read from `/etc/passwd` and
+    /// `/etc/group` for every connection, so a user who has just been added
+    /// to the group is let in at once, without logging in again; see
+    /// [`is_member`].
+    ///
+    /// Everyone who is let in can choose where this device's traffic goes,
+    /// so the group is a grant of trust.
     ///
     /// Must be called inside a `tokio` runtime.
     pub fn bind(path: &Path, group: Option<u32>) -> io::Result<Self> {
-        let mode = if group.is_some() { 0o660 } else { 0o600 };
+        let Some(group) = group else {
+            return Ok(Self {
+                listener: bind_listener(path, 0o600, None)?,
+                path: path.to_owned(),
+                admit: None,
+                refusal: String::new(),
+            });
+        };
+        let name = group_name(group).unwrap_or_else(|| group.to_string());
+        let mut socket = Self::bind_checked(path, move |user| match is_member(user, group) {
+            Ok(member) => member,
+            Err(error) => {
+                log::warn!("could not look up user {user}: {error}; refusing");
+                false
+            }
+        })?;
+
+        socket.refusal = format!(
+            "only members of the {name} group may use Quantunnel on this computer; an \
+             administrator can add you with: sudo usermod -aG {name} <your user name>"
+        );
+
+        Ok(socket)
+    }
+
+    /// Binds `path` so that anyone can connect, and asks `admit` about the
+    /// user behind every connection before reading a word from it. Root and
+    /// the user the socket belongs to are always admitted.
+    ///
+    /// The user ID comes from the kernel (`SO_PEERCRED`), not from the
+    /// client. A user who is not admitted is answered with
+    /// [`Response::Forbidden`] and nothing they sent is looked at.
+    pub fn bind_checked(
+        path: &Path,
+        admit: impl Fn(u32) -> bool + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        let listener = bind_listener(path, 0o666, None)?;
+        let owner = fs::metadata(path)?.uid();
 
         Ok(Self {
-            listener: bind_listener(path, mode, group)?,
+            listener,
             path: path.to_owned(),
+            admit: Some(Box::new(move |user| {
+                user == 0 || user == owner || admit(user)
+            })),
+            refusal: "you are not allowed to use Quantunnel on this computer".to_owned(),
+        })
+    }
+
+    /// Like [`ControlSocket::bind_checked`], but `admit` decides alone: not
+    /// even the socket's owner is admitted without it.
+    #[cfg(test)]
+    pub(super) fn bind_strict(
+        path: &Path,
+        admit: impl Fn(u32) -> bool + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            listener: bind_listener(path, 0o666, None)?,
+            path: path.to_owned(),
+            admit: Some(Box::new(admit)),
+            refusal: "you are not allowed to use Quantunnel on this computer".to_owned(),
         })
     }
 
@@ -92,8 +162,41 @@ impl ControlSocket {
                 }
             };
 
-            if let Err(error) = answer(&mut stream, manager).await {
+            let answered = if self.admits(&stream) {
+                answer(&mut stream, manager).await
+            } else {
+                refuse(&mut stream, &self.refusal).await
+            };
+
+            if let Err(error) = answered {
                 log::debug!("control socket: {error}");
+            }
+        }
+    }
+}
+
+impl ControlSocket {
+    /// Whether the user at the other end of `stream` may make requests.
+    fn admits(&self, stream: &UnixStream) -> bool {
+        let Some(admit) = &self.admit else {
+            // The socket's mode has already decided.
+            return true;
+        };
+
+        match stream.peer_cred() {
+            Ok(credentials) => {
+                let user = credentials.uid();
+                let admitted = admit(user);
+
+                if !admitted {
+                    log::info!("refused user {user}, who is not allowed to use the daemon");
+                }
+
+                admitted
+            }
+            Err(error) => {
+                log::warn!("could not tell who connected: {error}; refusing");
+                false
             }
         }
     }
@@ -140,6 +243,35 @@ async fn read_line(stream: &mut UnixStream) -> io::Result<Zeroizing<Vec<u8>>> {
     }
 }
 
+async fn send(stream: &mut UnixStream, response: &Response) -> io::Result<()> {
+    let mut document = serde_json::to_string(response).expect("a response always serialises");
+
+    document.push('\n');
+
+    let sending = async {
+        stream.write_all(document.as_bytes()).await?;
+        stream.shutdown().await
+    };
+
+    tokio::time::timeout(TRANSFER_TIMEOUT, sending)
+        .await
+        .map_err(|_| io::Error::other("a client did not take its answer"))?
+}
+
+/// Tells a user who is not admitted so. Their request is taken off the
+/// socket, so that the answer reaches them, and dropped unread.
+async fn refuse(stream: &mut UnixStream, refusal: &str) -> io::Result<()> {
+    let _ = tokio::time::timeout(TRANSFER_TIMEOUT, read_line(stream)).await;
+
+    send(
+        stream,
+        &Response::Forbidden {
+            message: refusal.to_owned(),
+        },
+    )
+    .await
+}
+
 async fn answer(stream: &mut UnixStream, manager: &mut Manager) -> io::Result<()> {
     let reading = tokio::time::timeout(TRANSFER_TIMEOUT, read_line(stream)).await;
     let response = match reading {
@@ -172,18 +304,7 @@ async fn answer(stream: &mut UnixStream, manager: &mut Manager) -> io::Result<()
             },
         },
     };
-    let mut document = serde_json::to_string(&response).expect("a response always serialises");
-
-    document.push('\n');
-
-    let sending = async {
-        stream.write_all(document.as_bytes()).await?;
-        stream.shutdown().await
-    };
-
-    tokio::time::timeout(TRANSFER_TIMEOUT, sending)
-        .await
-        .map_err(|_| io::Error::other("a client did not take its answer"))?
+    send(stream, &response).await
 }
 
 /// Sends one request to the daemon listening on `socket` and returns its
@@ -191,7 +312,8 @@ async fn answer(stream: &mut UnixStream, manager: &mut Manager) -> io::Result<()
 ///
 /// Blocks for the round trip. An error means the daemon could not be
 /// reached or did not answer; a request the daemon refused is an
-/// `Ok(Response::Error { .. })`.
+/// `Ok(Response::Error { .. })`, and a user the daemon does not admit gets
+/// `Ok(Response::Forbidden { .. })`.
 pub fn request(socket: &Path, request: &Request) -> io::Result<Response> {
     let mut stream = std::os::unix::net::UnixStream::connect(socket)?;
     let mut line =
@@ -231,6 +353,69 @@ pub fn group_id(group: &str) -> io::Result<u32> {
     })
 }
 
+/// The name of the group with this ID in `/etc/group`.
+fn group_name(group: u32) -> Option<String> {
+    let file = fs::read_to_string("/etc/group").ok()?;
+
+    file.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        let name = fields.next()?;
+
+        (fields.nth(1)?.trim().parse() == Ok(group)).then(|| name.to_owned())
+    })
+}
+
+/// Whether the user with ID `user` is a member of the group with ID
+/// `group`, according to `/etc/passwd` and `/etc/group` as they are now.
+///
+/// The files are read on every call, so a membership that was just granted
+/// counts at once and one that was just removed stops counting. Users and
+/// groups that exist only in a directory service are not found.
+pub fn is_member(user: u32, group: u32) -> io::Result<bool> {
+    Ok(is_member_in(
+        &fs::read_to_string("/etc/passwd")?,
+        &fs::read_to_string("/etc/group")?,
+        user,
+        group,
+    ))
+}
+
+/// [`is_member`] on the text of the two files.
+pub(super) fn is_member_in(passwd: &str, groups: &str, user: u32, group: u32) -> bool {
+    // Every name the user ID goes by, with that account's primary group.
+    let accounts: Vec<(&str, Option<u32>)> = passwd
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(':');
+            let name = fields.next()?;
+
+            if name.is_empty() || fields.nth(1)?.trim().parse() != Ok(user) {
+                return None;
+            }
+
+            Some((name, fields.next().and_then(|id| id.trim().parse().ok())))
+        })
+        .collect();
+
+    if accounts.iter().any(|(_, primary)| *primary == Some(group)) {
+        return true;
+    }
+
+    groups.lines().any(|line| {
+        let mut fields = line.split(':');
+        let (Some(_), Some(_), Some(id), Some(members)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return false;
+        };
+
+        id.trim().parse() == Ok(group)
+            && members
+                .split(',')
+                .any(|member| accounts.iter().any(|(name, _)| *name == member.trim()))
+    })
+}
+
 /// Finds `group` in the text of a group file: `name:password:id:members`.
 pub(super) fn group_id_in(file: &str, group: &str) -> Option<u32> {
     file.lines().find_map(|line| {
@@ -254,6 +439,10 @@ pub struct Options {
     pub socket: PathBuf,
     /// A group whose members may use the socket besides its owner.
     pub group: Option<u32>,
+    /// Where to remember the connected network, so that it is connected
+    /// again when the daemon next starts; see `DEFAULT_STATE`. `None`
+    /// starts idle every time.
+    pub state: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -262,6 +451,7 @@ impl Default for Options {
             directory: PathBuf::from(super::DEFAULT_DIRECTORY),
             socket: PathBuf::from(super::DEFAULT_SOCKET),
             group: None,
+            state: Some(PathBuf::from(super::DEFAULT_STATE)),
         }
     }
 }
@@ -286,6 +476,10 @@ pub async fn run(options: &Options, shutdown: impl Future<Output = ()>) -> Resul
         .map_err(|error| format!("could not create {}: {error}", runtime_directory.display()))?;
 
     let mut manager = Manager::linux(&options.directory, runtime_directory);
+
+    if let Some(state) = &options.state {
+        manager = manager.remembering(state);
+    }
     let socket = ControlSocket::bind(&options.socket, options.group).map_err(|error| {
         format!(
             "could not bind the control socket {}: {error}",
@@ -310,6 +504,11 @@ pub async fn run(options: &Options, shutdown: impl Future<Output = ()>) -> Resul
         options.directory.display(),
         socket.path().display()
     );
+
+    // Before the first request, so nobody sees an idle daemon that is
+    // about to connect. It returns once the tunnel has started, not when it
+    // is connected, so an unreachable server does not hold up readiness.
+    manager.restore().await;
 
     if let Some(notifier) = &notifier {
         report("readiness", notifier.ready());

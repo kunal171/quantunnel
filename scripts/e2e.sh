@@ -451,6 +451,7 @@ $printed"
 start_daemon() {
     nsenter --net="/run/netns/$CLIENT_NS" \
         "$BINARY" daemon --dir "$WORK/daemon-networks" --socket "$DAEMON_SOCK" \
+        --state "$WORK/daemon-state/daemon.json" \
         >>"$WORK/daemon.log" 2>&1 &
     DAEMON_PID=$!
     for _ in $(seq 1 40); do
@@ -507,9 +508,31 @@ DAEMON_PID=
 [ ! -e "$DAEMON_SOCK" ] || fail "a stopped daemon left its socket behind"
 pass "SIGTERM disconnects, removes the kill switch, and removes the socket"
 
-# A daemon that starts again still knows the network, and leaving forgets it.
+# What was connected when the daemon stopped is connected again when it
+# starts, as after a reboot: nobody asked for it to end.
 start_daemon
-net_says "^work  *disconnected " "a restarted daemon finds the network again" list
+restored=
+for _ in $(seq 1 40); do
+    if net list | grep -q "^work  *connected "; then
+        restored=yes
+        break
+    fi
+    sleep 0.25
+done
+[ -n "$restored" ] || fail "a restarted daemon did not connect the network again"
+pass "a restarted daemon connects what was connected before"
+reaches "traffic flows through the restored tunnel" "$SERVER_INNER"
+has_table quantunnel_killswitch || fail "the restored tunnel has no kill switch"
+pass "the restored tunnel has its kill switch"
+
+# What the person disconnected stays disconnected.
+net_says "^disconnected from work$" "the restored network can be disconnected" disconnect
+kill -TERM "$DAEMON_PID"
+wait_for_exit "$DAEMON_PID"
+wait "$DAEMON_PID" 2>/dev/null || true
+start_daemon
+net_says "^work  *disconnected " "a network that was disconnected is not connected again" list
+blocked "nothing flows after that restart" "$SERVER_INNER"
 net_says "^left work" "net leave forgets the network" leave work
 [ ! -e "$WORK/daemon-networks/work.key" ] || fail "leaving kept the private key"
 pass "leaving deletes the device's key"

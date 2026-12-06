@@ -26,6 +26,7 @@ do while the codebase is small.
 | 26 | Invites (done): `quantunnel invite`, `join`, and `revoke`; the `invite` module; a server may start with no peers | no |
 | 27 | Daemon (done): `quantunnel daemon` and `quantunnel net`, the `daemon` module with its socket protocol, a unit and a group for it | no |
 | 28 | Desktop application (done): `quantunnel-app` in its own crate, an installer, a desktop entry | no |
+| 29 | Package (done): a `.deb`, connections restored after a restart, admission by user so that group membership takes effect at once, an "Allow me" button | no |
 
 Each phase keeps the existing workflow: a `phase/N-name` branch, a closing document in `docs/`,
 and all four quality checks passing before merge.

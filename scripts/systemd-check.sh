@@ -25,13 +25,14 @@ INSTALLED_DAEMON_UNIT=/etc/systemd/system/quantunnel-daemon.service
 DAEMON_SOCKET=/run/quantunnel-daemon/control.sock
 SCRATCH="$(mktemp -d)"
 CREATED_GROUP=
+CREATED_USER=
 CHECKS=0
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 [ -d /run/systemd/system ] || { echo "systemd is not running here" >&2; exit 1; }
 
 for path in "$INSTALLED_BINARY" "$INSTALLED_UNIT" "$INSTALLED_DAEMON_UNIT" "$CONFIG_DIR" \
-    /run/quantunnel /run/quantunnel-daemon; do
+    /run/quantunnel /run/quantunnel-daemon /var/lib/quantunnel; do
     [ ! -e "$path" ] || { echo "$path already exists; not touching it" >&2; exit 1; }
 done
 
@@ -39,7 +40,11 @@ cleanup() {
     systemctl stop "$DAEMON_UNIT" 2>/dev/null || true
     systemctl stop "$UNIT" 2>/dev/null || true
     rm -f "$INSTALLED_BINARY" "$INSTALLED_UNIT" "$INSTALLED_DAEMON_UNIT"
-    rm -rf "$CONFIG_DIR" /run/quantunnel /run/quantunnel-daemon "$SCRATCH"
+    rm -rf "$CONFIG_DIR" /run/quantunnel /run/quantunnel-daemon /var/lib/quantunnel "$SCRATCH"
+    if [ -n "$CREATED_USER" ]; then
+        userdel qtmember 2>/dev/null || true
+        userdel qtcheck 2>/dev/null || true
+    fi
     [ -z "$CREATED_GROUP" ] || groupdel quantunnel 2>/dev/null || true
     systemctl daemon-reload
     systemctl reset-failed "$UNIT" "$DAEMON_UNIT" 2>/dev/null || true
@@ -172,18 +177,45 @@ systemctl start "$DAEMON_UNIT" || {
 [ "$(systemctl is-active "$DAEMON_UNIT")" = active ] || fail "the daemon is not active"
 pass "the daemon starts and reports ready under its sandbox"
 
-[ "$(stat -c '%a %G' "$DAEMON_SOCKET")" = "660 quantunnel" ] ||
-    fail "the control socket is $(stat -c '%a %G' "$DAEMON_SOCKET")"
-pass "the control socket belongs to the quantunnel group"
+# Anyone may connect to the socket; the daemon decides whom to answer.
+[ "$(stat -c '%a' "$DAEMON_SOCKET")" = 666 ] ||
+    fail "the control socket has mode $(stat -c '%a' "$DAEMON_SOCKET")"
+pass "the control socket is open to connections"
 
-as_member() { setpriv --reuid=65534 --regid=quantunnel --clear-groups "$@"; }
-as_stranger() { setpriv --reuid=65534 --regid=65534 --clear-groups "$@"; }
+# Who a process is decides, not which groups it happens to run with: the
+# member is in the group file and runs without the group, and the stranger
+# runs with the group and is not in the file.
+useradd --system --user-group --no-create-home --shell /usr/sbin/nologin qtmember
+CREATED_USER=yes
+usermod -aG quantunnel qtmember
+as_member() { setpriv --reuid=qtmember --regid=qtmember --clear-groups "$@"; }
+as_stranger() { setpriv --reuid=65534 --regid=quantunnel --clear-groups "$@"; }
 
 if as_stranger quantunnel net list >/dev/null 2>"$SCRATCH/stranger"; then
     fail "a user outside the group could use the daemon"
 fi
-grep -q "may not use" "$SCRATCH/stranger" || fail "unexpected refusal: $(cat "$SCRATCH/stranger")"
-pass "a user outside the group is refused"
+grep -q "only members of the quantunnel group" "$SCRATCH/stranger" ||
+    fail "unexpected refusal: $(cat "$SCRATCH/stranger")"
+if as_stranger quantunnel net join "$SCRATCH/absent.invite" >/dev/null 2>&1 ||
+    as_stranger quantunnel net disconnect >/dev/null 2>&1; then
+    fail "a user outside the group could make a request"
+fi
+pass "a user outside the group is refused and told who may"
+
+# Membership is looked up for each request: a user added to the group is
+# let in at once, with no new login, and one removed is shut out at once.
+useradd --system --user-group --no-create-home --shell /usr/sbin/nologin qtcheck
+as_new() { setpriv --reuid=qtcheck --regid=qtcheck --clear-groups "$@"; }
+if as_new quantunnel net list >/dev/null 2>&1; then
+    fail "a new user could use the daemon before being added to the group"
+fi
+usermod -aG quantunnel qtcheck
+as_new quantunnel net list >/dev/null || fail "a user just added to the group was refused"
+gpasswd -d qtcheck quantunnel >/dev/null
+if as_new quantunnel net list >/dev/null 2>&1; then
+    fail "a user removed from the group could still use the daemon"
+fi
+pass "joining and leaving the group take effect at once"
 
 quantunnel invite "$CONFIG_DIR/$NAME.toml" device --network checkclient \
     --output "$SCRATCH/device.invite" >/dev/null
@@ -211,6 +243,23 @@ pass "the daemon connects from behind its sandbox"
 listed="$(as_member quantunnel net list)"
 [[ "$listed" == checkclient*connected* ]] || fail "unexpected list: $listed"
 pass "the member sees the network as connected"
+
+# A restart is what a reboot does to the daemon: the connection comes back.
+systemctl restart "$DAEMON_UNIT" || fail "the daemon did not restart"
+restored=
+for _ in $(seq 1 40); do
+    if [[ "$(as_member quantunnel net list 2>/dev/null)" == checkclient*connected* ]]; then
+        restored=yes
+        break
+    fi
+    sleep 0.25
+done
+[ -n "$restored" ] || {
+    journalctl -u "$DAEMON_UNIT" --no-pager -n 30 >&2 || true
+    fail "the connection did not come back after a restart"
+}
+[ -f /var/lib/quantunnel/daemon.json ] || fail "nothing was remembered in the state directory"
+pass "a restarted daemon connects again what was connected"
 
 as_member quantunnel net disconnect >/dev/null || fail "the disconnect failed"
 ip link show qtun0 >/dev/null 2>&1 && fail "the interface outlived the disconnect"

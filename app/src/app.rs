@@ -6,12 +6,16 @@ use std::time::Duration;
 
 use eframe::egui;
 
+use crate::allow;
 use crate::model::Model;
 use crate::ui;
 use crate::worker::{Socket, Worker};
 
 /// The application's name, as the window title and the desktop's ID for it.
 pub const APP_ID: &str = "quantunnel";
+
+/// How asking the desktop for an administrator ended.
+type Allowed = Result<(), String>;
 
 /// The running application.
 pub struct App {
@@ -20,6 +24,8 @@ pub struct App {
     /// Files chosen in the system's file window, which runs on its own
     /// thread because it blocks until the person is done.
     chosen: (Sender<PathBuf>, Receiver<PathBuf>),
+    /// How the desktop's password window ended; it blocks too.
+    allowed: (Sender<Allowed>, Receiver<Allowed>),
 }
 
 impl App {
@@ -28,11 +34,27 @@ impl App {
     pub fn new(socket: &Path, context: &egui::Context) -> Self {
         let context = context.clone();
 
+        let mut model = Model::new();
+
+        model.user = allow::user_name();
+
         Self {
-            model: Model::new(),
+            model,
             worker: Worker::start(Socket::new(socket), move || context.request_repaint()),
             chosen: mpsc::channel(),
+            allowed: mpsc::channel(),
         }
+    }
+
+    fn allow(&self, user: String, context: &egui::Context) {
+        let allowed = self.allowed.0.clone();
+        let context = context.clone();
+
+        std::thread::spawn(move || {
+            let _ = allowed.send(allow::allow(&user));
+
+            context.request_repaint();
+        });
     }
 
     fn choose_file(&self, context: &egui::Context) {
@@ -61,6 +83,10 @@ impl eframe::App for App {
             self.model.apply(update);
         }
 
+        for result in self.allowed.1.try_iter() {
+            self.model.allowed(result);
+        }
+
         let mut actions = Vec::new();
 
         for file in self.chosen.1.try_iter() {
@@ -80,6 +106,10 @@ impl eframe::App for App {
 
         if outcome.choose_file {
             self.choose_file(ui.ctx());
+        }
+
+        if let Some(user) = outcome.allow {
+            self.allow(user, ui.ctx());
         }
 
         actions.extend(outcome.actions);

@@ -12,6 +12,7 @@ struct Screen {
     model: Model,
     actions: Vec<Action>,
     choose_file: bool,
+    allow: Option<String>,
 }
 
 fn screen(updates: Vec<Update>) -> Harness<'static, Screen> {
@@ -36,6 +37,10 @@ fn screen_at(updates: Vec<Update>, pixels_per_point: f32) -> Harness<'static, Sc
 
                 state.actions.extend(outcome.actions);
                 state.choose_file |= outcome.choose_file;
+
+                if outcome.allow.is_some() {
+                    state.allow = outcome.allow;
+                }
             },
             state,
         );
@@ -69,11 +74,43 @@ fn a_daemon_that_is_not_running_is_explained_with_the_command_to_start_it() {
 }
 
 #[test]
-fn a_user_outside_the_group_is_told_how_to_be_let_in() {
-    let harness = screen(vec![Update::Polled(Err(Daemon::Forbidden))]);
+fn a_user_who_is_not_allowed_can_ask_to_be_with_one_click() {
+    let mut harness = screen(vec![Update::Polled(Err(Daemon::Forbidden))]);
 
+    // Without a name there is only the command to copy.
     assert!(shows(&harness, "You are not allowed to use Quantunnel yet"));
     assert!(shows(&harness, "sudo usermod -aG quantunnel \"$USER\""));
+    assert!(!shows(&harness, "Allow me to use Quantunnel…"));
+
+    harness.state_mut().model.user = Some("alice".to_owned());
+    harness.run_steps(2);
+    assert!(shows(&harness, "sudo usermod -aG quantunnel alice"));
+
+    click(&mut harness, "Allow me to use Quantunnel…");
+    assert_eq!(harness.state().allow.as_deref(), Some("alice"));
+    assert!(shows(&harness, "Waiting for the password window…"));
+    assert!(
+        !shows(&harness, "Allow me to use Quantunnel…"),
+        "one password window at a time"
+    );
+
+    // The window was dismissed: the reason is shown and the button is back.
+    harness.state_mut().model.allowed(Err(
+        "The password window was closed, so nothing was changed.".to_owned(),
+    ));
+    harness.run_steps(2);
+    assert!(shows(
+        &harness,
+        "The password window was closed, so nothing was changed."
+    ));
+    assert!(shows(&harness, "Allow me to use Quantunnel…"));
+
+    // Allowed: the daemon answers at the next look, and the window follows.
+    harness.state_mut().model.allowed(Ok(()));
+    harness.state_mut().model.apply(polled(Vec::new(), None));
+    harness.run_steps(2);
+    assert!(shows(&harness, "Not connected"));
+    assert!(!shows(&harness, "Allow me to use Quantunnel…"));
 }
 
 #[test]
@@ -260,7 +297,7 @@ fn screenshots() {
     split.address = Some("10.99.0.4/24".to_owned());
     split.endpoint = Some("198.51.100.20:51820".parse().unwrap());
 
-    let states: [(&str, Vec<Update>); 4] = [
+    let states: [(&str, Vec<Update>); 5] = [
         (
             "app-connected",
             vec![polled(
@@ -280,6 +317,10 @@ fn screenshots() {
             "app-no-daemon",
             vec![Update::Polled(Err(Daemon::NotRunning))],
         ),
+        (
+            "app-not-allowed",
+            vec![Update::Polled(Err(Daemon::Forbidden))],
+        ),
     ];
 
     std::fs::create_dir_all(&directory).unwrap();
@@ -288,6 +329,8 @@ fn screenshots() {
         // Twice the pixels for the same window, so the image is sharp.
         let mut harness = screen_at(updates, 2.0);
 
+        harness.state_mut().model.user = Some("alice".to_owned());
+        harness.run_steps(2);
         harness
             .render()
             .expect("the window could not be rendered")

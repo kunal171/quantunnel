@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::oneshot;
 
-use super::control::group_id_in;
+use super::control::{group_id_in, is_member_in};
 use super::{
     ControlSocket, Launcher, Manager, NetworkInfo, NetworkState, Request, Response, group_id,
     request,
@@ -624,18 +624,18 @@ async fn the_socket_carries_requests_and_survives_bad_clients() {
 }
 
 #[tokio::test]
-async fn a_group_may_be_given_the_socket() {
+async fn a_socket_for_a_group_admits_by_user_not_by_file_mode() {
     let directory = TempDir::new();
     let path = directory.0.join("control.sock");
-    // The only group an unprivileged test can certainly give a file to.
     let group = fs::metadata(&directory.0).unwrap().gid();
     let socket = ControlSocket::bind(&path, Some(group)).unwrap();
     let metadata = fs::metadata(socket.path()).unwrap();
 
-    assert_eq!(metadata.permissions().mode() & 0o777, 0o660);
-    assert_eq!(metadata.gid(), group);
+    // Anyone may connect; who is answered is decided per connection.
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o666);
 
     // Binding again replaces a stale socket, but never another file.
+    drop(socket);
     drop(ControlSocket::bind(&path, None).unwrap());
 
     let file = directory.0.join("file");
@@ -643,6 +643,99 @@ async fn a_group_may_be_given_the_socket() {
     fs::write(&file, "kept").unwrap();
     assert!(ControlSocket::bind(&file, None).is_err());
     assert_eq!(fs::read_to_string(&file).unwrap(), "kept");
+}
+
+#[tokio::test]
+async fn a_user_who_is_not_admitted_is_told_so_and_changes_nothing() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+    let path = directory.0.join("control.sock");
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let socket = ControlSocket::bind_strict(&path, {
+        let asked = Arc::clone(&asked);
+
+        move |user| {
+            asked.lock().unwrap().push(user);
+            false
+        }
+    })
+    .unwrap();
+    let serving = tokio::spawn(async move {
+        socket.serve(&mut manager).await;
+    });
+
+    for request in [
+        Request::Networks,
+        Request::Join {
+            invite: invite_text("office"),
+        },
+        connect("office"),
+    ] {
+        let Response::Forbidden { message } = ask(&path, request).await.unwrap().unwrap() else {
+            panic!("a user who is not admitted was answered");
+        };
+
+        assert!(message.contains("not allowed"), "{message}");
+    }
+
+    // The kernel said who was asking, and nothing they sent was acted on.
+    let own = fs::metadata(&directory.0).unwrap().uid();
+
+    assert_eq!(*asked.lock().unwrap(), [own, own, own]);
+    assert!(!directory.networks().join("office.toml").exists());
+    assert_eq!(tunnels.launched(), 0);
+
+    serving.abort();
+    let _ = serving.await;
+}
+
+#[tokio::test]
+async fn the_owner_of_a_checked_socket_is_always_admitted() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+    let path = directory.0.join("control.sock");
+    let socket = ControlSocket::bind_checked(&path, |_| false).unwrap();
+    let serving = tokio::spawn(async move {
+        socket.serve(&mut manager).await;
+    });
+
+    assert_eq!(
+        ask(&path, Request::Networks).await.unwrap().unwrap(),
+        Response::Networks {
+            networks: Vec::new()
+        }
+    );
+
+    serving.abort();
+    let _ = serving.await;
+}
+
+#[test]
+fn membership_is_the_primary_group_or_a_listing_in_the_group_file() {
+    let passwd = "root:x:0:0:root:/root:/bin/bash\n\
+                  alice:x:1000:1000:Alice:/home/alice:/bin/bash\n\
+                  bob:x:1001:984::/home/bob:/bin/sh\n\
+                  carol:x:1002:1002::/home/carol:/bin/sh\n\
+                  al:x:1003:1003::/home/al:/bin/sh\n\
+                  broken line\n";
+    let groups = "root:x:0:\n\
+                  quantunnel:x:984:alice, dave\n\
+                  alice:x:1000:\n\
+                  others:x:985:carol,al\n\
+                  short:x\n";
+
+    assert!(is_member_in(passwd, groups, 1000, 984), "listed by name");
+    assert!(is_member_in(passwd, groups, 1001, 984), "primary group");
+    assert!(!is_member_in(passwd, groups, 1002, 984), "in another group");
+    // A name that is the start of a member's name is not that member.
+    assert!(!is_member_in(passwd, groups, 1003, 984));
+    assert!(is_member_in(passwd, groups, 1003, 985));
+    // Listed in the group, but no such account: nobody is admitted for it.
+    assert!(!is_member_in(passwd, groups, 1004, 984));
+    assert!(!is_member_in(passwd, groups, 0, 984));
+    assert!(!is_member_in("", "", 1000, 984));
 }
 
 #[test]
@@ -662,4 +755,156 @@ fn nobody_is_listening_is_an_error_not_a_response() {
     let directory = TempDir::new();
 
     assert!(request(&directory.0.join("absent.sock"), &Request::Status).is_err());
+}
+
+/// A manager that remembers in the test's directory, as a restart would
+/// find it.
+fn remembering(directory: &TempDir, tunnels: &Tunnels) -> Manager {
+    manager(directory, tunnels).remembering(&directory.0.join("state/daemon.json"))
+}
+
+#[tokio::test]
+async fn a_connection_is_restored_after_a_restart_until_it_is_disconnected() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut first = remembering(&directory, &tunnels);
+
+    // Nothing to restore the first time.
+    assert_eq!(first.restore().await, None);
+
+    join(&mut first, "office").await;
+    first.handle(connect("office")).await;
+    // The daemon stops, as at a reboot: not the person's wish to disconnect.
+    first.shutdown().await;
+    drop(first);
+
+    let mut second = remembering(&directory, &tunnels);
+
+    assert_eq!(second.restore().await.as_deref(), Some("office"));
+    assert_eq!(second.active(), Some("office"));
+    assert_eq!(tunnels.launched(), 2);
+
+    // Disconnecting is the person's wish, and it holds across restarts.
+    assert_eq!(second.handle(Request::Disconnect).await, done("office"));
+    drop(second);
+
+    let mut third = remembering(&directory, &tunnels);
+
+    assert_eq!(third.restore().await, None);
+    assert_eq!(third.active(), None);
+    assert_eq!(tunnels.launched(), 2);
+}
+
+#[tokio::test]
+async fn a_tunnel_that_died_is_still_restored() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut first = remembering(&directory, &tunnels);
+
+    join(&mut first, "office").await;
+    first.handle(connect("office")).await;
+    tunnels.fail_running("the interface disappeared");
+    tokio::task::yield_now().await;
+    assert_eq!(states(&mut first).await[0].1, NetworkState::Failed);
+    drop(first);
+
+    let mut second = remembering(&directory, &tunnels);
+
+    assert_eq!(second.restore().await.as_deref(), Some("office"));
+    second.shutdown().await;
+}
+
+#[tokio::test]
+async fn what_cannot_be_restored_is_reported_and_never_stops_the_start() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut first = remembering(&directory, &tunnels);
+
+    join(&mut first, "office").await;
+    first.handle(connect("office")).await;
+    first.shutdown().await;
+    drop(first);
+
+    // The tunnel cannot start this time.
+    tunnels.behave(Behaviour::FailsAtOnce);
+
+    let mut second = remembering(&directory, &tunnels);
+
+    assert_eq!(second.restore().await, None);
+
+    let listed = networks(&mut second).await;
+
+    assert_eq!(listed[0].state, NetworkState::Failed);
+    assert!(listed[0].error.is_some());
+    drop(second);
+
+    // It is tried again at the next start, and works.
+    tunnels.behave(Behaviour::Runs);
+
+    let mut third = remembering(&directory, &tunnels);
+
+    assert_eq!(third.restore().await.as_deref(), Some("office"));
+    third.handle(Request::Disconnect).await;
+
+    // A record that is rubbish, or names something that is not a network,
+    // is ignored.
+    let state = directory.0.join("state/daemon.json");
+
+    for record in [
+        "not json",
+        r#"{"connected":"../office"}"#,
+        r#"{"connected":"gone"}"#,
+        "{}",
+    ] {
+        fs::write(&state, record).unwrap();
+
+        let mut manager = remembering(&directory, &tunnels);
+
+        assert_eq!(manager.restore().await, None, "{record}");
+        assert_eq!(manager.active(), None);
+    }
+}
+
+#[tokio::test]
+async fn leaving_a_remembered_network_forgets_it() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut first = remembering(&directory, &tunnels);
+
+    join(&mut first, "office").await;
+    first.handle(connect("office")).await;
+    first.shutdown().await;
+    first
+        .handle(Request::Leave {
+            network: "office".to_owned(),
+        })
+        .await;
+    drop(first);
+
+    let launched = tunnels.launched();
+    let mut second = remembering(&directory, &tunnels);
+
+    assert_eq!(second.restore().await, None);
+    assert_eq!(tunnels.launched(), launched);
+    assert_eq!(
+        fs::read_to_string(directory.0.join("state/daemon.json")).unwrap(),
+        "{}"
+    );
+}
+
+#[tokio::test]
+async fn a_manager_that_does_not_remember_starts_idle() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut first = manager(&directory, &tunnels);
+
+    join(&mut first, "office").await;
+    first.handle(connect("office")).await;
+    first.shutdown().await;
+    drop(first);
+
+    let mut second = manager(&directory, &tunnels);
+
+    assert_eq!(second.restore().await, None);
+    assert!(!directory.0.join("state").exists());
 }

@@ -4,6 +4,38 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.10.0
+
+### Added
+
+- A Debian package, `quantunnel_<version>_amd64.deb`, in every release: the command, the
+  application, and the daemon, installed under `/usr`, with the daemon started.
+- The daemon remembers the network that is connected and connects it again when it starts,
+  so a connection comes back after a reboot. `disconnect` forgets it; `--no-restore` turns
+  this off, and `--state` says where it is remembered.
+- The application offers **Allow me to use Quantunnel…** to a person who is not in the
+  `quantunnel` group yet. It asks the desktop for an administrator's password and adds them.
+- `Manager::remembering` and `Manager::restore`; `ControlSocket::bind_checked` for a rule of
+  your own about who is admitted; `daemon::is_member`; `Response::Forbidden`.
+
+### Changed
+
+- With `--group`, the daemon no longer relies on the socket file's group. Anyone can connect,
+  and the daemon admits root, its own user, and the group's members by the user ID the kernel
+  reports, read from `/etc/passwd` and `/etc/group` for each connection. **Being added to the
+  group takes effect at once; logging out and in is no longer needed.** Being removed does
+  too.
+- A user who is not admitted gets `{"result":"forbidden",…}` instead of a refused connection.
+- The daemon's unit has a state directory, `/var/lib/quantunnel`, and no longer needs
+  `CAP_CHOWN`. Install it again.
+
+### Security
+
+- A process that runs with the `quantunnel` group but as a user who is not a member is no
+  longer admitted: the user decides, not the process's groups.
+- Users and groups that exist only in a directory service are not found. Such a user is
+  refused, never admitted by mistake.
+
 ## 0.9.0
 
 ### Added

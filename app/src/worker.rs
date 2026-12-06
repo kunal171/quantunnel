@@ -78,6 +78,16 @@ impl Worker {
     }
 }
 
+/// One round trip. A daemon that does not admit this user is as much out
+/// of reach as one that is not running.
+fn ask(transport: &impl Transport, request: &Request) -> Result<Response, Daemon> {
+    match transport.request(request) {
+        Ok(Response::Forbidden { .. }) => Err(Daemon::Forbidden),
+        Ok(response) => Ok(response),
+        Err(error) => Err(Daemon::from_error(&error)),
+    }
+}
+
 fn as_request(action: &Action) -> Request {
     match action {
         Action::Connect(network) => Request::Connect {
@@ -98,18 +108,16 @@ pub fn poll(transport: &impl Transport) -> Result<Snapshot, Daemon> {
     let unexpected = |response: Response| {
         Daemon::Unreachable(format!("it answered something unexpected: {response:?}"))
     };
-    let networks = match transport.request(&Request::Networks) {
-        Ok(Response::Networks { networks }) => networks,
-        Ok(other) => return Err(unexpected(other)),
-        Err(error) => return Err(Daemon::from_error(&error)),
+    let networks = match ask(transport, &Request::Networks)? {
+        Response::Networks { networks } => networks,
+        other => return Err(unexpected(other)),
     };
 
     // The report is only worth a second round trip while something runs.
     let report = if networks.iter().any(|network| is_running(network.state)) {
-        match transport.request(&Request::Status) {
-            Ok(Response::Status { report, .. }) => report.map(|report| *report),
-            Ok(other) => return Err(unexpected(other)),
-            Err(error) => return Err(Daemon::from_error(&error)),
+        match ask(transport, &Request::Status)? {
+            Response::Status { report, .. } => report.map(|report| *report),
+            other => return Err(unexpected(other)),
         }
     } else {
         None
@@ -129,9 +137,7 @@ fn run(
     loop {
         match actions.recv_timeout(interval) {
             Ok(action) => {
-                let result = transport
-                    .request(&as_request(&action))
-                    .map_err(|error| Daemon::from_error(&error));
+                let result = ask(transport, &as_request(&action));
 
                 if updates.send(Update::Finished(action, result)).is_err() {
                     return;

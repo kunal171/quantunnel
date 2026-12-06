@@ -14,7 +14,8 @@
 | Invites: one command to add a device, one to join | Done |
 | A daemon with a local control API, so applications need no privileges | Done |
 | A desktop application for Linux, and an installer | Done |
-| Packages for distributions, connecting at login, a tray icon | Next |
+| A Debian package, and connections that come back after a reboot | Done |
+| A test between real machines, a tray icon, other platforms | Next |
 | Inner IPv6, other platforms, a network management API | Later |
 
 The order of work and the reasoning behind it are in

@@ -45,6 +45,8 @@ jobs:
           scripts/package.sh target/release "${name}"
           tar -czf "${name}.tar.gz" "${name}"
           sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256"
+          package="$(scripts/build-deb.sh "${name}" .)"
+          sha256sum "$(basename "${package}")" > "$(basename "${package}").sha256"
 
       - name: Extract the release notes
         run: |
@@ -60,6 +62,7 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" \
             --title "Quantunnel ${VERSION}" \
             --notes-file notes.md \
-            quantunnel-*.tar.gz quantunnel-*.tar.gz.sha256
+            quantunnel-*.tar.gz quantunnel-*.tar.gz.sha256 \
+            quantunnel_*.deb quantunnel_*.deb.sha256
         env:
           GH_TOKEN: ${{ github.token }}

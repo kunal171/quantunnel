@@ -9,10 +9,13 @@
 //! - [`worker`] talks to the daemon on a thread of its own, so the window
 //!   never waits for an answer.
 //! - [`ui`] draws a model and returns what the person asked for.
-//! - [`app`] ties the three to a window.
+//! - [`allow`] asks the desktop for an administrator when the person is not
+//!   yet allowed to use the daemon.
+//! - [`app`] ties them to a window.
 
 #![warn(missing_docs)]
 
+pub mod allow;
 pub mod app;
 pub mod model;
 pub mod ui;

@@ -24,12 +24,15 @@ sudo install -m 0644 sysusers.d/quantunnel.conf /etc/sysusers.d/
 sudo systemd-sysusers                                   # creates the quantunnel group
 sudo install -m 0644 systemd/quantunnel-daemon.service /etc/systemd/system/
 sudo systemctl enable --now quantunnel-daemon
-sudo usermod -aG quantunnel "$USER"                     # then log out and in again
+sudo usermod -aG quantunnel "$USER"                     # takes effect at once
 ```
 
 > **Members of the `quantunnel` group can choose where this device's traffic goes**: they can
 > join a network from any invite and send everything through it. Add only people you would
 > trust with that. Without `--group`, only root can use the daemon.
+
+The daemon looks membership up for every request, so someone you add can connect straight
+away, without logging in again, and someone you remove is shut out straight away.
 
 ## Use it
 
@@ -63,8 +66,12 @@ somewhere other than `/run/quantunnel-daemon/control.sock`.
 ## What to know
 
 - **One network at a time.** Connecting a second one is refused until you disconnect.
-- **Nothing connects by itself.** After a reboot the daemon is running and idle. For a tunnel
-  that must be up from boot, use [`quantunnel@<name>`](systemd.md) for that network instead.
+- **A connection lasts until you disconnect.** The daemon remembers the network you connected
+  and connects it again when it starts, so it comes back after a reboot, before anyone logs
+  in. `disconnect` is what ends that. Start the daemon with `--no-restore` to have it idle
+  after every start instead.
+- **A tunnel that fails is not restarted** until the daemon next starts; connect again by
+  hand. A tunnel that merely loses its server keeps trying by itself.
 - **One or the other.** Do not run the same network through the daemon and as
   `quantunnel@<name>`.
 - **A kill switch is removed by `disconnect`** and by stopping the daemon, which are both clean
@@ -86,5 +93,7 @@ sudo quantunnel daemon --group quantunnel
 | `--dir` | `/etc/quantunnel` |
 | `--socket` | `/run/quantunnel-daemon/control.sock` |
 | `--group` | none: only the user the daemon runs as may connect |
+| `--state` | `/var/lib/quantunnel/daemon.json`: which network to connect again at the next start |
+| `--no-restore` | off: remember nothing, and start idle every time |
 
 `SIGINT` or `SIGTERM` disconnects and exits.
