@@ -17,7 +17,8 @@ guide, or go straight to the
 ## Features
 
 - **Post-quantum by default**: hybrid X25519 + ML-KEM-768 key agreement and authentication.
-- **Many peers, one server**, with roaming between networks and automatic rekeying.
+- **Many peers, one server**, with roaming between networks and automatic rekeying. Peers are
+  added and removed while the server runs.
 - **Full tunnel**: all IPv4 and DNS through the tunnel, IPv6 blocked.
 - **Kill switch** that stays in place if the client crashes.
 - **Operable**: a systemd unit with readiness and watchdog, and `quantunnel status` to ask a running tunnel what it is doing.
@@ -76,7 +77,7 @@ with the unit in [`packaging/systemd/`](packaging/systemd/).
 ## Use it as a library
 
 ```toml
-quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.5.0", default-features = false }
+quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.6.0", default-features = false }
 ```
 
 | Level | You provide | Guide |
@@ -91,6 +92,7 @@ Runnable examples, none of which need root:
 cargo run --example in_memory        # two tunnels in one process, no I/O
 cargo run --example custom_device    # real UDP with your own packet device
 cargo run --example config_in_code   # configuration without a TOML file
+cargo run --example live_peers       # enrol and revoke peers on a running server
 cargo run --example sdk_tour         # identities, key files, peers, firewall rules
 ```
 

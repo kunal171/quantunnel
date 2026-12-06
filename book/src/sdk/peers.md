@@ -29,6 +29,30 @@ control plane can enrol and revoke clients without restarting anything.
 `remove_peer` drops the peer's sessions and any handshake in progress at once. Datagrams it
 sends afterwards are ignored, and it cannot connect again until it is added back.
 
+## While the server runs
+
+At level 3 you own the `ServerTunnel`, so you call `add_peer` and `remove_peer` whenever you
+like. At level 2 the event loop owns it. Create a `QueryHandle` and pass its other half to
+`serve_with_queries`:
+
+```rust,ignore
+{{#include ../../../examples/live_peers.rs:control}}
+```
+
+`change` runs a closure with exclusive access to the server inside its event loop, and gives
+back what the closure returns. `ask` does the same for reading:
+
+```rust,ignore
+{{#include ../../../examples/live_peers.rs:change}}
+```
+
+Nothing is locked, and the closure runs between two datagrams, so it must not block. The
+complete program is
+[examples/live_peers.rs](https://github.com/kunal171/quantunnel/blob/master/examples/live_peers.rs).
+
+At level 1, `runtime::run_with_reloads` applies whole configurations for you; see
+[Reloading](run.md#reloading).
+
 ## Status
 
 `peers()` and `peer(&id)` return a `PeerStatus`:

@@ -10,7 +10,8 @@
 | Automated end-to-end test with real interfaces | Done |
 | systemd service with readiness notification and watchdog | Done |
 | Status socket and `quantunnel status`, with traffic statistics | Done |
-| Inner IPv6, other platforms, management API | Later |
+| Adding and removing peers while the server runs | Done |
+| Inner IPv6, other platforms, a network management API | Later |
 
 The order of work and the reasoning behind it are in
 [v2-roadmap.md](https://github.com/kunal171/quantunnel/blob/master/docs/v2-roadmap.md). Each

@@ -43,6 +43,41 @@ sudo nft add rule ip quantunnel_nat postrouting ip saddr 10.210.0.0/24 oifname "
 
 With forwarding on, clients can also reach each other through the server.
 
+## Adding and removing peers
+
+A running server applies changes to its `[[peer]]` blocks when it receives `SIGHUP`:
+
+```bash
+quantunnel check server.toml       # a file with a mistake would be refused anyway
+sudo kill -HUP "$(pidof quantunnel)"          # or: sudo systemctl reload quantunnel@office
+```
+
+| In the new file | What happens |
+|---|---|
+| A peer that was not there | Added; it can connect at once |
+| A peer that is gone | Removed; its session ends immediately |
+| Different `allowed_ips` | Replaced: the peer reconnects under the new rules |
+| Only a different `name` | Renamed; the session is untouched |
+| Nothing different | Untouched: no reconnect, no lost packet |
+
+The log says what was done:
+
+```text
+info  received SIGHUP; reading server.toml again
+info  reloaded: 1 added, 0 removed, 0 replaced, 0 renamed, 3 unchanged
+```
+
+A file that is not valid, or that names a key file that cannot be read, changes nothing: the
+server logs `reload failed; nothing was changed: …` with the offending key and keeps running as
+it was.
+
+Only peers are reloaded. A change to `[interface]`, including the private key, is noted in the
+log and takes effect at the next start. A client ignores `SIGHUP`; restart it to change its
+configuration.
+
+A removed client notices on its own after its keepalives go unanswered, about 30 seconds, and
+then keeps trying to reconnect until it is stopped.
+
 ## Protection against overload
 
 A server does public-key work only for clients that have earned it:

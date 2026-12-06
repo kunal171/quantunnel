@@ -81,6 +81,18 @@ When the tunnel fails on its own, the kill switch stays in place, as described i
 service, and the new process replaces the stale table. Between the failure and the restart the
 host stays closed.
 
+## Changing peers without a restart
+
+Edit the server's configuration file, check it, and reload:
+
+```bash
+quantunnel check /etc/quantunnel/office.toml
+sudo systemctl reload quantunnel@office
+```
+
+The server adds the peers that are new and removes the ones that are gone. Everyone else stays
+connected. See [Adding and removing peers](server.md#adding-and-removing-peers).
+
 ## A server that cannot be reached
 
 A client counts as started only after its first handshake. The unit sets
