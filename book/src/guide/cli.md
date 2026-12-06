@@ -3,9 +3,10 @@
 ```text
 quantunnel keygen <private-key-file> <public-key-file>
 quantunnel id <public-key-file>
-quantunnel invite <config-file> <name> [options]
+quantunnel server setup [<network>] [--endpoint <address>] [options]
+quantunnel invite <network or config-file> <name> [options]
 quantunnel join <invite-file> [--dir <directory>]
-quantunnel revoke <config-file> <name>
+quantunnel revoke <network or config-file> <name>
 quantunnel daemon [--dir <directory>] [--socket <path>] [--group <group>]
 quantunnel net list|status|connect|disconnect|join|leave
 quantunnel check <config-file>
@@ -18,9 +19,10 @@ quantunnel kill-switch off
 |---|---|---|
 | `keygen` | Creates a new identity. Refuses to overwrite a file. The private file is written with mode `0600`. | no |
 | `id` | Prints the identity ID of a public key file | no |
-| `invite` | Adds a device to a server's configuration and writes an invite file for it. See [Inviting devices](invites.md). | write access to the configuration |
+| `server setup` | Creates a server: keys, a configuration in `/etc/quantunnel`, and a running, enabled service. See [Running a server](server.md). | yes |
+| `invite` | Adds a device to a server's configuration, writes an invite file for it, and reloads the server if it runs as a service. See [Inviting devices](invites.md). | write access to the configuration |
 | `join` | Turns an invite into a device's configuration and keys, in `/etc/quantunnel` or `--dir` | write access to the directory |
-| `revoke` | Removes a device from a server's configuration | write access to the configuration |
+| `revoke` | Removes a device from a server's configuration, and reloads the server if it runs as a service | write access to the configuration |
 | `daemon` | Runs the service that connects this device's networks on request. See [The daemon](daemon.md). | yes |
 | `net …` | Asks the daemon to list, join, connect, disconnect, or leave networks | no: membership of the daemon's group |
 | `quantunnel-app` | A separate program: [the desktop application](app.md) | no |

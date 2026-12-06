@@ -14,8 +14,11 @@ server                                         device
 ## Create an invite
 
 ```bash
-sudo quantunnel invite /etc/quantunnel/office.toml laptop --endpoint 203.0.113.10:51820
+sudo quantunnel invite office laptop
 ```
+
+`office` is the network's name, which stands for `/etc/quantunnel/office.toml`; a path to a
+configuration file anywhere else works too.
 
 ```text
 added      laptop to /etc/quantunnel/office.toml
@@ -32,13 +35,13 @@ What it does on the server:
 - appends a `[[peer]]` block to the configuration file, leaving the rest of the file, comments
   included, as it was.
 
-A running server takes the device on when it is reloaded:
-`sudo systemctl reload quantunnel@office` or `sudo kill -HUP "$(pidof quantunnel)"`. Devices
-already connected are not disturbed.
+A server that runs as the service `quantunnel@office` is reloaded for you, and knows the
+device at once. One started by hand takes the device on when you reload it:
+`sudo kill -HUP "$(pidof quantunnel)"`. Devices already connected are not disturbed.
 
 | Option | Meaning |
 |---|---|
-| `--endpoint ADDRESS:PORT` | Where devices reach the server. Needed when the server listens on every address (`0.0.0.0`). Host names are not supported yet. |
+| `--endpoint ADDRESS:PORT` | Where devices reach the server. Defaults to `endpoint` in the server's [`[server]` section](configuration.md#server), which `quantunnel server setup` writes, and then to the address the server listens on if that is a single one. Host names are not supported yet. |
 | `--full-tunnel` | Send all of the device's IPv4 traffic through the tunnel. Without it, only traffic for the tunnel network. |
 | `--dns ADDRESS` | A resolver for the device to use through the tunnel; repeatable. Needs `--full-tunnel`. |
 | `--kill-switch` | Turn the device's [kill switch](full-tunnel.md#kill_switch) on. Needs `--full-tunnel`. |
@@ -71,12 +74,12 @@ sudo systemctl enable --now quantunnel@office            # or as a service
 ## Remove a device
 
 ```bash
-sudo quantunnel revoke /etc/quantunnel/office.toml laptop
-sudo systemctl reload quantunnel@office
+sudo quantunnel revoke office laptop
 ```
 
-The device's block and its key are removed from the server. After the reload it is cut off at
-once and its address is free for the next invite.
+The device's block and its key are removed from the server. A server that runs as a service is
+reloaded for you; the device is cut off at once and its address is free for the next invite.
+Reload a server started by hand yourself.
 
 ## How secret is an invite?
 

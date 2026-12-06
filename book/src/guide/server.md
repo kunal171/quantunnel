@@ -1,5 +1,54 @@
 # Running a server
 
+## In one command
+
+```bash
+sudo quantunnel server setup office --endpoint 203.0.113.10
+```
+
+This creates the server's identity and `/etc/quantunnel/office.toml`, enables the service
+`quantunnel@office` so that it starts with the machine, and starts it. Nothing that exists is
+overwritten: a second run with the same name is refused.
+
+| Option | Meaning |
+|---|---|
+| `<network>` | The network's name, `vpn` if left out. Devices see it, and it names the files and the service. |
+| `--endpoint ADDRESS[:PORT]` | The public address devices reach this machine at. Needed when the machine does not have that address itself, as on most rented machines; the command tells you when it is. |
+| `--port PORT` | The UDP port to listen on, `51820` by default |
+| `--address ADDRESS/PREFIX` | The server's address inside the tunnel and its network, `10.210.0.1/24` by default. Devices get the addresses after it. |
+| `--no-nat` | Only connect devices to the server and to each other; do not pass their traffic on to the internet |
+| `--no-start` | Write the files and start nothing |
+| `--dir DIRECTORY` | Write somewhere other than `/etc/quantunnel`. Nothing is started then: the service runs only networks in `/etc/quantunnel`. |
+
+The command never asks another machine what this one's address is. It looks at the address the
+machine would send from, and uses it only if it is a public one.
+
+### Firewalls
+
+The server opens nothing in a firewall it did not install. `server setup` looks for one on the
+machine and prints the commands that open it:
+
+| Found | Commands it prints |
+|---|---|
+| `ufw` active | `ufw allow 51820/udp`, and `ufw route allow in on qtun0` and `out on qtun0` for passing traffic on |
+| `firewalld` running | `firewall-cmd --permanent --add-port=51820/udp`, the tunnel interface into the `trusted` zone, and a reload |
+| `/etc/iptables/rules.v4` | `iptables -I INPUT -p udp --dport 51820 -j ACCEPT`, the same for `FORWARD` in and out of `qtun0`, and `netfilter-persistent save` |
+
+### On a rented machine
+
+Two things are different there, and both are outside the machine:
+
+- **The provider's firewall.** Allow incoming UDP on the server's port to the machine in the
+  provider's console: a security list, security group, or firewall rule, depending on what they
+  call it. Until then nothing arrives, and a device stays at "connecting".
+- **The address.** Give `--endpoint` the public address the console shows.
+
+Oracle Cloud's Ubuntu images also reject everything but SSH with `iptables` rules of their own;
+that is the third row of the table above. The release packages are for 64-bit Intel and AMD
+processors, so choose a shape with one of those, not an Arm one, and Ubuntu 24.04 or newer.
+
+## The configuration it writes
+
 A server needs a UDP port that clients can reach, and one `[[peer]]` block per client. It may
 start with none: [`quantunnel invite`](invites.md) writes the blocks for you, and this page
 describes what they mean.
@@ -8,8 +57,13 @@ describes what they mean.
 [interface]
 role        = "server"
 address     = "10.210.0.1/24"
-private_key = "server.key"
+private_key = "office.key"
 listen      = "0.0.0.0:51820"
+status_socket = "/run/quantunnel/office.sock"
+
+[server]
+endpoint = "203.0.113.10:51820"
+nat      = true
 
 [[peer]]
 name        = "laptop"
@@ -31,19 +85,32 @@ allowed_ips = ["10.210.0.3/32"]
 ## Letting clients reach each other and the internet
 
 Quantunnel moves packets between each client and the server's tunnel interface. Passing them on
-is ordinary Linux routing, and stays host configuration:
+to the internet takes two more things from the server's kernel, and `nat = true` in the
+`[server]` section has the server arrange both for as long as it runs:
+
+- **IPv4 forwarding** is turned on, and turned off again when the server stops if it was off
+  before.
+- **A translation**, in an `nftables` table of its own called `quantunnel_nat`, gives packets
+  from the tunnel's network the server's own address as they leave by any other interface, so
+  that replies come back to it. The same table tells TCP connections the packet size that fits
+  the tunnel.
+
+Nothing is written to the machine's permanent configuration, and nothing is left when the
+server stops. With forwarding on, clients also reach each other through the server; traffic
+between two clients is not translated.
+
+Without `nat`, clients reach the server's tunnel address and nothing beyond it. To arrange
+forwarding yourself instead, leave `nat` out:
 
 ```bash
-# Let the server route between interfaces.
 sudo sysctl -w net.ipv4.ip_forward=1
-
-# Translate tunnel addresses when they leave by the public interface (here eth0).
-sudo nft add table ip quantunnel_nat
-sudo nft add chain ip quantunnel_nat postrouting '{ type nat hook postrouting priority srcnat; }'
-sudo nft add rule ip quantunnel_nat postrouting ip saddr 10.210.0.0/24 oifname "eth0" masquerade
+sudo nft add table ip my_nat
+sudo nft add chain ip my_nat postrouting '{ type nat hook postrouting priority srcnat; }'
+sudo nft add rule ip my_nat postrouting ip saddr 10.210.0.0/24 oifname "eth0" masquerade
 ```
 
-With forwarding on, clients can also reach each other through the server.
+A firewall on the machine that drops forwarded packets still does so; see
+[Firewalls](#firewalls) above.
 
 ## Adding and removing peers
 

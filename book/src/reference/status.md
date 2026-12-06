@@ -16,6 +16,7 @@
 | A desktop application for Linux, and an installer | Done |
 | A Debian package, and connections that come back after a reboot | Done |
 | A tunnel that stops is started again, with its kill switch held in between | Done |
+| A server set up in one command, passing traffic on by itself | Done |
 | A test between real machines, a tray icon, other platforms | Next |
 | Inner IPv6, other platforms, a network management API | Later |
 
