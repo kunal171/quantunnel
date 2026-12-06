@@ -8,10 +8,23 @@
 - `nftables` (the `nft` command), only for the kill switch and the IPv6 block
 - For the desktop application: a desktop with OpenGL, which every current one has
 
-## With the installer
+## The Debian package
 
-Each [release](https://github.com/kunal171/quantunnel/releases) is one archive with its SHA-256
+For Ubuntu 24.04 or later, Debian 13 or later, and distributions built on them. Each
+[release](https://github.com/kunal171/quantunnel/releases) has a `.deb` and its SHA-256
 checksum.
+
+```bash
+sudo apt install ./quantunnel_*_amd64.deb
+```
+
+It installs the same things as the installer below, under `/usr`. `sudo apt remove quantunnel`
+removes the programs and keeps your networks; `sudo apt purge quantunnel` also deletes
+`/etc/quantunnel` and with it this computer's keys.
+
+## The installer
+
+For any other distribution with `systemd`. Each release also has an archive:
 
 ```bash
 tar xzf quantunnel-*-x86_64-unknown-linux-gnu.tar.gz
@@ -27,10 +40,13 @@ This installs:
 | `quantunnel-app`, [the desktop application](app.md) | `/usr/local/bin`, with an entry in your applications menu |
 | [The daemon](daemon.md), enabled and started | `quantunnel-daemon.service` |
 | The unit for [tunnels that start at boot](systemd.md) | `quantunnel@.service` |
-| The `quantunnel` group, with you in it | Log out and in for it to take effect |
+| The `quantunnel` group, with you in it | Takes effect at once |
 
 Running it again upgrades in place. `sudo ./install.sh --uninstall` removes all of it and
 leaves your networks in `/etc/quantunnel` alone.
+
+Use the package or the installer, not both: one installs to `/usr` and the other to
+`/usr/local`.
 
 On a server you do not need the daemon or the application; installing only the command is
 enough:

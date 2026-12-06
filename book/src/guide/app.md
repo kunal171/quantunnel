@@ -6,21 +6,22 @@ A window for connecting and disconnecting: no terminal, no `sudo`.
 
 ## Install
 
-Download the archive from the [releases page](https://github.com/kunal171/quantunnel/releases),
-unpack it, and run the installer:
+On Ubuntu 24.04 or later, Debian 13 or later, and their relatives, download the `.deb` from the
+[releases page](https://github.com/kunal171/quantunnel/releases) and open it, or:
 
 ```bash
-tar xzf quantunnel-*-x86_64-unknown-linux-gnu.tar.gz
-cd quantunnel-*/
-sudo ./install.sh
+sudo apt install ./quantunnel_*_amd64.deb
 ```
 
-Then **log out and in again**, and open **Quantunnel** from your applications.
+Then open **Quantunnel** from your applications. On other distributions, use
+[the installer in the archive](install.md).
 
-The installer puts the programs in `/usr/local/bin`, starts
-[the background service](daemon.md), and adds you to the `quantunnel` group, which is what
-allows you to connect without a password. Logging out and in is what makes the group take
-effect. `sudo ./install.sh --uninstall` removes everything except your networks.
+Either way the programs are installed, [the background service](daemon.md) is started, and you
+are allowed to use it. If the package was installed for you by someone else, or through a
+software centre, the window says **You are not allowed to use Quantunnel yet** the first time:
+click **Allow me to use Quantunnel…** and enter an administrator's password, once.
+
+<img src="../images/app-not-allowed.png" alt="The window offering to allow the person to use Quantunnel" width="380">
 
 ## Join a network
 
@@ -45,8 +46,9 @@ Click **Connect** beside a network. The top line shows where things are:
 
 Click **Disconnect** to stop. One network can be connected at a time.
 
-**Closing the window does not disconnect.** The background service keeps the connection; open
-the application again to see it or to stop it.
+**Closing the window does not disconnect, and neither does restarting the computer.** The
+background service keeps the connection and makes it again after a reboot, before anyone logs
+in. It ends when you click **Disconnect**.
 
 A network marked *all traffic* sends everything through it while connected. One marked
 *kill switch* also blocks all traffic while it is connecting or reconnecting, so nothing leaves
@@ -64,7 +66,7 @@ this computer. To join it again you need a new invite.
 | The window says | What to do |
 |---|---|
 | **The Quantunnel service is not running** | Run the command it shows. The window carries on by itself once the service is up. |
-| **You are not allowed to use Quantunnel yet** | You are not in the `quantunnel` group, or have not logged out and in since you were added. |
+| **You are not allowed to use Quantunnel yet** | Click **Allow me to use Quantunnel…**, or run the command it shows. It takes effect at once. |
 | **Could not connect: …** under a network | The reason is shown. Click **Connect** to try again. |
 | **Connecting…** for a long time | The server is unreachable: check your internet connection, and ask whoever runs the network whether the server is up. |
 

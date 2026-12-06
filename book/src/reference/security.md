@@ -21,9 +21,9 @@
 - An [invite file](../guide/invites.md) contains the device's private key, and the person who
   created it has seen that key. Whoever reads the file can connect as the device until it is
   revoked. Invites do not expire.
-- Everyone allowed to use [the daemon's](../guide/daemon.md) socket can join a network of their
-  choosing and route the device's traffic through it. The socket is root's alone unless a
-  group is named.
+- Everyone the [daemon](../guide/daemon.md) admits can join a network of their choosing and
+  route the device's traffic through it. It admits root alone unless a group is named, and
+  then that group's members by user ID, as the kernel reports it for each connection.
 - The kill switch starts with the tunnel. Traffic sent before `quantunnel up` is not covered.
 - `allow_lan` trusts every private IPv4 range, not only the network the host is attached to.
 - Inner IPv4 only; IPv6 is blocked, not tunnelled.
