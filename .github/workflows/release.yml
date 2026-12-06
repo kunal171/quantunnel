@@ -43,7 +43,7 @@ jobs:
         run: |
           name="quantunnel-${VERSION}-x86_64-unknown-linux-gnu"
           mkdir "${name}"
-          cp target/release/quantunnel README.md CHANGELOG.md "${name}/"
+          cp target/release/quantunnel README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "${name}/"
           cp -r examples/config "${name}/examples"
           cp -r packaging/systemd "${name}/systemd"
           tar -czf "${name}.tar.gz" "${name}"

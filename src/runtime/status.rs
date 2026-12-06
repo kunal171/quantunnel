@@ -13,7 +13,7 @@
 
 use std::io::{self, Read};
 use std::net::SocketAddr;
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{fmt, fs};
@@ -27,6 +27,13 @@ use crate::tunnel::{Traffic, TunnelState};
 /// The largest report a reader accepts; a server with thousands of peers
 /// stays far below it.
 const MAX_REPORT_LENGTH: u64 = 16 * 1024 * 1024;
+
+/// Mode of the socket file: only its owner may connect.
+const SOCKET_MODE: u32 = 0o600;
+
+/// How long one reader may take to accept its report before the socket moves
+/// on to the next. A local reader takes milliseconds.
+const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A snapshot of one running tunnel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -302,8 +309,9 @@ impl fmt::Display for StatusReport {
 /// The Unix socket a tunnel answers status requests on.
 ///
 /// Binding removes a socket file a previous process left behind. Dropping
-/// the value removes the file again. Only a user who can connect to the
-/// socket, by default its owner, can read the report.
+/// the value removes the file again. The file is created with mode `0600`
+/// whatever the process's umask is, so only its owner can read the report;
+/// a program that wants to share it can change the mode afterwards.
 #[derive(Debug)]
 pub struct StatusSocket {
     listener: UnixListener,
@@ -328,8 +336,26 @@ impl StatusSocket {
             Err(error) => return Err(error),
         }
 
+        // Bound under a temporary name, restricted, and only then moved into
+        // place, so the socket is never reachable with the umask's mode.
+        let mut temporary = path.as_os_str().to_owned();
+
+        temporary.push(format!(".{}.tmp", std::process::id()));
+
+        let temporary = PathBuf::from(temporary);
+        let _ = fs::remove_file(&temporary);
+        let listener = UnixListener::bind(&temporary)?;
+        let placed = fs::set_permissions(&temporary, fs::Permissions::from_mode(SOCKET_MODE))
+            .and_then(|()| fs::rename(&temporary, path));
+
+        if let Err(error) = placed {
+            let _ = fs::remove_file(&temporary);
+
+            return Err(error);
+        }
+
         Ok(Self {
-            listener: UnixListener::bind(path)?,
+            listener,
             path: path.to_owned(),
         })
     }
@@ -344,8 +370,17 @@ impl StatusSocket {
     ///
     /// `report` returning `None` means there is no tunnel to ask any more;
     /// the connection is then closed without a document. A connection that
-    /// fails is logged and the next one is accepted.
-    pub async fn serve(&self, mut report: impl AsyncFnMut() -> Option<StatusReport>) {
+    /// fails, or whose reader does not take the report within two seconds,
+    /// is logged and dropped, and the next one is accepted.
+    pub async fn serve(&self, report: impl AsyncFnMut() -> Option<StatusReport>) {
+        self.serve_with_timeout(report, SEND_TIMEOUT).await;
+    }
+
+    async fn serve_with_timeout(
+        &self,
+        mut report: impl AsyncFnMut() -> Option<StatusReport>,
+        send_timeout: Duration,
+    ) {
         loop {
             let mut stream = match self.listener.accept().await {
                 Ok((stream, _)) => stream,
@@ -363,12 +398,21 @@ impl StatusSocket {
 
                 document.push('\n');
 
-                if let Err(error) = stream.write_all(document.as_bytes()).await {
-                    log::debug!("status socket: could not send the report: {error}");
+                // A reader that connects and never reads must not keep
+                // every later reader waiting.
+                let sending = async {
+                    stream.write_all(document.as_bytes()).await?;
+                    stream.shutdown().await
+                };
+
+                match tokio::time::timeout(send_timeout, sending).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        log::debug!("status socket: could not send the report: {error}");
+                    }
+                    Err(_) => log::debug!("status socket: a reader did not take its report"),
                 }
             }
-
-            let _ = stream.shutdown().await;
         }
     }
 }
@@ -578,6 +622,74 @@ mod tests {
 
         assert_eq!(first, expected);
         assert_eq!(second, expected);
+    }
+
+    #[tokio::test]
+    async fn the_socket_file_is_private_whatever_the_umask() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = SocketPath::new();
+        let _socket = StatusSocket::bind(&path.0).unwrap();
+        let mode = std::fs::metadata(&path.0).unwrap().permissions().mode();
+
+        assert_eq!(mode & 0o777, 0o600);
+
+        // Nothing is left of the temporary name it was bound under.
+        let directory = path.0.parent().unwrap();
+        let prefix = path.0.file_name().unwrap().to_str().unwrap().to_owned();
+        let leftovers = std::fs::read_dir(directory)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+
+                name.starts_with(&prefix) && name.ends_with(".tmp")
+            })
+            .count();
+
+        assert_eq!(leftovers, 0);
+    }
+
+    #[tokio::test]
+    async fn a_reader_that_never_reads_does_not_block_the_next() {
+        let path = SocketPath::new();
+        let socket = StatusSocket::bind(&path.0).unwrap();
+
+        // Far larger than a socket buffer, so sending waits for the reader.
+        let mut expected = report();
+        let peer = expected.peers[0].clone();
+
+        expected.peers = vec![peer; 20_000];
+
+        let serving = {
+            let expected = expected.clone();
+
+            async move {
+                socket
+                    .serve_with_timeout(async || Some(expected.clone()), Duration::from_millis(100))
+                    .await;
+            }
+        };
+        let reading = tokio::task::spawn_blocking({
+            let path = path.0.clone();
+
+            move || {
+                // Connects first and never reads; kept open until the end.
+                let stuck = std::os::unix::net::UnixStream::connect(&path).unwrap();
+                let report = StatusReport::read(&path).unwrap();
+
+                drop(stuck);
+                report
+            }
+        });
+
+        let read = tokio::select! {
+            () = serving => unreachable!("serve never returns"),
+            read = reading => read.unwrap(),
+        };
+
+        assert_eq!(read.peers.len(), 20_000);
     }
 
     #[tokio::test]

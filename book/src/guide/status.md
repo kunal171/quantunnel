@@ -101,10 +101,9 @@ nc -U /run/quantunnel/office.sock
 
 ## Who can ask
 
-The socket file is owned by the user who runs the tunnel, root under `systemd`, and only a user
-who may connect to it, by default that owner, gets an answer. The report names identities and
-addresses, nothing secret, so you may widen that with `chmod` on the socket after the tunnel
-starts, or with a group-writable directory.
+The socket file is owned by the user who runs the tunnel, root under `systemd`, and is created
+with mode `0600`, so only that user gets an answer. The report names identities and addresses,
+nothing secret, so you may widen that with `chmod` on the socket after the tunnel starts.
 
 ## Under systemd
 

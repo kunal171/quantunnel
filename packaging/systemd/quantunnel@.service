@@ -34,6 +34,11 @@ RuntimeDirectoryPreserve=yes
 KillSignal=SIGTERM
 KillMode=mixed
 TimeoutStopSec=20
+# A client is "started" only after its first handshake. With a start timeout,
+# an unreachable server would make systemd stop the client with SIGTERM,
+# which is the clean stop and removes the kill switch. Without one the
+# client keeps trying, with the kill switch on, for as long as it takes.
+TimeoutStartSec=infinity
 # A failed tunnel keeps its kill switch; the next start replaces it.
 Restart=on-failure
 RestartSec=5

@@ -4,9 +4,13 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
-## Unreleased
+## 0.5.0
 
 ### Added
+
+- Licence: MIT or Apache-2.0, at your option.
+- `scripts/systemd-check.sh` runs the shipped unit under a real `systemd`; CI runs it on every
+  push.
 
 - `quantunnel status` shows, for every peer, what has been carried since the tunnel started:
   packets and bytes each way, rejected frames, rekeys, and how long ago the last handshake and
@@ -19,6 +23,16 @@ and says so here.
 - `tunnel::PeerStatus` has a new field, `traffic`.
 - `runtime::status::PeerReport` has a new field, `traffic`; a report written by an older version
   still parses, with zero counts.
+- The status socket is created with mode `0600` whatever the umask is.
+
+### Fixed
+
+- **Kill switch under systemd:** the unit had the default 90-second start timeout. A client
+  whose server was unreachable was stopped with `SIGTERM` when it expired, which removed the
+  kill switch until the restart five seconds later. The unit now sets
+  `TimeoutStartSec=infinity`. If you installed the unit from 0.3.0 or 0.4.0, install it again.
+- A status reader that connected and never read could keep every later reader waiting. A
+  reader now has two seconds to take its report.
 
 ## 0.4.0
 
