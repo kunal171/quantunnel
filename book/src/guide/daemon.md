@@ -59,8 +59,8 @@ somewhere other than `/run/quantunnel-daemon/control.sock`.
 | `disconnected` | Not running |
 | `connecting` | Running; the server has not answered yet. It keeps trying. |
 | `connected` | Carrying traffic |
-| `reconnecting` | The session was lost and is being replaced |
-| `failed` | The last attempt ended with an error, which is shown |
+| `reconnecting` | The session was lost and is being replaced, or the tunnel itself ended and the daemon is starting it again; then the reason is shown |
+| `failed` | A connection you asked for could not start; the error is shown |
 | `invalid` | The configuration file cannot be used, and why |
 
 ## What to know
@@ -70,13 +70,20 @@ somewhere other than `/run/quantunnel-daemon/control.sock`.
   and connects it again when it starts, so it comes back after a reboot, before anyone logs
   in. `disconnect` is what ends that. Start the daemon with `--no-restore` to have it idle
   after every start instead.
-- **A tunnel that fails is not restarted** until the daemon next starts; connect again by
-  hand. A tunnel that merely loses its server keeps trying by itself.
+- **A tunnel that ends by itself is started again.** If its interface is deleted, or it stops
+  with an error, the daemon starts it again after one second, then two, four, and so on up to
+  a minute between attempts, for as long as it takes. Meanwhile the network shows as
+  `reconnecting` with the reason. A tunnel that merely loses its server never stopped: it
+  keeps trying by itself, as before.
+- **Only `disconnect` ends that.** While a network is being reconnected it is still the one
+  in use: connecting another, or leaving it, is refused until you disconnect.
+  `quantunnel net connect <name>` on it makes the next attempt now.
 - **One or the other.** Do not run the same network through the daemon and as
   `quantunnel@<name>`.
 - **A kill switch is removed by `disconnect`** and by stopping the daemon, which are both clean
-  stops. It stays in place if the daemon is killed or crashes; `sudo quantunnel kill-switch off`
-  removes it.
+  stops. It stays in place between two attempts to start a tunnel again, so nothing leaves
+  unprotected in the meantime, and `disconnect` removes it then too. It also stays if the
+  daemon is killed or crashes; `sudo quantunnel kill-switch off` removes it.
 - **`leave` is local.** The server still accepts the device's key until someone runs
   `quantunnel revoke` there.
 - Networks you wrote by hand work too: any client configuration `/etc/quantunnel/<name>.toml`

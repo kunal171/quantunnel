@@ -41,14 +41,15 @@ Click **Connect** beside a network. The top line shows where things are:
 |---|---|
 | **Connecting to office…** | Waiting for the network's server to answer. It keeps trying until you click **Cancel**. |
 | **Connected to office** | Working. The line below shows how much has been sent and received. |
-| **Reconnecting to office…** | The connection was lost, for example because you changed Wi-Fi. It comes back by itself. |
+| **Reconnecting to office…** | The connection was lost, for example because you changed Wi-Fi, or it stopped and is being started again. It comes back by itself; the line below says what happened. |
 | **Not connected** | Nothing is running. |
 
 Click **Disconnect** to stop. One network can be connected at a time.
 
 **Closing the window does not disconnect, and neither does restarting the computer.** The
 background service keeps the connection and makes it again after a reboot, before anyone logs
-in. It ends when you click **Disconnect**.
+in. If the connection stops for any other reason, the service starts it again for as long as
+it takes. It ends when you click **Disconnect**.
 
 A network marked *all traffic* sends everything through it while connected. One marked
 *kill switch* also blocks all traffic while it is connecting or reconnecting, so nothing leaves
