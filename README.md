@@ -76,7 +76,7 @@ with the unit in [`packaging/systemd/`](packaging/systemd/).
 ## Use it as a library
 
 ```toml
-quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.4.0", default-features = false }
+quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.5.0", default-features = false }
 ```
 
 | Level | You provide | Guide |
@@ -105,3 +105,9 @@ scripts/e2e.sh        # the real binary with TUN, routes, and nftables in throwa
 
 Design documents are in [`docs/`](docs/), the book's source is in [`book/`](book/), and changes
 between releases are in [`CHANGELOG.md`](CHANGELOG.md).
+
+## Licence
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT licence](LICENSE-MIT), at your option. Unless you state otherwise, any contribution you
+submit for inclusion is licensed the same way, without additional terms.

@@ -1,10 +1,11 @@
 [package]
 name = "quantunnel"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 description = "A post-quantum VPN for Linux and a library for building private networks"
 repository = "https://github.com/kunal171/quantunnel"
 readme = "README.md"
+license = "MIT OR Apache-2.0"
 keywords = ["vpn", "post-quantum", "ml-kem", "tunnel", "networking"]
 categories = ["network-programming", "cryptography"]
 
