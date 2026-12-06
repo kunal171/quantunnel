@@ -45,7 +45,7 @@ A network is:
 | `name` | string | The configuration file's name without `.toml` |
 | `state` | string | `disconnected`, `connecting`, `connected`, `reconnecting`, `failed`, `invalid` |
 | `address` | string | The device's address in the network; absent when `invalid` |
-| `endpoint` | string | The server's address; absent when `invalid` |
+| `endpoint` | string | Where the server is, as configured: `address:port` or `name:port`; absent when `invalid` |
 | `full_tunnel` | boolean | |
 | `kill_switch` | boolean | |
 | `error` | string | Present when `failed` or `invalid`, and when `reconnecting` because the tunnel ended and is being started again |

@@ -62,6 +62,10 @@ one machine:
   it, found without sending anything; `setup::is_public` is the test it applies.
 - `setup::HostFirewall::commands` are the commands that open a firewall for a server.
 
+The endpoint is a `net::server_address::ServerAddress`: an address, or a host name with a port.
+It is plain text until a tunnel starts; `runtime::resolve::resolve` is the lookup the runtime
+uses, for a program that drives its own socket.
+
 The endpoint lands in the configuration's `[server]` section, so `invite::create` needs no
 endpoint afterwards. A program that manages servers for people calls `create_server` once and
 `invite::create` per device, and never writes a file by hand.

@@ -27,11 +27,30 @@ A client has exactly one peer, its server. A server has one `[[peer]]` block per
 |---|---|---|
 | `public_key` | both | The other side's public identity file |
 | `allowed_ips` | both | Inner networks that belong to this peer. Packets from the peer must come from them, and a server routes packets for them to this peer. Peers of one server may not overlap. |
-| `endpoint` | client | The server's IP address and port. Host names are not resolved. |
+| `endpoint` | client | Where the server is: an IP address and port, or a host name and port such as `vpn.example.com:51820`. See [a server found by name](#a-server-found-by-name). |
 | `name` | server | A label for logs, unique among the server's peers |
 
 A server is not told where its peers are. It learns each peer's address when the peer connects
 and follows it when it moves.
+
+## A server found by name
+
+A host name suits a server whose address is not fixed, such as one at home kept findable by a
+dynamic DNS name.
+
+- The name is looked up **once, each time the tunnel starts**, with the system's resolver, and
+  before anything on the system is changed. The tunnel then talks to that address.
+- A running tunnel does not look the name up again. With a full tunnel the system's resolver is
+  reached through the tunnel, and with a kill switch nothing else leaves the machine, so a
+  tunnel that has lost its server has no way to ask. If the server's address has changed,
+  disconnect and connect again.
+- The name is looked up as IPv4, or as IPv6 if `listen` is an IPv6 address. A name that cannot
+  be found stops the tunnel from starting, with nothing left behind.
+- The background service remembers the address each name last stood for until it is restarted.
+  A tunnel that stopped by itself is started again behind its kill switch, where no lookup can
+  get out, and uses that address.
+- The lookup is an ordinary DNS question, asked before the tunnel exists: whoever answers DNS
+  for the device learns the server's name. An address tells them nothing.
 
 ## `[server]`
 
@@ -39,7 +58,7 @@ Only for a server, and optional.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `endpoint` | none | The address and port devices reach this server at from outside. [`quantunnel invite`](invites.md) puts it in every invite, so it need not be said each time. Needed when it is not the address in `listen`: a server that listens on every address, or one whose public address is translated by its provider. |
+| `endpoint` | none | The address or host name, and the port, that devices reach this server at from outside. [`quantunnel invite`](invites.md) puts it in every invite, so it need not be said each time. Needed when it is not the address in `listen`: a server that listens on every address, or one whose public address is translated by its provider. |
 | `nat` | `false` | Pass the peers' traffic on to other networks under the server's own address, which is what a device with `full_tunnel` needs from its server. While it runs, the server turns on IPv4 forwarding and installs the translation; see [Running a server](server.md#letting-clients-reach-each-other-and-the-internet). |
 
 ## `[client]`

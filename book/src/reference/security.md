@@ -25,6 +25,9 @@
 - Everyone the [daemon](../guide/daemon.md) admits can join a network of their choosing and
   route the device's traffic through it. It admits root alone unless a group is named, and
   then that group's members by user ID, as the kernel reports it for each connection.
+- A server given by host name is looked up in DNS before the tunnel exists, so whoever answers
+  DNS for the device learns that name. A false answer cannot stand in for the server, whose
+  identity is pinned; it can only keep the device from connecting.
 - The kill switch starts with the tunnel. Traffic sent before `quantunnel up` is not covered.
 - `allow_lan` trusts every private IPv4 range, not only the network the host is attached to.
 - Inner IPv4 only; IPv6 is blocked, not tunnelled.

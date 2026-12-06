@@ -13,7 +13,7 @@ overwritten: a second run with the same name is refused.
 | Option | Meaning |
 |---|---|
 | `<network>` | The network's name, `vpn` if left out. Devices see it, and it names the files and the service. |
-| `--endpoint ADDRESS[:PORT]` | The public address devices reach this machine at. Needed when the machine does not have that address itself, as on most rented machines; the command tells you when it is. |
+| `--endpoint ADDRESS[:PORT]` | The public address devices reach this machine at, or a host name that stands for it, such as `vpn.example.com`. Needed when the machine does not have that address itself, as on most rented machines; the command tells you when it is. |
 | `--port PORT` | The UDP port to listen on, `51820` by default |
 | `--address ADDRESS/PREFIX` | The server's address inside the tunnel and its network, `10.210.0.1/24` by default. Devices get the addresses after it. |
 | `--no-nat` | Only connect devices to the server and to each other; do not pass their traffic on to the internet |
@@ -41,7 +41,9 @@ Two things are different there, and both are outside the machine:
 - **The provider's firewall.** Allow incoming UDP on the server's port to the machine in the
   provider's console: a security list, security group, or firewall rule, depending on what they
   call it. Until then nothing arrives, and a device stays at "connecting".
-- **The address.** Give `--endpoint` the public address the console shows.
+- **The address.** Give `--endpoint` the public address the console shows. If the address can
+  change, as on a home connection, give it a host name that follows it instead; see
+  [a server found by name](configuration.md#a-server-found-by-name).
 
 Oracle Cloud's Ubuntu images also reject everything but SSH with `iptables` rules of their own;
 that is the third row of the table above. Either kind of shape works there, AMD or Ampere
