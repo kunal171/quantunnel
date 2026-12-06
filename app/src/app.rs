@@ -1,5 +1,6 @@
 //! The window: a model, a worker, and the drawing between them.
 
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
@@ -7,6 +8,7 @@ use std::time::Duration;
 use eframe::egui;
 
 use crate::allow;
+use crate::instance;
 use crate::model::Model;
 use crate::ui;
 use crate::worker::{Socket, Worker};
@@ -127,7 +129,9 @@ impl eframe::App for App {
 /// Opens the window and runs until it is closed.
 ///
 /// Closing the window does not disconnect: the daemon owns the tunnel.
-pub fn run(socket: &Path) -> eframe::Result {
+/// With `instance`, the window comes to the front whenever the program is
+/// started again.
+pub fn run(socket: &Path, instance: Option<UnixListener>) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Quantunnel")
@@ -141,6 +145,18 @@ pub fn run(socket: &Path) -> eframe::Result {
     eframe::run_native(
         "Quantunnel",
         options,
-        Box::new(move |creation| Ok(Box::new(App::new(&socket, &creation.egui_ctx)))),
+        Box::new(move |creation| {
+            if let Some(listener) = instance {
+                let context = creation.egui_ctx.clone();
+
+                instance::listen(listener, move || {
+                    context.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    context.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    context.request_repaint();
+                });
+            }
+
+            Ok(Box::new(App::new(&socket, &creation.egui_ctx)))
+        }),
     )
 }
