@@ -11,10 +11,16 @@ use std::{fmt::Display, fs};
 
 use serde::Deserialize;
 
+use crate::net::server_address::ServerAddress;
+
 use super::{
     ClientConfig, Config, ConfigError, DEFAULT_INTERFACE_NAME, InterfaceConfig, PeerConfig,
     RemoteServer, RoleConfig, ServerConfig,
 };
+
+/// What an endpoint is written as, for errors.
+const ENDPOINT_FORM: &str = "an address or a host name with a port, such as 203.0.113.10:51820 or \
+                             vpn.example.com:51820";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,20 +122,14 @@ fn raw_peers(value: Option<toml::Value>) -> Result<Vec<RawPeer>, ConfigError> {
 struct ParsedPeer {
     name: Option<String>,
     public_key: PathBuf,
-    endpoint: Option<SocketAddr>,
+    endpoint: Option<ServerAddress>,
     allowed_ips: Vec<crate::net::cidr::Ipv4Cidr>,
 }
 
 fn parse_peer(prefix: &str, raw: RawPeer, base: &Path) -> Result<ParsedPeer, ConfigError> {
     let endpoint = raw
         .endpoint
-        .map(|text| {
-            parse(
-                &format!("{prefix}.endpoint"),
-                &text,
-                "an address and port such as 203.0.113.10:51820",
-            )
-        })
+        .map(|text| parse(&format!("{prefix}.endpoint"), &text, ENDPOINT_FORM))
         .transpose()?;
     let allowed_ips = raw
         .allowed_ips
@@ -249,13 +249,7 @@ fn server_role(
     });
     let endpoint = server
         .endpoint
-        .map(|text| {
-            parse(
-                "server.endpoint",
-                &text,
-                "an address and port such as 203.0.113.10:51820",
-            )
-        })
+        .map(|text| parse("server.endpoint", &text, ENDPOINT_FORM))
         .transpose()?;
 
     Ok(RoleConfig::Server(ServerConfig {

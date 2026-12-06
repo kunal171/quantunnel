@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::{error::Error, fmt, io};
 
 use crate::net::cidr::{Ipv4Cidr, Ipv4Interface};
+use crate::net::server_address::ServerAddress;
 
 mod file;
 
@@ -140,8 +141,9 @@ pub struct ClientConfig {
 pub struct RemoteServer {
     /// File holding the server's pinned public identity.
     pub public_key: PathBuf,
-    /// UDP address of the server.
-    pub endpoint: SocketAddr,
+    /// Where the server is reached over UDP: an address, or a host name
+    /// that is looked up each time the tunnel starts.
+    pub endpoint: ServerAddress,
     /// Inner source networks the server may send from.
     pub allowed_ips: Vec<Ipv4Cidr>,
 }
@@ -155,7 +157,7 @@ pub struct ServerConfig {
     /// invite tells them. Needed when it differs from `interface.listen`:
     /// a server that listens on every address, or one behind an address
     /// translation, as most rented machines are.
-    pub endpoint: Option<SocketAddr>,
+    pub endpoint: Option<ServerAddress>,
     /// Pass the peers' traffic on to other networks under the server's own
     /// address, which is what a full tunnel needs from its server. The
     /// server turns on IPv4 forwarding and installs the translation while
@@ -179,15 +181,17 @@ pub struct PeerConfig {
 }
 
 /// Rejects an endpoint nobody could send a datagram to.
-fn validate_endpoint(key: &str, endpoint: SocketAddr) -> Result<(), ConfigError> {
+fn validate_endpoint(key: &str, endpoint: &ServerAddress) -> Result<(), ConfigError> {
     if endpoint.port() == 0 {
         return Err(ConfigError::invalid(key, "port 0 is not a destination"));
     }
 
-    if endpoint.ip().is_unspecified() {
+    if let Some(address) = endpoint.address()
+        && address.ip().is_unspecified()
+    {
         return Err(ConfigError::invalid(
             key,
-            format!("{} is not a destination address", endpoint.ip()),
+            format!("{} is not a destination address", address.ip()),
         ));
     }
 
@@ -206,12 +210,18 @@ fn validate_allowed_ips(key: &str, allowed_ips: &[Ipv4Cidr]) -> Result<(), Confi
     Ok(())
 }
 
-/// Requires the local socket and the remote address to be the same IP version.
+/// Requires the local socket and the remote address to be the same IP
+/// version. A host name is looked up in the local socket's version when the
+/// tunnel starts, so there is nothing to compare yet.
 fn validate_same_family(
     key: &str,
     listen: SocketAddr,
-    endpoint: SocketAddr,
+    endpoint: &ServerAddress,
 ) -> Result<(), ConfigError> {
+    let Some(endpoint) = endpoint.address() else {
+        return Ok(());
+    };
+
     if listen.is_ipv4() != endpoint.is_ipv4() {
         return Err(ConfigError::invalid(
             key,
@@ -286,11 +296,13 @@ impl ClientConfig {
             return Err(ConfigError::invalid("peer.public_key", "is empty"));
         }
 
-        validate_endpoint("peer.endpoint", self.server.endpoint)?;
-        validate_same_family("peer.endpoint", interface.listen, self.server.endpoint)?;
+        validate_endpoint("peer.endpoint", &self.server.endpoint)?;
+        validate_same_family("peer.endpoint", interface.listen, &self.server.endpoint)?;
         validate_allowed_ips("peer.allowed_ips", &self.server.allowed_ips)?;
 
-        if self.full_tunnel && !self.server.endpoint.is_ipv4() {
+        // A name is looked up as IPv4 on an IPv4 socket, so the socket is
+        // what decides.
+        if self.full_tunnel && (self.server.endpoint.is_ipv6() || !interface.listen.is_ipv4()) {
             return Err(ConfigError::invalid(
                 "client.full_tunnel",
                 "requires an IPv4 peer.endpoint",
@@ -357,7 +369,7 @@ impl ServerConfig {
             ));
         }
 
-        if let Some(endpoint) = self.endpoint {
+        if let Some(endpoint) = &self.endpoint {
             validate_endpoint("server.endpoint", endpoint)?;
         }
 

@@ -15,6 +15,7 @@ use quantunnel::config::{Config, RoleConfig};
 use quantunnel::crypto::identity::PrivateIdentity;
 use quantunnel::daemon::{self, NetworkInfo, NetworkState, Request, Response};
 use quantunnel::invite::{self, Invite, InviteOptions};
+use quantunnel::net::server_address::ServerAddress;
 use quantunnel::platform::linux::firewall::remove_kill_switch;
 use quantunnel::runtime::key_files::{load_public_identity, write_identity};
 use quantunnel::runtime::{self, RunError, StatusReport, shutdown};
@@ -45,9 +46,10 @@ enum ServerAction {
         /// A name for the network, which devices will see.
         #[arg(default_value = "vpn")]
         name: String,
-        /// The address devices reach this machine at, such as 203.0.113.10,
-        /// with a port if it differs from --port. Needed when the machine
-        /// does not have its public address itself, as most rented ones.
+        /// Where devices reach this machine: an address such as 203.0.113.10
+        /// or a host name such as vpn.example.com, with a port if it differs
+        /// from --port. Needed when the machine does not have its public
+        /// address itself, as most rented ones.
         #[arg(long, value_name = "ADDRESS[:PORT]")]
         endpoint: Option<String>,
         /// The UDP port to listen on.
@@ -109,10 +111,11 @@ enum Command {
         config: PathBuf,
         /// A name for the device, such as laptop.
         name: String,
-        /// Where devices reach the server, such as 203.0.113.10:51820.
-        /// Needed when the server listens on every address.
+        /// Where devices reach the server, such as 203.0.113.10:51820 or
+        /// vpn.example.com:51820. Needed when the server listens on every
+        /// address and its configuration does not say.
         #[arg(long, value_name = "ADDRESS:PORT")]
-        endpoint: Option<SocketAddr>,
+        endpoint: Option<ServerAddress>,
         /// Send all of the device's traffic through the tunnel.
         #[arg(long)]
         full_tunnel: bool,
@@ -311,7 +314,7 @@ fn check(path: &Path) -> Result<(), RunError> {
     };
 
     if let RoleConfig::Server(server) = &config.role {
-        if let Some(endpoint) = server.endpoint {
+        if let Some(endpoint) = &server.endpoint {
             println!("reached at {endpoint}");
         }
 
@@ -556,21 +559,15 @@ struct SetupRequest<'a> {
     start: bool,
 }
 
-/// Reads `--endpoint`: an address, or an address and a port.
-fn parse_endpoint(text: &str, port: u16) -> Result<SocketAddr, RunError> {
-    if let Ok(endpoint) = text.parse::<SocketAddr>() {
-        return Ok(endpoint);
-    }
-
-    text.parse::<Ipv4Addr>()
-        .map(|address| SocketAddr::from((address, port)))
-        .map_err(|_| {
-            format!(
-                "--endpoint {text:?} is not an address such as 203.0.113.10 or \
-                 203.0.113.10:{port}"
-            )
-            .into()
-        })
+/// Reads `--endpoint`: an address or a host name, with or without a port.
+fn parse_endpoint(text: &str, port: u16) -> Result<ServerAddress, RunError> {
+    ServerAddress::parse_with_port(text, port).map_err(|error| {
+        format!(
+            "--endpoint: {error}. Give an address or a host name, such as 203.0.113.10, \
+             vpn.example.com, or either with a port: vpn.example.com:{port}"
+        )
+        .into()
+    })
 }
 
 /// The firewalls on this machine that would stop devices reaching it.
@@ -628,7 +625,7 @@ fn server_setup(request: &SetupRequest<'_>) -> Result<(), RunError> {
     let endpoint = match request.endpoint {
         Some(text) => parse_endpoint(text, request.port)?,
         None => match setup::reachable_address() {
-            Some(address) => SocketAddr::from((address, request.port)),
+            Some(address) => SocketAddr::from((address, request.port)).into(),
             None => {
                 let own = setup::outgoing_address().map_or_else(
                     || "This machine has no address to the internet".to_owned(),
@@ -672,7 +669,7 @@ fn server_setup(request: &SetupRequest<'_>) -> Result<(), RunError> {
     println!("config     {config}");
     println!("identity   {}", files.identity);
     println!("listens    UDP port {} on every address", server.port);
-    println!("reached at {endpoint}");
+    println!("reached at {}", server.endpoint);
     println!(
         "traffic    {}",
         if server.nat {
@@ -867,7 +864,7 @@ fn print_network(network: &NetworkInfo) {
         line.push_str(&format!(" {address}"));
     }
 
-    if let Some(endpoint) = network.endpoint {
+    if let Some(endpoint) = &network.endpoint {
         line.push_str(&format!(" via {endpoint}"));
     }
 
@@ -1051,7 +1048,7 @@ fn execute(cli: &Cli) -> Result<(), RunError> {
             &server_config(config),
             name,
             &InviteOptions {
-                endpoint: *endpoint,
+                endpoint: endpoint.clone(),
                 network: network.clone(),
                 full_tunnel: *full_tunnel,
                 dns: dns.clone(),

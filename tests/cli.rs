@@ -834,6 +834,68 @@ fn server_setup_writes_a_server_that_checks_and_invites_by_itself() {
 }
 
 #[test]
+fn a_server_set_up_with_a_host_name_hands_that_name_to_its_devices() {
+    let directory = TempDir::new();
+    let networks = directory.file("networks");
+    let printed = succeed(&[
+        "server",
+        "setup",
+        "home",
+        "--dir",
+        text(&networks),
+        "--endpoint",
+        "Home.Example.net",
+        "--port",
+        "4500",
+    ]);
+    let config = networks.join("home.toml");
+
+    assert!(
+        printed.contains("reached at home.example.net:4500"),
+        "{printed}"
+    );
+    assert!(succeed(&["check", text(&config)]).contains("reached at home.example.net:4500"));
+
+    let invite = directory.file("laptop.invite");
+
+    succeed(&[
+        "invite",
+        text(&config),
+        "laptop",
+        "--full-tunnel",
+        "--kill-switch",
+        "--output",
+        text(&invite),
+    ]);
+
+    let device = directory.file("device");
+    let joined = succeed(&["join", text(&invite), "--dir", text(&device)]);
+
+    assert!(joined.contains("at home.example.net:4500"), "{joined}");
+    assert!(
+        succeed(&["check", text(&device.join("home.toml"))]).contains("at home.example.net:4500")
+    );
+
+    // One invite can still say otherwise.
+    let other = directory.file("phone.invite");
+
+    succeed(&[
+        "invite",
+        text(&config),
+        "phone",
+        "--endpoint",
+        "other.example.net:4500",
+        "--output",
+        text(&other),
+    ]);
+    assert!(
+        std::fs::read_to_string(&other)
+            .unwrap()
+            .contains("endpoint = \"other.example.net:4500\"")
+    );
+}
+
+#[test]
 fn server_setup_says_what_it_needs_and_refuses_what_cannot_work() {
     let directory = TempDir::new();
     let networks = directory.file("networks");
@@ -842,8 +904,12 @@ fn server_setup_says_what_it_needs_and_refuses_what_cannot_work() {
 
     for (extra, expected) in [
         (
-            &["--endpoint", "somewhere"][..],
-            "is not an address such as",
+            &["--endpoint", "some where"][..],
+            "Give an address or a host name",
+        ),
+        (
+            &["--endpoint", "203.0.113"][..],
+            "neither an IP address nor a host name",
         ),
         (&["--endpoint", "0.0.0.0"][..], "server.endpoint"),
         (

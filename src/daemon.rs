@@ -29,7 +29,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -43,6 +42,7 @@ use zeroize::Zeroize;
 
 use crate::config::{Config, RoleConfig};
 use crate::invite::{self, Invite, JoinedFiles, validate_name};
+use crate::net::server_address::ServerAddress;
 use crate::platform::linux::firewall::remove_kill_switch;
 use crate::runtime::{self, StatusReport};
 
@@ -209,7 +209,7 @@ pub struct NetworkInfo {
     pub address: Option<String>,
     /// Where the network's server is; absent when `Invalid`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub endpoint: Option<SocketAddr>,
+    pub endpoint: Option<ServerAddress>,
     /// Whether all of the device's traffic goes through this network.
     #[serde(default)]
     pub full_tunnel: bool,
@@ -775,7 +775,7 @@ impl Manager {
             }
             Found::Client(config) => {
                 if let RoleConfig::Client(client) = &config.role {
-                    info.endpoint = Some(client.server.endpoint);
+                    info.endpoint = Some(client.server.endpoint.clone());
                     info.full_tunnel = client.full_tunnel;
                     info.kill_switch = client.kill_switch;
                 }

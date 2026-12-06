@@ -14,7 +14,7 @@ private_key = "client.key"       # relative paths start at this file's directory
 
 [peer]
 public_key  = "server.pub"
-endpoint    = "203.0.113.10:51820"
+endpoint    = "203.0.113.10:51820"   # or a host name: "vpn.example.com:51820"
 allowed_ips = ["0.0.0.0/0"]      # inner source addresses the server may use
 
 [client]

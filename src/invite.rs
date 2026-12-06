@@ -38,6 +38,7 @@ use crate::crypto::identity::{
     PRIVATE_IDENTITY_LENGTH, PUBLIC_IDENTITY_LENGTH, PrivateIdentity, PublicIdentity,
 };
 use crate::net::cidr::{Ipv4Cidr, Ipv4Interface};
+use crate::net::server_address::ServerAddress;
 use crate::runtime::key_files::{
     KeyFileError, load_private_identity, load_public_identity, write_identity,
     write_public_identity,
@@ -128,7 +129,7 @@ pub struct InviteOptions {
     /// The address devices use to reach the server. Needed when the server
     /// listens on every address, such as `0.0.0.0:51820`, because that is
     /// not somewhere a device can send to.
-    pub endpoint: Option<SocketAddr>,
+    pub endpoint: Option<ServerAddress>,
     /// The name the device will know this network by, and the name of the
     /// files [`accept`] writes. Defaults to the configuration file's name
     /// without its extension.
@@ -151,8 +152,8 @@ pub struct Invite {
     pub name: String,
     /// The device's address inside the tunnel.
     pub address: Ipv4Interface,
-    /// Where the server is reached.
-    pub endpoint: SocketAddr,
+    /// Where the server is reached: an address, or a host name.
+    pub endpoint: ServerAddress,
     /// Inner source networks the server may send from.
     pub allowed_ips: Vec<Ipv4Cidr>,
     /// Whether all IPv4 traffic goes through the tunnel.
@@ -360,7 +361,7 @@ impl Invite {
                 name: crate::config::DEFAULT_INTERFACE_NAME.to_owned(),
                 address: self.address,
                 private_key: files.private_key,
-                listen: if self.endpoint.is_ipv4() {
+                listen: if !self.endpoint.is_ipv6() {
                     SocketAddr::from(([0_u8; 4], 0))
                 } else {
                     SocketAddr::from(([0_u16; 8], 0))
@@ -370,7 +371,7 @@ impl Invite {
             role: RoleConfig::Client(ClientConfig {
                 server: RemoteServer {
                     public_key: files.server_key,
-                    endpoint: self.endpoint,
+                    endpoint: self.endpoint.clone(),
                     allowed_ips: self.allowed_ips.clone(),
                 },
                 full_tunnel: self.full_tunnel,
@@ -518,9 +519,9 @@ pub fn create(
 
     // What was said now, then what the server's file says, then the
     // address it listens on if that is one a device could use.
-    let endpoint = match options.endpoint.or(server.endpoint) {
+    let endpoint = match options.endpoint.clone().or_else(|| server.endpoint.clone()) {
         Some(endpoint) => endpoint,
-        None if !config.interface.listen.ip().is_unspecified() => config.interface.listen,
+        None if !config.interface.listen.ip().is_unspecified() => config.interface.listen.into(),
         None => {
             return Err(refused(format!(
                 "the server listens on {}, which is not an address a device can reach; say \
