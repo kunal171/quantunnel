@@ -47,7 +47,8 @@ Two things are different there, and both are outside the machine:
 
 Oracle Cloud's Ubuntu images also reject everything but SSH with `iptables` rules of their own;
 that is the third row of the table above. Either kind of shape works there, AMD or Ampere
-(Arm), with Ubuntu 22.04 or newer: install the `.deb` that matches.
+(Arm). On an Ubuntu image, 22.04 or newer, install the `.deb` that matches. On an Oracle Linux
+image, 8 or newer, install the `.rpm`; its firewall is `firewalld`, the second row.
 
 ## When a device cannot connect
 

@@ -1,9 +1,26 @@
 # Install
 
+## Which file
+
+Each [release](https://github.com/kunal171/quantunnel/releases) has these, for 64-bit Intel
+and AMD processors (`x86_64`, `amd64`) and for 64-bit Arm ones (`aarch64`, `arm64`), each with
+its SHA-256 checksum:
+
+| Your system | Take | It contains |
+|---|---|---|
+| Ubuntu 22.04 or later, Debian 12 or later, and relatives | [`quantunnel_<version>_<arch>.deb`](#the-debian-package) | The command, the services, the desktop application |
+| Fedora, RHEL, Rocky, AlmaLinux, Oracle Linux (8 or later), Amazon Linux | [`quantunnel-<version>-1.<arch>.rpm`](#the-rpm-package) | The command and the services |
+| Any other Linux, or any server | [`quantunnel-<version>-<arch>-unknown-linux-musl.tar.gz`](#any-linux-the-static-command) | The command and the services, with an installer |
+| Another desktop distribution with a current C library | [`quantunnel-<version>-<arch>-unknown-linux-gnu.tar.gz`](#the-installer) | Everything, with an installer |
+
+`uname -m` says which processor you have.
+
 ## Requirements
 
-- Linux on a 64-bit Intel or AMD processor (x86-64) or a 64-bit Arm one (aarch64), with the
-  C library of Ubuntu 22.04 or Debian 12, or a newer one
+- Linux on a 64-bit Intel or AMD processor (x86-64) or a 64-bit Arm one (aarch64)
+- For the desktop application, and for the `.deb` and the `-gnu` archive that contain it: the
+  C library of Ubuntu 22.04 or Debian 12, or a newer one. The `.rpm` and the `-musl` archive
+  have no such requirement.
 - `iproute2` (the `ip` command)
 - `systemd-resolved`, only for the `dns` option
 - `nftables` (the `nft` command), only for the kill switch and the IPv6 block, and for a
@@ -32,9 +49,53 @@ It installs the same things as the installer below, under `/usr`. `sudo apt remo
 removes the programs and keeps your networks; `sudo apt purge quantunnel` also deletes
 `/etc/quantunnel` and with it this computer's keys.
 
+## The RPM package
+
+For Fedora, RHEL and its relatives from version 8 on (Rocky, AlmaLinux, Oracle Linux), Amazon
+Linux:
+
+```bash
+sudo dnf install ./quantunnel-*-1."$(uname -m)".rpm
+```
+
+It contains the `quantunnel` command, linked statically, and the services: everything a server
+needs, and everything a device needs to connect from the command line. It does not contain the
+desktop application. The daemon is enabled and started, and whoever ran `sudo` is put in the
+`quantunnel` group, as with the other packages.
+
+`sudo dnf remove quantunnel` removes the programs and keeps your networks in `/etc/quantunnel`.
+
+These systems run `firewalld`. [`quantunnel server setup`](server.md) prints the commands that
+open it, and [`quantunnel server doctor`](server.md#when-a-device-cannot-connect) says whether
+it is in the way.
+
+## Any Linux: the static command
+
+The `-musl` archive holds the same command as the `.rpm`: it is linked statically, so it does
+not depend on the system's C library and runs on distributions older or more unusual than the
+packages support. It is the one to take for a server.
+
+```bash
+tar xzf quantunnel-*-"$(uname -m)"-unknown-linux-musl.tar.gz
+cd quantunnel-*-musl/
+sudo ./install.sh
+```
+
+The installer is [the one described below](#the-installer), without the desktop application.
+To install only the command:
+
+```bash
+sudo install -m 0755 quantunnel /usr/local/bin/
+```
+
+The statically linked command looks host names up by itself, in `/etc/hosts` and then with the
+resolvers in `/etc/resolv.conf`. It does not use the system's other name sources, such as
+mDNS (`.local` names).
+
 ## The installer
 
-For any other distribution with `systemd`. Each release also has an archive:
+For any other distribution with `systemd` and a current C library. Each release also has an
+archive with the desktop application in it:
 
 ```bash
 tar xzf quantunnel-*-"$(uname -m)"-unknown-linux-gnu.tar.gz
@@ -58,12 +119,8 @@ leaves your networks in `/etc/quantunnel` alone.
 Use the package or the installer, not both: one installs to `/usr` and the other to
 `/usr/local`.
 
-On a server you do not need the daemon or the application; installing only the command is
-enough:
-
-```bash
-sudo install -m 0755 quantunnel-*/quantunnel /usr/local/bin/
-```
+On a server you do not need the daemon or the application. Take
+[the static command](#any-linux-the-static-command) there.
 
 ## From source
 

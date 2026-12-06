@@ -286,6 +286,18 @@ measured from the programs, not written by hand. The package installs under `/us
 installer under `/usr/local`, so they never overwrite each other. Removing the package keeps
 the networks and keys; purging deletes them.
 
+Servers are often older than desktops: RHEL 9 and its relatives, Oracle Linux among them, have
+an older C library than the one those packages are built against. So the command is also built
+for the `musl` target, **statically linked**, and published as an archive and as an `.rpm`. It
+depends on nothing of the system it runs on. This is possible because nothing in the command
+is C code. The desktop application is not built this way: a window needs the system's
+graphics libraries, which are loaded at run time and bring the system's C library with them.
+The `.rpm` therefore holds the command and the services only.
+
+One difference follows from static linking: host names are looked up by the C library that is
+linked in, from `/etc/hosts` and the resolvers in `/etc/resolv.conf`, without the system's
+other name sources. A lookup that nothing answers ends by timeout, not at once.
+
 ## Testing
 
 | Level | What | Needs root |
@@ -297,6 +309,8 @@ the networks and keys; purging deletes them.
 | `scripts/systemd-check.sh` | both units under a real `systemd` with their sandboxes | yes |
 | `scripts/tray-check.sh` | the icon in the panel on a session bus of its own, against a real daemon: read and clicked over D-Bus as a panel does | no |
 | `scripts/install-check.sh`, `scripts/deb-check.sh` | the installer and the package, installed as a person would | yes |
+| `scripts/e2e-in.sh` | `e2e.sh` with the static command inside AlmaLinux 8 and Oracle Linux 9 containers, against their own `nftables` and `iproute` | a privileged container |
+| `scripts/rpm-check.sh` | the `.rpm` installed in AlmaLinux 8, Oracle Linux 9, Fedora and Amazon Linux containers | no, with docker |
 
 CI runs all of it on every change, on the newest Ubuntu and on Ubuntu 22.04 for both processor
 families, with formatting, lints with warnings denied, and the documentation build.
@@ -305,5 +319,7 @@ families, with formatting, lints with warnings denied, and the documentation bui
 
 - A test between two real machines over the internet.
 - Inner IPv6, more than one server per client, more than one network connected at a time.
-- Platforms other than Linux; `.rpm` packages; a package repository with updates.
+- Platforms other than Linux; a package repository with updates; the desktop application as
+  an `.rpm`.
+- The services on an RPM system with SELinux enforcing have not been run.
 - An audit.
