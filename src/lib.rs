@@ -17,6 +17,8 @@
 //!   and DNS.
 //! - [`invite`] enrols a device with one file instead of hand-written
 //!   configuration.
+//! - [`daemon`] is a privileged service that runs tunnels on request, so the
+//!   program a person uses needs no privileges.
 //! - [`learning`] is teaching-only mathematics that never protects traffic.
 
 #![warn(missing_docs)]
@@ -25,6 +27,8 @@
 pub mod config;
 /// Identities, key agreement, the key schedule, and traffic protection.
 pub mod crypto;
+/// A privileged service that connects this device to its networks on request.
+pub mod daemon;
 /// The hybrid post-quantum handshake as two I/O-free state machines.
 pub mod handshake;
 /// Enrolling a device with one invite file.

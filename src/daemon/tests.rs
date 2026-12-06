@@ -1,0 +1,665 @@
+use std::fs;
+use std::future::pending;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::oneshot;
+
+use super::control::group_id_in;
+use super::{
+    ControlSocket, Launcher, Manager, NetworkInfo, NetworkState, Request, Response, group_id,
+    request,
+};
+use crate::config::Config;
+use crate::crypto::identity::PrivateIdentity;
+use crate::invite::Invite;
+use crate::runtime::key_files::write_identity;
+use crate::runtime::status::{PeerReport, StatusReport, TrafficReport};
+
+/// A directory that is removed when the test ends.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+
+        let path = std::env::temp_dir().join(format!(
+            "quantunnel-daemon-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+
+        fs::create_dir_all(&path).unwrap();
+
+        Self(path)
+    }
+
+    fn networks(&self) -> PathBuf {
+        self.0.join("networks")
+    }
+
+    fn runtime(&self) -> PathBuf {
+        self.0.join("run")
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// What the tunnels a test starts do instead of touching the host.
+#[derive(Clone, Copy)]
+enum Behaviour {
+    /// Runs until asked to stop, or until the test ends it with an error.
+    Runs,
+    /// Ends with an error before it has done anything.
+    FailsAtOnce,
+    /// Runs and answers on its status socket with its peer in this state.
+    Reports(&'static str),
+}
+
+/// The test's side of the tunnels a [`Manager`] starts.
+#[derive(Clone)]
+struct Tunnels {
+    behaviour: Arc<Mutex<Behaviour>>,
+    launched: Arc<Mutex<Vec<Config>>>,
+    /// Ends the most recent tunnel with this error.
+    fail: Arc<Mutex<Option<oneshot::Sender<String>>>>,
+}
+
+fn report(state: &str) -> StatusReport {
+    StatusReport {
+        version: "test".to_owned(),
+        role: "client".to_owned(),
+        interface: "qtun0".to_owned(),
+        identity: "ab".repeat(32),
+        listen: "0.0.0.0:40000".parse().unwrap(),
+        uptime_seconds: 5,
+        peers: vec![PeerReport {
+            name: "server".to_owned(),
+            identity: "01".repeat(32),
+            state: state.to_owned(),
+            endpoint: Some("203.0.113.10:51820".parse().unwrap()),
+            traffic: TrafficReport::default(),
+        }],
+        server: None,
+    }
+}
+
+impl Tunnels {
+    fn new() -> Self {
+        Self {
+            behaviour: Arc::new(Mutex::new(Behaviour::Runs)),
+            launched: Arc::new(Mutex::new(Vec::new())),
+            fail: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn behave(&self, behaviour: Behaviour) {
+        *self.behaviour.lock().unwrap() = behaviour;
+    }
+
+    fn launched(&self) -> usize {
+        self.launched.lock().unwrap().len()
+    }
+
+    fn fail_running(&self, reason: &str) {
+        let sender = self
+            .fail
+            .lock()
+            .unwrap()
+            .take()
+            .expect("nothing is running");
+
+        sender.send(reason.to_owned()).unwrap();
+    }
+
+    fn launcher(&self) -> Launcher {
+        let tunnels = self.clone();
+
+        Box::new(move |config, stop| {
+            let behaviour = *tunnels.behaviour.lock().unwrap();
+
+            tunnels.launched.lock().unwrap().push(config.clone());
+
+            match behaviour {
+                Behaviour::FailsAtOnce => {
+                    tokio::spawn(async { Err("could not create the interface".to_owned()) })
+                }
+                Behaviour::Runs => {
+                    let (fail, failed) = oneshot::channel();
+
+                    *tunnels.fail.lock().unwrap() = Some(fail);
+
+                    tokio::spawn(async move {
+                        let failed = async {
+                            match failed.await {
+                                Ok(reason) => reason,
+                                Err(_) => pending().await,
+                            }
+                        };
+
+                        tokio::select! {
+                            _ = stop => Ok(()),
+                            reason = failed => Err(reason),
+                        }
+                    })
+                }
+                Behaviour::Reports(state) => tokio::spawn(async move {
+                    use tokio::io::AsyncWriteExt;
+
+                    // What a tunnel's status socket does: one report per
+                    // connection.
+                    let path = config.interface.status_socket.expect("no status socket");
+                    let listener =
+                        tokio::net::UnixListener::bind(&path).map_err(|error| error.to_string())?;
+                    let answering = async {
+                        loop {
+                            let (mut stream, _) = listener.accept().await.unwrap();
+
+                            stream
+                                .write_all(report(state).to_json().as_bytes())
+                                .await
+                                .unwrap();
+                            stream.shutdown().await.unwrap();
+                        }
+                    };
+
+                    tokio::select! {
+                        _ = stop => Ok(()),
+                        () = answering => Ok(()),
+                    }
+                }),
+            }
+        })
+    }
+}
+
+fn manager(directory: &TempDir, tunnels: &Tunnels) -> Manager {
+    Manager::new(
+        &directory.networks(),
+        &directory.runtime(),
+        tunnels.launcher(),
+    )
+}
+
+/// The text of an invite to a network called `network`.
+fn invite_text(network: &str) -> String {
+    let invite = Invite {
+        network: network.to_owned(),
+        name: "laptop".to_owned(),
+        address: "10.210.0.2/24".parse().unwrap(),
+        endpoint: "203.0.113.10:51820".parse().unwrap(),
+        allowed_ips: vec!["0.0.0.0/0".parse().unwrap()],
+        full_tunnel: true,
+        dns: Vec::new(),
+        kill_switch: true,
+        server: PrivateIdentity::generate().unwrap().public().clone(),
+        identity: PrivateIdentity::generate().unwrap(),
+    };
+
+    invite.to_text().to_string()
+}
+
+async fn join(manager: &mut Manager, network: &str) {
+    let response = manager
+        .handle(Request::Join {
+            invite: invite_text(network),
+        })
+        .await;
+
+    assert_eq!(done(network), response);
+}
+
+fn done(network: &str) -> Response {
+    Response::Done {
+        network: Some(network.to_owned()),
+    }
+}
+
+fn connect(network: &str) -> Request {
+    Request::Connect {
+        network: network.to_owned(),
+    }
+}
+
+async fn networks(manager: &mut Manager) -> Vec<NetworkInfo> {
+    match manager.handle(Request::Networks).await {
+        Response::Networks { networks } => networks,
+        other => panic!("expected the networks, got {other:?}"),
+    }
+}
+
+async fn states(manager: &mut Manager) -> Vec<(String, NetworkState)> {
+    networks(manager)
+        .await
+        .into_iter()
+        .map(|network| (network.name, network.state))
+        .collect()
+}
+
+fn refusal(response: Response) -> String {
+    match response {
+        Response::Error { message } => message,
+        other => panic!("expected an error, got {other:?}"),
+    }
+}
+
+#[test]
+fn requests_and_responses_have_the_documented_shape() {
+    let parsed: Request =
+        serde_json::from_str(r#"{"command":"connect","network":"office"}"#).unwrap();
+
+    assert_eq!(parsed, connect("office"));
+    assert_eq!(
+        serde_json::to_string(&Request::Networks).unwrap(),
+        r#"{"command":"networks"}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&Response::Done { network: None }).unwrap(),
+        r#"{"result":"done"}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&Response::Error {
+            message: "no".to_owned()
+        })
+        .unwrap(),
+        r#"{"result":"error","message":"no"}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&NetworkState::Reconnecting).unwrap(),
+        r#""reconnecting""#
+    );
+
+    // Nothing is guessed at.
+    assert!(serde_json::from_str::<Request>(r#"{"command":"reboot"}"#).is_err());
+    assert!(serde_json::from_str::<Request>(r#"{"command":"connect"}"#).is_err());
+}
+
+#[test]
+fn a_request_never_prints_its_invite() {
+    let printed = format!(
+        "{:?}",
+        Request::Join {
+            invite: "private_key = \"secret\"".to_owned()
+        }
+    );
+
+    assert!(!printed.contains("secret"), "{printed}");
+}
+
+#[tokio::test]
+async fn joined_networks_are_listed_by_name_and_servers_are_not() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+
+    assert!(networks(&mut manager).await.is_empty());
+
+    join(&mut manager, "office").await;
+    join(&mut manager, "home").await;
+
+    // A server's configuration in the same directory is not a network this
+    // device joined, and a file that does not parse is shown as such.
+    let server = PrivateIdentity::generate().unwrap();
+
+    write_identity(
+        &server,
+        &directory.networks().join("server.key"),
+        &directory.networks().join("server.pub"),
+    )
+    .unwrap();
+    fs::write(
+        directory.networks().join("hub.toml"),
+        "[interface]\nrole = \"server\"\naddress = \"10.9.0.1/24\"\n\
+         private_key = \"server.key\"\nlisten = \"0.0.0.0:51820\"\n",
+    )
+    .unwrap();
+    fs::write(
+        directory.networks().join("broken.toml"),
+        "not toml at all [",
+    )
+    .unwrap();
+
+    let listed = networks(&mut manager).await;
+    let names: Vec<&str> = listed.iter().map(|network| network.name.as_str()).collect();
+
+    assert_eq!(names, ["broken", "home", "office"]);
+    assert_eq!(listed[0].state, NetworkState::Invalid);
+    assert!(listed[0].error.is_some());
+
+    let office = &listed[2];
+
+    assert_eq!(office.state, NetworkState::Disconnected);
+    assert_eq!(office.address.as_deref(), Some("10.210.0.2/24"));
+    assert_eq!(office.endpoint, Some("203.0.113.10:51820".parse().unwrap()));
+    assert!(office.full_tunnel && office.kill_switch);
+    assert_eq!(office.error, None);
+}
+
+#[tokio::test]
+async fn one_network_connects_at_a_time_and_disconnects_cleanly() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+
+    join(&mut manager, "office").await;
+    join(&mut manager, "home").await;
+
+    assert_eq!(manager.handle(connect("office")).await, done("office"));
+    assert_eq!(manager.active(), Some("office"));
+    assert_eq!(
+        states(&mut manager).await,
+        [
+            ("home".to_owned(), NetworkState::Disconnected),
+            ("office".to_owned(), NetworkState::Connecting),
+        ]
+    );
+
+    // Asking again changes nothing; asking for another is refused.
+    assert_eq!(manager.handle(connect("office")).await, done("office"));
+    assert_eq!(tunnels.launched(), 1);
+    assert!(refusal(manager.handle(connect("home")).await).contains("office is connected"));
+
+    assert_eq!(manager.handle(Request::Disconnect).await, done("office"));
+    assert_eq!(manager.active(), None);
+    assert_eq!(
+        manager.handle(Request::Disconnect).await,
+        Response::Done { network: None }
+    );
+
+    assert_eq!(manager.handle(connect("home")).await, done("home"));
+    manager.shutdown().await;
+    assert_eq!(manager.active(), None);
+}
+
+#[tokio::test]
+async fn a_tunnel_is_given_a_status_socket_in_the_runtime_directory() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+
+    join(&mut manager, "office").await;
+    manager.handle(connect("office")).await;
+
+    let launched = tunnels.launched.lock().unwrap()[0].clone();
+
+    assert_eq!(
+        launched.interface.status_socket,
+        Some(directory.runtime().join("office.status"))
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_tunnel_that_cannot_start_is_an_error_with_its_reason() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+
+    join(&mut manager, "office").await;
+    tunnels.behave(Behaviour::FailsAtOnce);
+
+    let message = refusal(manager.handle(connect("office")).await);
+
+    assert!(
+        message.contains("could not create the interface"),
+        "{message}"
+    );
+    assert_eq!(manager.active(), None);
+
+    let listed = networks(&mut manager).await;
+
+    assert_eq!(listed[0].state, NetworkState::Failed);
+    assert_eq!(
+        listed[0].error.as_deref(),
+        Some("could not create the interface")
+    );
+
+    // The next attempt starts clean.
+    tunnels.behave(Behaviour::Runs);
+    assert_eq!(manager.handle(connect("office")).await, done("office"));
+    assert_eq!(networks(&mut manager).await[0].error, None);
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_tunnel_that_dies_later_is_noticed() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+
+    join(&mut manager, "office").await;
+    manager.handle(connect("office")).await;
+    tunnels.fail_running("the interface disappeared");
+    tokio::task::yield_now().await;
+
+    let listed = networks(&mut manager).await;
+
+    assert_eq!(listed[0].state, NetworkState::Failed);
+    assert_eq!(
+        listed[0].error.as_deref(),
+        Some("the interface disappeared")
+    );
+    assert_eq!(manager.active(), None);
+    assert_eq!(
+        manager.handle(Request::Status).await,
+        Response::Status {
+            network: None,
+            report: None
+        }
+    );
+}
+
+#[tokio::test]
+async fn the_state_comes_from_what_the_tunnel_reports() {
+    for (reported, expected) in [
+        ("established", NetworkState::Connected),
+        ("reconnecting", NetworkState::Reconnecting),
+        ("handshaking", NetworkState::Connecting),
+    ] {
+        let directory = TempDir::new();
+        let tunnels = Tunnels::new();
+        let mut manager = manager(&directory, &tunnels);
+
+        join(&mut manager, "office").await;
+        tunnels.behave(Behaviour::Reports(reported));
+        manager.handle(connect("office")).await;
+
+        assert_eq!(
+            states(&mut manager).await,
+            [("office".to_owned(), expected)]
+        );
+
+        let Response::Status { network, report } = manager.handle(Request::Status).await else {
+            panic!("expected a status");
+        };
+
+        assert_eq!(network.unwrap().state, expected);
+        assert_eq!(report.unwrap().peers[0].state, reported);
+        manager.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn leaving_needs_a_disconnect_first_and_then_removes_the_network() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+    let leave = || Request::Leave {
+        network: "office".to_owned(),
+    };
+
+    join(&mut manager, "office").await;
+    manager.handle(connect("office")).await;
+
+    assert!(refusal(manager.handle(leave()).await).contains("disconnect it before"));
+    manager.handle(Request::Disconnect).await;
+    assert_eq!(manager.handle(leave()).await, done("office"));
+    assert!(networks(&mut manager).await.is_empty());
+    assert!(!directory.networks().join("office.key").exists());
+    assert!(refusal(manager.handle(leave()).await).contains("has not joined"));
+}
+
+#[tokio::test]
+async fn what_cannot_be_done_is_refused_and_starts_nothing() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+
+    join(&mut manager, "office").await;
+
+    // Joining twice never overwrites.
+    let again = manager
+        .handle(Request::Join {
+            invite: invite_text("office"),
+        })
+        .await;
+
+    assert!(refusal(again).contains("already"));
+
+    let garbage = manager
+        .handle(Request::Join {
+            invite: "hello".to_owned(),
+        })
+        .await;
+
+    assert!(refusal(garbage).contains("not a usable invite"));
+
+    // A name is never a path.
+    for name in ["../office", "/etc/passwd", "", ".hidden", "a/b"] {
+        refusal(manager.handle(connect(name)).await);
+        refusal(
+            manager
+                .handle(Request::Leave {
+                    network: name.to_owned(),
+                })
+                .await,
+        );
+    }
+
+    assert!(refusal(manager.handle(connect("nowhere")).await).contains("has not joined"));
+
+    // A key that went missing is found before anything is started.
+    fs::remove_file(directory.networks().join("office.key")).unwrap();
+    refusal(manager.handle(connect("office")).await);
+    assert_eq!(tunnels.launched(), 0);
+    assert!(directory.networks().join("office.toml").exists());
+}
+
+fn ask(socket: &Path, what: Request) -> tokio::task::JoinHandle<std::io::Result<Response>> {
+    let socket = socket.to_owned();
+
+    tokio::task::spawn_blocking(move || request(&socket, &what))
+}
+
+#[tokio::test]
+async fn the_socket_carries_requests_and_survives_bad_clients() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixStream;
+
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+    let path = directory.0.join("control.sock");
+    let socket = ControlSocket::bind(&path, None).unwrap();
+
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    let serving = tokio::spawn(async move {
+        socket.serve(&mut manager).await;
+    });
+
+    let joined = ask(
+        &path,
+        Request::Join {
+            invite: invite_text("office"),
+        },
+    );
+
+    assert_eq!(joined.await.unwrap().unwrap(), done("office"));
+    assert_eq!(
+        ask(&path, connect("office")).await.unwrap().unwrap(),
+        done("office")
+    );
+
+    // Something that is not a request gets an answer that says so, and the
+    // text is not repeated back.
+    let mut stream = UnixStream::connect(&path).await.unwrap();
+    let mut answer = String::new();
+
+    stream.write_all(b"private_key = secret\n").await.unwrap();
+    stream.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.contains("not a request"), "{answer}");
+    assert!(!answer.contains("secret"), "{answer}");
+
+    // A request without end is cut off.
+    let mut stream = UnixStream::connect(&path).await.unwrap();
+    let mut answer = String::new();
+
+    let _ = stream.write_all(&vec![b'a'; 70 * 1024]).await;
+    let _ = stream.read_to_string(&mut answer).await;
+    assert!(answer.is_empty() || answer.contains("too long"), "{answer}");
+
+    // A client that connects and leaves does not stop the next one.
+    drop(UnixStream::connect(&path).await.unwrap());
+
+    let Response::Networks { networks } = ask(&path, Request::Networks).await.unwrap().unwrap()
+    else {
+        panic!("expected the networks");
+    };
+
+    assert_eq!(networks[0].state, NetworkState::Connecting);
+
+    serving.abort();
+    let _ = serving.await;
+    assert!(!path.exists(), "the socket file was left behind");
+}
+
+#[tokio::test]
+async fn a_group_may_be_given_the_socket() {
+    let directory = TempDir::new();
+    let path = directory.0.join("control.sock");
+    // The only group an unprivileged test can certainly give a file to.
+    let group = fs::metadata(&directory.0).unwrap().gid();
+    let socket = ControlSocket::bind(&path, Some(group)).unwrap();
+    let metadata = fs::metadata(socket.path()).unwrap();
+
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o660);
+    assert_eq!(metadata.gid(), group);
+
+    // Binding again replaces a stale socket, but never another file.
+    drop(ControlSocket::bind(&path, None).unwrap());
+
+    let file = directory.0.join("file");
+
+    fs::write(&file, "kept").unwrap();
+    assert!(ControlSocket::bind(&file, None).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "kept");
+}
+
+#[test]
+fn a_group_is_a_number_or_a_name() {
+    let file = "root:x:0:\nquantunnel:x:984:alice,bob\nbroken\nusers:x:100:\n";
+
+    assert_eq!(group_id_in(file, "quantunnel"), Some(984));
+    assert_eq!(group_id_in(file, "root"), Some(0));
+    assert_eq!(group_id_in(file, "quant"), None);
+    assert_eq!(group_id_in(file, "broken"), None);
+    assert_eq!(group_id("1234").unwrap(), 1234);
+    assert!(group_id("no-such-group-here").is_err());
+}
+
+#[test]
+fn nobody_is_listening_is_an_error_not_a_response() {
+    let directory = TempDir::new();
+
+    assert!(request(&directory.0.join("absent.sock"), &Request::Status).is_err());
+}
