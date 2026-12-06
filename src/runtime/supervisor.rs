@@ -411,7 +411,10 @@ async fn run_client(
     } = control;
     let reporter = &service.reporter;
     let name = interface.name.as_str();
-    let endpoint = client.server.endpoint;
+    // Before anything is changed: a name that cannot be found is a tunnel
+    // that cannot start, and must leave nothing behind.
+    let endpoint =
+        super::resolve::resolve(&client.server.endpoint, socket.local_addr()?.is_ipv4()).await?;
     let server_identity = server.identity.id().to_string();
 
     // Connecting restricts the socket to one network address. Who is at that

@@ -10,7 +10,7 @@
 //! machine: enabling the service and looking at its firewall.
 
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -18,6 +18,7 @@ use crate::config::Config;
 use crate::crypto::identity::{IdentityId, PrivateIdentity};
 use crate::invite::{InviteError, io_error, refused, validate_name};
 use crate::net::cidr::Ipv4Interface;
+use crate::net::server_address::ServerAddress;
 use crate::runtime::key_files::write_identity;
 
 /// The UDP port a server listens on unless told otherwise.
@@ -38,8 +39,9 @@ pub struct ServerSetup {
     pub address: Ipv4Interface,
     /// The UDP port to listen on, on every address of the machine.
     pub port: u16,
-    /// Where devices reach the server from outside.
-    pub endpoint: SocketAddr,
+    /// Where devices reach the server from outside: an address, or a host
+    /// name that stands for one.
+    pub endpoint: ServerAddress,
     /// Pass devices' traffic on to the internet under the server's address.
     pub nat: bool,
     /// Where the running server answers status requests, if anywhere.

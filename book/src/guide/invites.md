@@ -41,7 +41,7 @@ device at once. One started by hand takes the device on when you reload it:
 
 | Option | Meaning |
 |---|---|
-| `--endpoint ADDRESS:PORT` | Where devices reach the server. Defaults to `endpoint` in the server's [`[server]` section](configuration.md#server), which `quantunnel server setup` writes, and then to the address the server listens on if that is a single one. Host names are not supported yet. |
+| `--endpoint ADDRESS:PORT` | Where devices reach the server. Defaults to `endpoint` in the server's [`[server]` section](configuration.md#server), which `quantunnel server setup` writes, and then to the address the server listens on if that is a single one. A host name with a port works too: `vpn.example.com:51820`. |
 | `--full-tunnel` | Send all of the device's IPv4 traffic through the tunnel. Without it, only traffic for the tunnel network. |
 | `--dns ADDRESS` | A resolver for the device to use through the tunnel; repeatable. Needs `--full-tunnel`. |
 | `--kill-switch` | Turn the device's [kill switch](full-tunnel.md#kill_switch) on. Needs `--full-tunnel`. |

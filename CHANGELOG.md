@@ -4,6 +4,30 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.15.0
+
+### Added
+
+- A server can be given by host name: `endpoint = "vpn.example.com:51820"` in a client's
+  `[peer]` and a server's `[server]`, `quantunnel server setup --endpoint vpn.example.com`,
+  and `quantunnel invite --endpoint vpn.example.com:51820`. Invites carry the name to the
+  device. This is for a server whose address changes, such as one at home behind a dynamic DNS
+  name.
+- The name is looked up each time a tunnel starts, before anything on the system is changed. A
+  name that cannot be found is reported by name and leaves nothing behind. A running tunnel
+  keeps the address it found; if the server has moved, disconnect and connect again.
+- The daemon remembers the address each name last stood for, so a tunnel it starts again
+  behind a held kill switch, where no lookup can get out, still finds its server.
+
+### Changed
+
+- **SDK:** `RemoteServer::endpoint`, `ServerConfig::endpoint`, `Invite::endpoint`,
+  `InviteOptions::endpoint`, `ServerSetup::endpoint` and `NetworkInfo::endpoint` are a
+  `net::server_address::ServerAddress` where they were a `SocketAddr`. `SocketAddr` converts
+  with `.into()`. The daemon's JSON is unchanged for addresses.
+- An invite that names its server cannot be read by versions before this one. Invites with an
+  address are unchanged.
+
 ## 0.14.0
 
 ### Added

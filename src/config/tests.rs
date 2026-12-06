@@ -1,6 +1,8 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
+use crate::net::server_address::ServerAddress;
+
 use super::{
     ClientConfig, Config, ConfigError, InterfaceConfig, PeerConfig, RemoteServer, RoleConfig,
     ServerConfig,
@@ -91,7 +93,7 @@ fn minimal_client_gets_defaults() {
     assert_eq!(config.interface.listen, address("0.0.0.0:0"));
     assert_eq!(
         client(&config).server.endpoint,
-        address("203.0.113.10:51820")
+        address("203.0.113.10:51820").into()
     );
     assert_eq!(client(&config).server.allowed_ips.len(), 1);
     assert!(!client(&config).full_tunnel);
@@ -256,7 +258,15 @@ fn malformed_values_name_their_key() {
             "peer.endpoint",
         ),
         (
-            CLIENT.replace("203.0.113.10:51820", "vpn.example.com:51820"),
+            CLIENT.replace("203.0.113.10:51820", "vpn_1.example.com:51820"),
+            "peer.endpoint",
+        ),
+        (
+            CLIENT.replace("203.0.113.10:51820", "vpn.example.com"),
+            "peer.endpoint",
+        ),
+        (
+            CLIENT.replace("203.0.113.10:51820", "vpn.example.com:0"),
             "peer.endpoint",
         ),
         (
@@ -431,6 +441,43 @@ fn full_tunnel_requires_an_ipv4_server() {
 }
 
 #[test]
+fn a_server_can_be_named_instead_of_addressed() {
+    let named = CLIENT.replace("203.0.113.10:51820", "VPN.Example.com:51820");
+    let config = parse(&named).unwrap();
+
+    assert_eq!(
+        client(&config).server.endpoint,
+        ServerAddress::name("vpn.example.com", 51820).unwrap()
+    );
+    // Which address the name stands for is not known yet; the socket is
+    // IPv4 unless the file says otherwise, and the name is looked up to match.
+    assert_eq!(config.interface.listen, address("0.0.0.0:0"));
+
+    // A full tunnel needs IPv4, which here is the socket's to decide.
+    let full = format!("{named}\n[client]\nfull_tunnel = true\n");
+
+    assert!(client(&parse(&full).unwrap()).full_tunnel);
+    assert_eq!(
+        invalid_key(&full.replace(
+            "private_key = \"client.key\"",
+            "private_key = \"client.key\"\nlisten = \"[::]:0\""
+        )),
+        "client.full_tunnel"
+    );
+
+    // And a server can say it is found by name.
+    let config = parse(&format!(
+        "{SERVER}\n[server]\nendpoint = \"vpn.example.com:51820\"\n"
+    ))
+    .unwrap();
+
+    assert_eq!(
+        server(&config).endpoint,
+        Some(ServerAddress::name("vpn.example.com", 51820).unwrap())
+    );
+}
+
+#[test]
 fn a_client_needs_exactly_one_peer() {
     let without = CLIENT.split("[peer]").next().unwrap();
     let two = format!(
@@ -456,7 +503,7 @@ fn a_server_may_say_where_it_is_reached_and_that_it_passes_traffic_on() {
 
     assert_eq!(
         server(&config).endpoint,
-        Some(address("203.0.113.10:51820"))
+        Some(address("203.0.113.10:51820").into())
     );
     assert!(server(&config).nat);
 
@@ -619,7 +666,7 @@ fn a_configuration_built_in_code_is_validated_the_same_way() {
         role: RoleConfig::Client(ClientConfig {
             server: RemoteServer {
                 public_key: PathBuf::from("server.pub"),
-                endpoint: address("203.0.113.10:51820"),
+                endpoint: address("203.0.113.10:51820").into(),
                 allowed_ips: vec!["0.0.0.0/0".parse().unwrap()],
             },
             full_tunnel: false,

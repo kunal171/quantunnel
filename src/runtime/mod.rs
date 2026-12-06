@@ -24,6 +24,8 @@ pub mod key_files;
 pub mod notify;
 /// Questions for a running tunnel, answered inside its event loop.
 pub mod queries;
+/// Looking up a server's host name.
+pub mod resolve;
 /// Shutdown and reload signals.
 pub mod shutdown;
 /// What a running tunnel reports about itself, and the socket it reports on.

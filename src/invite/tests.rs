@@ -346,6 +346,43 @@ fn accepting_an_invite_writes_a_configuration_the_tunnel_can_run() {
 }
 
 #[test]
+fn a_server_found_by_name_is_named_in_the_invite_and_on_the_device() {
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+    let invite = create(
+        &config,
+        "laptop",
+        &InviteOptions {
+            endpoint: Some("vpn.example.com:51820".parse().unwrap()),
+            full_tunnel: true,
+            kill_switch: true,
+            ..InviteOptions::default()
+        },
+    )
+    .unwrap();
+
+    assert!(
+        invite
+            .to_text()
+            .contains("endpoint = \"vpn.example.com:51820\"\n")
+    );
+
+    let read = Invite::from_text(&invite.to_text()).unwrap();
+
+    assert_eq!(read.endpoint.host(), Some("vpn.example.com"));
+
+    let joined = accept(&read, &directory.file("device")).unwrap();
+    let loaded = Config::load(&joined.config).unwrap();
+    let RoleConfig::Client(client) = &loaded.role else {
+        panic!("the device's configuration is not a client's");
+    };
+
+    assert_eq!(client.server.endpoint, read.endpoint);
+    assert!(loaded.interface.listen.is_ipv4());
+    assert!(client.full_tunnel && client.kill_switch);
+}
+
+#[test]
 fn a_split_tunnel_invite_writes_no_client_section() {
     let directory = TempDir::new();
     let config = server(&directory, SERVER);

@@ -170,6 +170,21 @@ need not be told it. Finding that address is done without asking anyone: the sys
 which address it would send from, and it is used only if it is public. A lookup service on the
 internet would be a request to a third party from a tool whose purpose is privacy.
 
+**A server's address may be a host name** (`net::server_address::ServerAddress`), for a server
+whose address changes. It stays text in the configuration and the invite, and is looked up by
+`runtime::resolve` once per tunnel start, before any system change, in the IP version of the
+tunnel's socket. Everything after that, the kill switch and the route to the server included,
+works on the address found.
+
+- *Why not look it up again while running.* A full tunnel sends the system's resolver through
+  the tunnel, and the kill switch lets nothing else out, so a tunnel without its server cannot
+  ask. Letting DNS past the kill switch would be the leak the switch exists to prevent.
+- *The one start that cannot ask.* The daemon starts a failed tunnel again with its kill
+  switch still held. For that, the address each name last stood for is kept in memory for the
+  life of the process and used when the lookup fails.
+- A false DNS answer cannot impersonate the server, whose identity is pinned; it can only
+  stop the device connecting.
+
 ## The daemon
 
 Starting a tunnel takes `CAP_NET_ADMIN`. A desktop application should have none of that, so
@@ -262,7 +277,7 @@ the networks and keys; purging deletes them.
 | Unit | codecs, key schedule, state machines, configuration, rule builders, the daemon's manager on paused time, the application's model and interface | no |
 | Simulated network | client and server state machines with loss, duplication, delay and reordering | no |
 | Loopback sockets | real UDP handshakes and traffic, the control socket, the command line | no |
-| `scripts/e2e.sh` | the real program with TUN interfaces, routes and `nftables` in throwaway network namespaces: tunnels, kill switch, reloads, the daemon, a deleted interface, a server passing traffic to a stand-in internet | no, with user namespaces |
+| `scripts/e2e.sh` | the real program with TUN interfaces, routes and `nftables` in throwaway network namespaces: tunnels, kill switch, reloads, the daemon, a deleted interface, a server found by name, a server passing traffic to a stand-in internet | no, with user namespaces |
 | `scripts/systemd-check.sh` | both units under a real `systemd` with their sandboxes | yes |
 | `scripts/tray-check.sh` | the icon in the panel on a session bus of its own, against a real daemon: read and clicked over D-Bus as a panel does | no |
 | `scripts/install-check.sh`, `scripts/deb-check.sh` | the installer and the package, installed as a person would | yes |
@@ -274,6 +289,5 @@ families, with formatting, lints with warnings denied, and the documentation bui
 
 - A test between two real machines over the internet.
 - Inner IPv6, more than one server per client, more than one network connected at a time.
-- Host names for a server's address.
 - Platforms other than Linux; `.rpm` packages; a package repository with updates.
 - An audit.

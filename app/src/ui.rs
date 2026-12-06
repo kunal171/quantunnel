@@ -135,7 +135,7 @@ fn network(ui: &mut egui::Ui, model: &mut Model, network: &NetworkInfo, outcome:
             facts.push(format!("This computer is {address}"));
         }
 
-        if let Some(endpoint) = network.endpoint {
+        if let Some(endpoint) = &network.endpoint {
             facts.push(format!("server {endpoint}"));
         }
 
