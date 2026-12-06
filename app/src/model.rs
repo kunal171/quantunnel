@@ -135,6 +135,11 @@ pub struct Model {
     pub invite_text: String,
     /// The network whose removal is waiting for a second click.
     pub confirming_leave: Option<String>,
+    /// The name of the person using the application, when it is known and
+    /// safe to pass to a command.
+    pub user: Option<String>,
+    /// Whether the desktop is asking for an administrator's password.
+    allowing: bool,
 }
 
 /// Whether a network has a tunnel running.
@@ -208,6 +213,34 @@ impl Model {
     /// The outcome of the last request.
     pub fn message(&self) -> Option<&Notice> {
         self.message.as_ref()
+    }
+
+    /// Whether the desktop is asking for an administrator's password.
+    pub fn allowing(&self) -> bool {
+        self.allowing
+    }
+
+    /// Records that the person asked to be allowed to use the daemon.
+    /// Returns their name, or `None` if it is unknown or the desktop is
+    /// already asking.
+    pub fn start_allowing(&mut self) -> Option<String> {
+        if self.allowing {
+            return None;
+        }
+
+        let user = self.user.clone()?;
+
+        self.allowing = true;
+        self.message = None;
+
+        Some(user)
+    }
+
+    /// Takes in how the desktop's password window ended. Success needs no
+    /// words: the next look at the daemon shows the networks.
+    pub fn allowed(&mut self, result: Result<(), String>) {
+        self.allowing = false;
+        self.message = result.err().map(|reason| Notice::new(Tone::Bad, reason));
     }
 
     /// Forgets the outcome of the last request.

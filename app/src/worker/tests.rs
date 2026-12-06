@@ -150,3 +150,27 @@ fn the_worker_polls_at_once_carries_out_actions_and_wakes_the_window() {
         Update::Finished(Action::Disconnect, Err(Daemon::NotRunning))
     ));
 }
+
+/// A daemon that admits nobody.
+struct Closed;
+
+impl Transport for Closed {
+    fn request(&self, _: &Request) -> io::Result<Response> {
+        Ok(Response::Forbidden {
+            message: "only members of the quantunnel group".to_owned(),
+        })
+    }
+}
+
+#[test]
+fn a_daemon_that_does_not_admit_the_user_is_out_of_reach_not_an_answer() {
+    assert_eq!(poll(&Closed).unwrap_err(), Daemon::Forbidden);
+
+    let worker = Worker::start(Closed, || {});
+
+    worker.send(Action::Disconnect);
+    assert!(matches!(
+        wait_for(&worker, |update| matches!(update, Update::Finished(..))),
+        Update::Finished(Action::Disconnect, Err(Daemon::Forbidden))
+    ));
+}

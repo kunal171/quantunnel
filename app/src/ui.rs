@@ -6,6 +6,7 @@
 use eframe::egui::{self, Align, Color32, Layout, RichText};
 use quantunnel::daemon::{DEFAULT_SOCKET, NetworkInfo};
 
+use crate::allow;
 use crate::model::{Action, Daemon, Model, Notice, Tone, is_running, state_line};
 
 /// What one frame's clicks amount to.
@@ -15,6 +16,8 @@ pub struct Outcome {
     pub actions: Vec<Action>,
     /// The person wants to pick an invite file.
     pub choose_file: bool,
+    /// The person wants to be allowed to use the daemon; their name.
+    pub allow: Option<String>,
 }
 
 fn color(ui: &egui::Ui, tone: Tone) -> Color32 {
@@ -50,8 +53,8 @@ fn command(ui: &mut egui::Ui, text: &str) {
 
 /// What to do when the daemon cannot be used. Returns whether the rest of
 /// the window has anything to show.
-fn daemon_help(ui: &mut egui::Ui, daemon: &Daemon) -> bool {
-    match daemon {
+fn daemon_help(ui: &mut egui::Ui, model: &mut Model, outcome: &mut Outcome) -> bool {
+    match &model.daemon().clone() {
         Daemon::Ready => return true,
         Daemon::Unknown => {
             ui.spinner();
@@ -66,11 +69,28 @@ fn daemon_help(ui: &mut egui::Ui, daemon: &Daemon) -> bool {
         }
         Daemon::Forbidden => {
             ui.label(
-                "Only members of the quantunnel group may connect and disconnect this \
-                 computer's networks. Ask whoever looks after this computer to add you, or run:",
+                "Connecting changes where this computer's traffic goes, so only people who \
+                 have been allowed may do it. Allowing takes an administrator's password, once.",
             );
-            command(ui, "sudo usermod -aG quantunnel \"$USER\"");
-            ui.label("Then log out and in again.");
+
+            if model.user.is_some() {
+                ui.add_space(4.0);
+
+                if model.allowing() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Waiting for the password window…");
+                    });
+                } else if ui.button("Allow me to use Quantunnel…").clicked() {
+                    outcome.allow = model.start_allowing();
+                }
+
+                ui.add_space(4.0);
+                ui.weak("Or, in a terminal:");
+            }
+
+            command(ui, &allow::command_line(model.user.as_deref()));
+            ui.weak("This window carries on by itself once you are allowed.");
         }
         Daemon::Unreachable(reason) => {
             ui.label(format!(
@@ -241,7 +261,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut Model) -> Outcome {
 
             ui.add_space(10.0);
 
-            if !daemon_help(ui, &model.daemon().clone()) {
+            if !daemon_help(ui, model, &mut outcome) {
                 return;
             }
 
