@@ -1,4 +1,4 @@
-//! Teaching-only cryptographic mathematics from the Phase 8 exercises.
+//! Teaching-only cryptographic mathematics, kept from the exercises the project began with.
 //!
 //! These modules use tiny integers and are not constant-time. They exist to
 //! explain the ideas behind Diffie-Hellman and are never used by the tunnel.

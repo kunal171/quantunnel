@@ -97,7 +97,8 @@ cargo test --workspace
 scripts/e2e.sh        # the real binary with TUN, routes, and nftables in throwaway namespaces
 ```
 
-Design documents are in [`docs/`](docs/), the desktop application is in [`app/`](app/), the
+How it is built is in [`docs/architecture.md`](docs/architecture.md) and the wire protocol in
+[`docs/protocol.md`](docs/protocol.md), the desktop application is in [`app/`](app/), the
 book's source is in [`book/`](book/), and changes between releases are in
 [`CHANGELOG.md`](CHANGELOG.md).
 

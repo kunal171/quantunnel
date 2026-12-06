@@ -1,0 +1,256 @@
+# Architecture
+
+How Quantunnel is put together, and why. The wire protocol has its own document,
+[protocol.md](protocol.md). How to use the programs and the library is in
+[the book](https://kunal171.github.io/quantunnel/); what changed in each release is in
+[CHANGELOG.md](../CHANGELOG.md).
+
+> This is an unaudited protocol and implementation. Do not rely on it to protect traffic that
+> matters.
+
+## The pieces
+
+```text
+            a person                         another program
+               │                                   │
+        quantunnel-app                      quantunnel net …
+               └───────────────┬───────────────────┘
+                     one JSON line each way
+                   on a Unix socket, no privileges
+                               │
+                       quantunnel daemon          holds CAP_NET_ADMIN
+                               │                  one tunnel at a time
+                               ▼
+     quantunnel up <file>  ─▶  runtime  ─▶  tunnel  ─▶  handshake, crypto, wire
+     (client or server)        tokio,       state        no I/O at all
+                               UDP, TUN     machines
+                               │
+                         platform/linux           TUN, routes, DNS, nftables
+```
+
+- **The library** (`src/`) is the product. The command, the daemon and the application are
+  consumers of it, and everything they do is a call into it.
+- **`quantunnel`** (`src/bin/`) is the command: it parses arguments and prints results.
+- **`quantunnel-app`** (`app/`) is the desktop application, a separate crate so that the
+  library does not carry a graphics stack.
+
+## Layout
+
+```text
+src/
+  wire/            the datagram header and the handshake messages
+  crypto/          identities, KEMs, key schedule, packet protection, replay window
+  handshake/       initiator, responder, cookies
+  net/             IPv4 parsing, CIDR networks, allowed-address routing, route plans
+  tunnel/          a whole client or server endpoint as a state machine
+  config/          what one tunnel process is told to do, as a value or from TOML
+  runtime/         the event loop, the complete Linux tunnel, key files, status socket,
+                   service-manager notification
+  platform/linux/  the TUN interface, routes, resolver policy, nftables
+  invite.rs        enrolling a device with one file
+  setup.rs         creating a server's keys and configuration
+  daemon.rs        the service that runs tunnels on request, and its protocol
+  learning/        teaching-only mathematics; never protects traffic
+  bin/             the quantunnel command
+app/               the desktop application
+examples/          programs that use the library at each level
+packaging/         systemd units, the group, the desktop entry, installer, Debian scripts
+scripts/           packaging and the checks that need real interfaces or a real systemd
+book/              the user guide and SDK guide, published as a website
+```
+
+Three rules shape it:
+
+- **`wire`, `crypto`, `handshake`, `net` and `tunnel` do no I/O.** They take bytes and the
+  current time, and return bytes and actions. Every state transition is therefore testable in
+  memory, including under simulated loss, duplication, delay and reordering, and the protocol
+  can be embedded in a program with its own sockets and event loop.
+- **Configuration is a plain value before it is a file.** `Config` can be built in code; the
+  TOML loader is one way to get one, and both go through the same validation, whose errors
+  name the offending key. Unknown keys are errors: a misspelt option must never be silently
+  ignored.
+- **`platform/linux` is the only place that changes the operating system** or runs another
+  program. Building a ruleset or a route plan is pure, and the executor is separate, so the
+  ordering, rollback and stale-state handling are tested without privileges.
+
+## A tunnel endpoint
+
+A client or a server is one asynchronous loop on one `tokio` task:
+
+```text
+loop {
+    select! {
+        datagram = udp.recv()       => endpoint.handle_datagram(..)
+        packet   = device.recv()    => endpoint.handle_inner_packet(..)
+        _        = next timeout     => endpoint.handle_timeout(..)
+        query    = queries.next()   => query(&mut endpoint)
+        _        = shutdown         => break
+    }
+    // then carry out the actions the endpoint returned
+}
+```
+
+All mutable state belongs to that task, so there are no locks around the protocol. Questions
+from outside, such as a status report or a change to a server's peers, arrive as closures on
+the `queries` branch and run between two steps of the loop.
+
+The library can be used at three levels, and each is an example in `examples/`:
+
+1. `runtime::run` and its relatives: the whole Linux tunnel from a `Config`.
+2. `runtime::event_loop`: the loop above with your own socket and your own `PacketDevice`.
+3. `tunnel::ClientTunnel` and `tunnel::ServerTunnel` directly, with no runtime at all.
+
+### Client
+
+```text
+Handshaking ─▶ Established ─▶ (rekey: a pending session beside the current one) ─▶ Established
+Established ─▶ Reconnecting (keepalives unanswered, or the session expired) ─▶ Established
+```
+
+While it reconnects, the routes and the kill switch stay in place, so traffic is dropped
+instead of leaving by another way.
+
+### Server
+
+```text
+peers:    identity ID   ─▶ name, public identity, allowed addresses, endpoint, sessions
+sessions: receiver ID   ─▶ the peer and which of its sessions
+pending:  receiver ID   ─▶ a handshake in progress (bounded, short-lived)
+routes:   inner address ─▶ the peer whose allowed addresses contain it
+```
+
+A peer has no configured address. The server learns where a peer is from the datagrams it
+sends, and moves the endpoint only on the newest authenticated frame of the current session.
+An inner packet from a peer must come from that peer's allowed addresses. Peers are added and
+removed while the server runs: `SIGHUP` reads the configuration again and applies the
+difference without disturbing the others.
+
+Public-key work is done only for clients that have earned it: a bounded table of pending
+handshakes, a cookie that proves a client receives at the address it sends from once the table
+is half full, and a rate limit per source address.
+
+## What a tunnel changes on the host, and when it undoes it
+
+| Change | Who | Undone |
+|---|---|---|
+| TUN interface with its address | both | always, on any exit |
+| Routes for a full tunnel | client | always |
+| Resolver policy (`systemd-resolved`) | client with `dns` | always |
+| IPv6 block table | client with a full tunnel and no kill switch | always |
+| Kill switch table | client with `kill_switch` | **only on a requested stop** |
+| IPv4 forwarding and a translation table | server with `nat` | always; forwarding only if the server turned it on |
+
+The kill switch is the exception on purpose. A kill switch that disappears when the client
+dies does not protect against the client dying, so a tunnel that ends with an error, or is
+killed, leaves the table in place. The next start replaces it; `quantunnel kill-switch off`
+removes it; and the daemon removes it when the person disconnects.
+
+Each `nftables` table is one script that replaces any table of the same name in a single
+transaction, so a table left by an earlier process is never an error and there is no moment
+with half the rules.
+
+Reading from a TUN descriptor whose interface has been deleted never completes: the kernel
+reports an error condition without readability. The device therefore checks every two seconds
+that the interface it created still exists, by its kernel index, and ends the tunnel with an
+error when it does not.
+
+## Invites and server setup
+
+Enrolling a device by hand is a key pair on each side, a block in the server's file, and a
+client configuration that agrees with it. `invite::create` does all of it on the server and
+writes one file: it picks the first free address, creates the device's identity, appends a
+`[[peer]]` block leaving the rest of the file as it was, and puts the device's private key,
+the server's public key, and the settings into the invite. `invite::accept` turns that file
+into a configuration and keys on the device. An invite contains a private key and is treated
+like a password.
+
+`setup::create_server` writes a new server's keys and configuration and never touches one that
+exists. The server's public address goes into the file's `[server]` section, so later invites
+need not be told it. Finding that address is done without asking anyone: the system is asked
+which address it would send from, and it is used only if it is public. A lookup service on the
+internet would be a request to a third party from a tool whose purpose is privacy.
+
+## The daemon
+
+Starting a tunnel takes `CAP_NET_ADMIN`. A desktop application should have none of that, so
+the privileges live in a small service, and everything else talks to it.
+
+- **Protocol.** One JSON object on one line each way per connection to a Unix socket:
+  `networks`, `status`, `connect`, `disconnect`, `join`, `leave`. Requests are handled one at a
+  time. A request is at most 64 KiB and has two seconds to arrive.
+- **`Manager`** does the work and has no socket, so a program can drive it directly and tests
+  give it tunnels that need no privileges. It runs at most one network at a time. Each real
+  tunnel gets a thread and an event loop of its own, so traffic is never held up by a request.
+- **Who may use it.** With a group configured, anyone may connect to the socket and the daemon
+  decides per connection: the kernel says which user is at the other end, and root, the
+  daemon's own user, and members of the group according to `/etc/passwd` and `/etc/group` *as
+  they are at that moment* are admitted. Being added to the group therefore works at once,
+  with no new login. It is the user that counts, not the groups a process runs with.
+- **A connection is a wish that lasts.** The network a person connected is recorded in a state
+  file and connected again when the daemon starts, so it survives a reboot. A tunnel that ends
+  by itself is started again after one second, then two, four, and so on up to a minute
+  between attempts, with the network shown as `reconnecting` and the reason. Only
+  `disconnect` ends that, and it also removes a kill switch a failed tunnel left.
+- **The manager has no task of its own.** `attention()` completes when the tunnel has ended or
+  an attempt is due, and `tend()` acts on it. The socket's serve loop selects between the next
+  connection and `attention()`, so the daemon wakes only when there is something to do.
+
+## The desktop application
+
+`app/` is four parts, so that almost all of it is tested without a window:
+
+- `model`: what is known and what the person is doing. Pure.
+- `worker`: a thread that talks to the daemon and polls it, behind a `Transport` trait.
+- `ui`: a function from the model to widgets and a list of actions the person asked for.
+- `app`: the `eframe` glue between them.
+
+The interface is exercised by headless click tests. It has no privileges and stores nothing:
+closing the window changes nothing, because the daemon holds the connection.
+
+## Running as a service
+
+`quantunnel up` is a foreground process, and `systemd` supplies restart and logging.
+
+- `quantunnel@<name>.service` runs `/etc/quantunnel/<name>.toml`. It is `Type=notify`: a
+  client is ready after its first handshake, a server as soon as it listens. A watchdog is fed
+  from the same task as the event loop, so a hung loop is noticed.
+- A client has no start timeout. With one, an unreachable server would make `systemd` stop the
+  client cleanly, which removes the kill switch.
+- `quantunnel-daemon.service` runs the daemon with a state directory.
+- Both run as root with only the capabilities they use and with the file system read-only,
+  because `systemd-resolved` accepts resolver changes only from root.
+- Service-manager notification is implemented in `runtime/notify.rs` without a dependency.
+
+Logs go to standard error. `info` records lifecycle events; per-packet detail exists only at
+`trace`. Keys, shared secrets, invites and inner packet contents are never logged.
+
+## Packaging
+
+Each release has, for x86-64 and for 64-bit Arm, an archive with an installer and a Debian
+package. They are built on the oldest system they support, because a program runs on the C
+library it was built against and on newer ones; the package's dependency on the C library is
+measured from the programs, not written by hand. The package installs under `/usr` and the
+installer under `/usr/local`, so they never overwrite each other. Removing the package keeps
+the networks and keys; purging deletes them.
+
+## Testing
+
+| Level | What | Needs root |
+|---|---|---|
+| Unit | codecs, key schedule, state machines, configuration, rule builders, the daemon's manager on paused time, the application's model and interface | no |
+| Simulated network | client and server state machines with loss, duplication, delay and reordering | no |
+| Loopback sockets | real UDP handshakes and traffic, the control socket, the command line | no |
+| `scripts/e2e.sh` | the real program with TUN interfaces, routes and `nftables` in throwaway network namespaces: tunnels, kill switch, reloads, the daemon, a deleted interface, a server passing traffic to a stand-in internet | no, with user namespaces |
+| `scripts/systemd-check.sh` | both units under a real `systemd` with their sandboxes | yes |
+| `scripts/install-check.sh`, `scripts/deb-check.sh` | the installer and the package, installed as a person would | yes |
+
+CI runs all of it on every change, on the newest Ubuntu and on Ubuntu 22.04 for both processor
+families, with formatting, lints with warnings denied, and the documentation build.
+
+## Not done
+
+- A test between two real machines over the internet.
+- Inner IPv6, more than one server per client, more than one network connected at a time.
+- Host names for a server's address.
+- Platforms other than Linux; `.rpm` packages; a package repository with updates.
+- An audit.

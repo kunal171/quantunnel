@@ -21,11 +21,8 @@
 | A test between real machines, a tray icon, other platforms | Next |
 | Inner IPv6, other platforms, a network management API | Later |
 
-The order of work and the reasoning behind it are in
-[v2-roadmap.md](https://github.com/kunal171/quantunnel/blob/master/docs/v2-roadmap.md). Each
-finished phase has a document in
-[docs/](https://github.com/kunal171/quantunnel/tree/master/docs) describing what was built and
-why.
+How it is built, and the reasoning behind it, is in
+[architecture.md](https://github.com/kunal171/quantunnel/blob/master/docs/architecture.md).
 
 Changes between releases are listed in the
 [changelog](https://github.com/kunal171/quantunnel/blob/master/CHANGELOG.md).

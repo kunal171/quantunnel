@@ -1,7 +1,7 @@
 # How the protocol works
 
 This is a summary. The full specification, with every field and formula, is
-[v2-protocol-design.md](https://github.com/kunal171/quantunnel/blob/master/docs/v2-protocol-design.md).
+[protocol.md](https://github.com/kunal171/quantunnel/blob/master/docs/protocol.md).
 
 ## Handshake
 
