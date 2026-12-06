@@ -20,6 +20,7 @@ guide, or go straight to the
 - **Many peers, one server**, with roaming between networks and automatic rekeying. Peers are
   added and removed while the server runs.
 - **Invites**: one command on the server and one on the device adds it to the network.
+- **A desktop application**: choose an invite file, click Connect.
 - **No root to connect**: a daemon holds the privileges; `quantunnel net connect office`, or
   your own application over its socket, does the rest.
 - **Full tunnel**: all IPv4 and DNS through the tunnel, IPv6 blocked.
@@ -38,17 +39,20 @@ sudo systemctl reload quantunnel@office
 ```
 
 Send `laptop.invite` to the device over a channel you trust; it contains the device's private
-key. On the device:
+key. On the device, [install](https://kunal171.github.io/quantunnel/guide/install.html), open
+**Quantunnel**, choose the invite file, and click **Connect**:
+
+<img src="book/src/images/app-connected.png" alt="The Quantunnel window, connected" width="320">
+
+Or from a terminal, without `sudo`:
 
 ```bash
-sudo quantunnel join laptop.invite
-sudo quantunnel up /etc/quantunnel/office.toml
+quantunnel net join laptop.invite
+quantunnel net connect office
 ```
 
 The device's address and keys were chosen for it, and nobody wrote a configuration file.
-`quantunnel revoke` removes a device again. With
-[the daemon](https://kunal171.github.io/quantunnel/guide/daemon.html) running on the device,
-`quantunnel net join` and `quantunnel net connect` do the same without `sudo`.
+`quantunnel revoke` on the server removes a device again.
 
 Full tunnel, DNS, the kill switch, and every configuration key are in the
 [user guide](https://kunal171.github.io/quantunnel/guide/quick-start.html). To start the tunnel
@@ -58,7 +62,7 @@ with the unit in [`packaging/systemd/`](packaging/systemd/).
 ## Use it as a library
 
 ```toml
-quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.8.0", default-features = false }
+quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.9.0", default-features = false }
 ```
 
 | Level | You provide | Guide |
@@ -81,14 +85,15 @@ cargo run --example sdk_tour         # identities, key files, invites, peers, fi
 ## Development
 
 ```bash
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 scripts/e2e.sh        # the real binary with TUN, routes, and nftables in throwaway namespaces
 ```
 
-Design documents are in [`docs/`](docs/), the book's source is in [`book/`](book/), and changes
-between releases are in [`CHANGELOG.md`](CHANGELOG.md).
+Design documents are in [`docs/`](docs/), the desktop application is in [`app/`](app/), the
+book's source is in [`book/`](book/), and changes between releases are in
+[`CHANGELOG.md`](CHANGELOG.md).
 
 ## Licence
 
