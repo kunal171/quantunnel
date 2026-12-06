@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Quantunnel
+GenericName=VPN
+Comment=Connect this computer to your private networks
+Exec=quantunnel-app
+Icon=quantunnel
+Terminal=false
+Categories=Network;
+Keywords=vpn;tunnel;network;private;
+StartupWMClass=quantunnel
