@@ -640,4 +640,75 @@ else
     echo "skip readiness notification: python3 is not installed"
 fi
 
+# --- a server set up in one command, passing traffic on ---------------------
+
+# The first server is not needed any more, and both want the interface name.
+kill -TERM "$SERVER_PID"
+wait_for_exit "$SERVER_PID"
+wait "$SERVER_PID" 2>/dev/null || true
+SERVER_PID=
+
+# A third namespace stands in for the internet. It knows only the network it
+# is on: it has no route to the tunnel's addresses or to the client's, so an
+# answer from it proves the server put its own address on the packet.
+INTERNET_NS=qtun-internet
+SERVER_UPLINK=198.51.100.1
+INTERNET=198.51.100.2
+NAT_PORT=51821
+
+ip netns add "$INTERNET_NS"
+ip link add qtun-up-s netns "$SERVER_NS" type veth peer name qtun-up-i netns "$INTERNET_NS"
+server ip addr add "$SERVER_UPLINK/24" dev qtun-up-s
+server ip link set qtun-up-s up
+nsenter --net="/run/netns/$INTERNET_NS" ip link set lo up
+nsenter --net="/run/netns/$INTERNET_NS" ip addr add "$INTERNET/24" dev qtun-up-i
+nsenter --net="/run/netns/$INTERNET_NS" ip link set qtun-up-i up
+
+forwarding() { server cat /proc/sys/net/ipv4/ip_forward; }
+# A new namespace starts with the host's setting, whatever that is.
+server sh -c 'echo 0 >/proc/sys/net/ipv4/ip_forward'
+[ "$(forwarding)" = 0 ] || fail "forwarding could not be turned off for the test"
+
+printed="$("$BINARY" server setup e2e --dir "$WORK/setup" \
+    --endpoint "$SERVER_OUTER" --port "$NAT_PORT")" ||
+    fail "quantunnel server setup failed"
+echo "$printed" | grep -q "^reached at $SERVER_OUTER:$NAT_PORT$" ||
+    fail "server setup did not say where the server is reached:
+$printed"
+pass "server setup creates a server from nothing"
+
+# No --endpoint: the server's file knows where it is reached.
+"$BINARY" invite "$WORK/setup/e2e.toml" traveller --full-tunnel --kill-switch \
+    --output "$WORK/traveller.invite" >/dev/null || fail "inviting to the new server failed"
+"$BINARY" join "$WORK/traveller.invite" --dir "$WORK/traveller" >/dev/null
+grep -q "endpoint *= *\"$SERVER_OUTER:$NAT_PORT\"" "$WORK/traveller/e2e.toml" ||
+    fail "the invite did not carry the server's endpoint"
+pass "an invite to it needs no endpoint"
+
+nsenter --net="/run/netns/$SERVER_NS" "$BINARY" up "$WORK/setup/e2e.toml" \
+    >"$WORK/nat-server.log" 2>&1 &
+SERVER_PID=$!
+
+CLIENT_CONFIG="$WORK/traveller/e2e.toml"
+start_client
+wait_for_tunnel "a device connects to the server that was set up"
+
+[ "$(forwarding)" = 1 ] || fail "the server did not turn forwarding on"
+server nft list table ip quantunnel_nat >/dev/null 2>&1 ||
+    fail "the server did not install its translation"
+pass "the server turns forwarding on and installs its translation"
+
+reaches "the device reaches the internet through the server" "$INTERNET"
+blocked "and only through the server" "$SERVER_OUTER"
+
+stop_client TERM
+kill -TERM "$SERVER_PID"
+wait_for_exit "$SERVER_PID"
+wait "$SERVER_PID" || fail "the server that was set up did not stop cleanly"
+SERVER_PID=
+! server nft list table ip quantunnel_nat >/dev/null 2>&1 ||
+    fail "a stopped server left its translation behind"
+[ "$(forwarding)" = 0 ] || fail "a stopped server left forwarding on"
+pass "a stopped server removes the translation and turns forwarding off again"
+
 echo "all $CHECKS checks passed"
