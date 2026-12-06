@@ -347,13 +347,8 @@ impl ServerConfig {
             ));
         }
 
-        if self.peers.is_empty() {
-            return Err(ConfigError::invalid(
-                "peer",
-                "a server needs at least one [[peer]]",
-            ));
-        }
-
+        // No peers is a valid start: devices are invited, and a running
+        // server takes them on when it is reloaded.
         for (index, peer) in self.peers.iter().enumerate() {
             let key = |field: &str| format!("peer[{index}].{field}");
 
