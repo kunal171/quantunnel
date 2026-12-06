@@ -28,7 +28,8 @@ if [ "${1:-}" = "--uninstall" ]; then
         "$APPLICATIONS/quantunnel.desktop" "$ICONS/quantunnel.svg"
     [ ! -d /run/systemd/system ] || systemctl daemon-reload
     echo "Quantunnel is removed."
-    echo "Your networks and keys are still in /etc/quantunnel; delete that directory to forget them."
+    echo "Your networks and keys are still in /etc/quantunnel; delete that directory and"
+    echo "/var/lib/quantunnel to forget them."
     echo "The quantunnel group was kept; remove it with: groupdel quantunnel"
     exit 0
 fi
@@ -89,7 +90,7 @@ else
 fi
 
 if [ -n "$added" ]; then
-    echo "$user may now use it. Log out and in again for that to take effect."
+    echo "$user may now use it."
 elif [ -z "$user" ] || [ "$user" = root ]; then
     echo "To let a user connect without sudo:  usermod -aG quantunnel <user>"
 fi

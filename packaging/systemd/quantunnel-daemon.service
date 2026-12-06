@@ -6,7 +6,7 @@
 #   sudo systemd-sysusers                                  # creates the group
 #   sudo install -m 0644 quantunnel-daemon.service /etc/systemd/system/
 #   sudo systemctl enable --now quantunnel-daemon
-#   sudo usermod -aG quantunnel alice                      # who may use it
+#   sudo usermod -aG quantunnel alice                      # who may use it, at once
 #
 # Do not run a network both here and as quantunnel@<name>: use one or the
 # other for each network.
@@ -22,14 +22,19 @@ Wants=network-online.target
 [Service]
 Type=notify
 NotifyAccess=main
-# Members of the group may use the socket. Everyone who may can choose where
-# this device's traffic goes.
+# Members of the group may use the daemon; it looks membership up for every
+# request, so a new member is let in at once. Everyone who may can choose
+# where this device's traffic goes.
 ExecStart=/usr/local/bin/quantunnel daemon --group quantunnel
 Environment=QUANTUNNEL_LOG=info
 # /run/quantunnel-daemon holds the control socket and the tunnels' status
 # sockets. It is the daemon's alone: quantunnel@ units use /run/quantunnel.
 RuntimeDirectory=quantunnel-daemon
 RuntimeDirectoryMode=0755
+# /var/lib/quantunnel: which network was connected, to connect it again
+# after a reboot.
+StateDirectory=quantunnel
+StateDirectoryMode=0700
 # Networks are joined and left here; the rest of the filesystem is read-only.
 ConfigurationDirectory=quantunnel
 ConfigurationDirectoryMode=0700
@@ -42,9 +47,8 @@ Restart=on-failure
 RestartSec=5
 WatchdogSec=30
 
-# As for quantunnel@: root, with only the capabilities the tunnels use, and
-# CAP_CHOWN to give the socket to its group.
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_CHOWN
+# As for quantunnel@: root, with only the capabilities the tunnels use.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
 DevicePolicy=closed
 DeviceAllow=/dev/net/tun rw

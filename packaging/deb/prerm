@@ -1,0 +1,8 @@
+#!/bin/sh
+# Runs before the package's files are removed.
+set -e
+
+# Not on upgrade: the new version's postinst restarts the service.
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    systemctl disable --now quantunnel-daemon.service >/dev/null 2>&1 || true
+fi

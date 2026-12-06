@@ -1,0 +1,13 @@
+#!/bin/sh
+# Runs after the package's files are removed.
+set -e
+
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+fi
+
+# Removing keeps this computer's networks and keys; purging is how to
+# forget them. The quantunnel group is kept either way, as system groups are.
+if [ "$1" = purge ]; then
+    rm -rf /etc/quantunnel /var/lib/quantunnel
+fi
