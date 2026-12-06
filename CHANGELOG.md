@@ -4,6 +4,26 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.9.0
+
+### Added
+
+- `quantunnel-app`, a desktop application for Linux: it lists the networks this device has
+  joined, connects and disconnects them, joins a network from an invite file that is chosen,
+  dropped on the window, or pasted, and removes one. It talks to the daemon and needs no
+  privileges. It is a separate crate in `app/`, so the library and the command do not build a
+  window toolkit.
+- `install.sh` in the release archive installs the command, the application, and the daemon,
+  starts the daemon, and adds the person who ran it to the `quantunnel` group.
+  `install.sh --uninstall` removes them and keeps `/etc/quantunnel`.
+- A desktop entry and an icon for the application.
+
+### Changed
+
+- The release archive now contains `quantunnel-app`, `install.sh`, and `desktop/`.
+- The repository is a Cargo workspace. `cargo build` still builds only the library and the
+  command; `cargo build --workspace` builds the application too.
+
 ## 0.8.0
 
 ### Added
