@@ -147,3 +147,26 @@ jobs:
           package="$(scripts/build-deb.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/deb")"
           dpkg-deb --field "$package" Architecture Depends
           sudo scripts/deb-check.sh "$package"
+
+      # The command linked statically, which is what runs on systems with
+      # an older C library than this one.
+      - name: Build the command for any Linux
+        run: |
+          target="$(uname -m)-unknown-linux-musl"
+          rustup target add "$target"
+          cargo build --locked -p quantunnel --target "$target"
+          echo "STATIC=target/$target/debug" >> "$GITHUB_ENV"
+
+      # Real tunnels with those systems' own nftables and iproute.
+      - name: End-to-end on AlmaLinux 8
+        run: scripts/e2e-in.sh almalinux:8 "$STATIC/quantunnel"
+
+      - name: End-to-end on Oracle Linux 9
+        run: scripts/e2e-in.sh oraclelinux:9 "$STATIC/quantunnel"
+
+      - name: RPM package
+        run: |
+          sudo apt-get install -y --no-install-recommends rpm
+          scripts/package.sh "$STATIC" "$RUNNER_TEMP/static"
+          package="$(scripts/build-rpm.sh "$RUNNER_TEMP/static" "$RUNNER_TEMP/rpm")"
+          scripts/rpm-check.sh "$package"
