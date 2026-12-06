@@ -18,6 +18,7 @@ use quantunnel::invite::{self, Invite, InviteOptions};
 use quantunnel::platform::linux::firewall::remove_kill_switch;
 use quantunnel::runtime::key_files::{load_public_identity, write_identity};
 use quantunnel::runtime::{self, RunError, StatusReport, shutdown};
+use quantunnel::setup::{self, HostFirewall, ServerSetup};
 
 /// A post-quantum VPN tunnel.
 #[derive(Parser)]
@@ -35,6 +36,37 @@ struct Cli {
 
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Subcommand)]
+enum ServerAction {
+    /// Create a server and start it: keys, configuration, and service.
+    Setup {
+        /// A name for the network, which devices will see.
+        #[arg(default_value = "vpn")]
+        name: String,
+        /// The address devices reach this machine at, such as 203.0.113.10,
+        /// with a port if it differs from --port. Needed when the machine
+        /// does not have its public address itself, as most rented ones.
+        #[arg(long, value_name = "ADDRESS[:PORT]")]
+        endpoint: Option<String>,
+        /// The UDP port to listen on.
+        #[arg(long, default_value_t = setup::DEFAULT_PORT)]
+        port: u16,
+        /// The server's address inside the tunnel, and its network.
+        #[arg(long, value_name = "ADDRESS/PREFIX", default_value = setup::DEFAULT_ADDRESS)]
+        address: String,
+        /// Where to write the configuration and keys.
+        #[arg(long, value_name = "DIRECTORY", default_value = daemon::DEFAULT_DIRECTORY)]
+        dir: PathBuf,
+        /// Only connect devices to the server and to each other; do not
+        /// pass their traffic on to the internet.
+        #[arg(long)]
+        no_nat: bool,
+        /// Write the files and do not start anything.
+        #[arg(long)]
+        no_start: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -72,7 +104,8 @@ enum Command {
     },
     /// On a server: add a device and write the one file it needs to join.
     Invite {
-        /// The server's configuration file.
+        /// The server's configuration file, or the name of a network in
+        /// /etc/quantunnel.
         config: PathBuf,
         /// A name for the device, such as laptop.
         name: String,
@@ -108,7 +141,8 @@ enum Command {
     },
     /// On a server: remove a device from the configuration.
     Revoke {
-        /// The server's configuration file.
+        /// The server's configuration file, or the name of a network in
+        /// /etc/quantunnel.
         config: PathBuf,
         /// The device's name.
         name: String,
@@ -137,6 +171,11 @@ enum Command {
         /// Start idle every time, whatever was connected before.
         #[arg(long)]
         no_restore: bool,
+    },
+    /// Set up this machine as a server.
+    Server {
+        #[command(subcommand)]
+        action: ServerAction,
     },
     /// Ask the daemon to list, join, connect, or disconnect networks.
     Net {
@@ -271,6 +310,21 @@ fn check(path: &Path) -> Result<(), RunError> {
         RoleConfig::Server(_) => String::new(),
     };
 
+    if let RoleConfig::Server(server) = &config.role {
+        if let Some(endpoint) = server.endpoint {
+            println!("reached at {endpoint}");
+        }
+
+        println!(
+            "traffic    {}",
+            if server.nat {
+                "passed on to other networks under this host's address"
+            } else {
+                "between the peers and this host only"
+            }
+        );
+    }
+
     for peer in &keys.peers {
         let allowed: Vec<String> = peer.allowed_ips.iter().map(ToString::to_string).collect();
 
@@ -393,20 +447,308 @@ fn invite(
         output.display()
     );
     println!();
+
+    let mut step = 1;
+
+    match reload_service(config) {
+        Reload::Done(unit) => println!("The running server ({unit}) knows the device now."),
+        Reload::Failed(unit, error) => {
+            println!("{step}. Reloading {unit} failed ({error}). Reload it yourself:");
+            println!("   sudo systemctl reload {unit}");
+            step += 1;
+        }
+        Reload::NotAService => {
+            println!(
+                "{step}. If the server is running, reload it:  sudo systemctl reload quantunnel@{}",
+                invite.network
+            );
+            println!("   or:  sudo kill -HUP <pid of quantunnel>");
+            step += 1;
+        }
+    }
+
     println!(
-        "1. If the server is running, reload it:  sudo systemctl reload quantunnel@{}",
-        invite.network
-    );
-    println!("   or:  sudo kill -HUP <pid of quantunnel>");
-    println!(
-        "2. Send {} to the device over a channel you trust.",
+        "{step}. Send {} to the device over a channel you trust.",
         output.display()
     );
     println!(
-        "3. On the device:  sudo quantunnel join {}",
+        "{}. On the device: open Quantunnel and choose the file, or run\n   quantunnel net join {}",
+        step + 1,
         output.display()
     );
-    println!("4. Delete the invite file on both sides.");
+    println!("{}. Delete the invite file on both sides.", step + 2);
+
+    Ok(())
+}
+
+/// What `invite` and `revoke` take: a file, or the name of a network in the
+/// usual directory. A file that exists always wins.
+fn server_config(given: &Path) -> PathBuf {
+    let is_name = given.components().count() == 1 && given.extension().is_none() && !given.exists();
+
+    if is_name {
+        Path::new(daemon::DEFAULT_DIRECTORY)
+            .join(given)
+            .with_extension("toml")
+    } else {
+        given.to_owned()
+    }
+}
+
+/// What became of telling a running server about a change to its peers.
+enum Reload {
+    /// The service was running and has been reloaded.
+    Done(String),
+    /// The service is running and could not be reloaded.
+    Failed(String, String),
+    /// The configuration is not one a service runs, or the service is not
+    /// running: there is nothing to tell, or no way to know whom.
+    NotAService,
+}
+
+/// Reloads `quantunnel@<name>` if `config` is the file that unit runs and
+/// the unit is active.
+fn reload_service(config: &Path) -> Reload {
+    let in_service_directory = config
+        .canonicalize()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_owned))
+        .is_some_and(|parent| parent == Path::new(daemon::DEFAULT_DIRECTORY));
+    let Some(name) = config.file_stem().and_then(|stem| stem.to_str()) else {
+        return Reload::NotAService;
+    };
+
+    if !in_service_directory {
+        return Reload::NotAService;
+    }
+
+    let unit = format!("quantunnel@{name}");
+    let systemctl = |arguments: &[&str]| {
+        std::process::Command::new("systemctl")
+            .args(arguments)
+            .arg(&unit)
+            .output()
+    };
+
+    match systemctl(&["is-active", "--quiet"]) {
+        Ok(output) if output.status.success() => {}
+        _ => return Reload::NotAService,
+    }
+
+    match systemctl(&["reload"]) {
+        Ok(output) if output.status.success() => Reload::Done(unit),
+        Ok(output) => Reload::Failed(
+            unit,
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ),
+        Err(error) => Reload::Failed(unit, error.to_string()),
+    }
+}
+
+/// What `server setup` was asked for.
+struct SetupRequest<'a> {
+    name: &'a str,
+    endpoint: Option<&'a str>,
+    port: u16,
+    address: &'a str,
+    directory: &'a Path,
+    nat: bool,
+    start: bool,
+}
+
+/// Reads `--endpoint`: an address, or an address and a port.
+fn parse_endpoint(text: &str, port: u16) -> Result<SocketAddr, RunError> {
+    if let Ok(endpoint) = text.parse::<SocketAddr>() {
+        return Ok(endpoint);
+    }
+
+    text.parse::<Ipv4Addr>()
+        .map(|address| SocketAddr::from((address, port)))
+        .map_err(|_| {
+            format!(
+                "--endpoint {text:?} is not an address such as 203.0.113.10 or \
+                 203.0.113.10:{port}"
+            )
+            .into()
+        })
+}
+
+/// The firewalls on this machine that would stop devices reaching it.
+fn host_firewalls() -> Vec<HostFirewall> {
+    let says = |program: &str, arguments: &[&str], expected: &str| {
+        std::process::Command::new(program)
+            .args(arguments)
+            .output()
+            .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains(expected))
+    };
+    let mut found = Vec::new();
+
+    if says("ufw", &["status"], "Status: active") {
+        found.push(HostFirewall::Ufw);
+    }
+
+    if says("firewall-cmd", &["--state"], "running") {
+        found.push(HostFirewall::Firewalld);
+    }
+
+    if Path::new("/etc/iptables/rules.v4").exists() {
+        found.push(HostFirewall::SavedIptables);
+    }
+
+    found
+}
+
+/// Enables and starts the server's unit, if this machine has it.
+fn start_service(name: &str) -> Result<String, String> {
+    let unit = format!("quantunnel@{name}");
+    let run = |arguments: &[&str]| {
+        std::process::Command::new("systemctl")
+            .args(arguments)
+            .output()
+            .map_err(|error| format!("could not run systemctl: {error}"))
+    };
+
+    if !run(&["cat", "quantunnel@.service"])?.status.success() {
+        return Err("the quantunnel@.service unit is not installed".to_owned());
+    }
+
+    let started = run(&["enable", "--now", &unit])?;
+
+    if !started.status.success() {
+        return Err(format!(
+            "systemctl enable --now {unit} failed: {}",
+            String::from_utf8_lossy(&started.stderr).trim()
+        ));
+    }
+
+    Ok(unit)
+}
+
+fn server_setup(request: &SetupRequest<'_>) -> Result<(), RunError> {
+    let endpoint = match request.endpoint {
+        Some(text) => parse_endpoint(text, request.port)?,
+        None => match setup::reachable_address() {
+            Some(address) => SocketAddr::from((address, request.port)),
+            None => {
+                let own = setup::outgoing_address().map_or_else(
+                    || "This machine has no address to the internet".to_owned(),
+                    |address| format!("This machine's own address, {address}, is a private one"),
+                );
+
+                return Err(format!(
+                    "{own}, so devices cannot be told where to find it. Say the public \
+                     address, which your provider shows for this machine:\n  \
+                     quantunnel server setup {} --endpoint <public address>",
+                    request.name
+                )
+                .into());
+            }
+        },
+    };
+    let address = request.address.parse().map_err(|error| {
+        format!(
+            "--address {:?} is not an address with a prefix such as {}: {error}",
+            request.address,
+            setup::DEFAULT_ADDRESS
+        )
+    })?;
+    let in_service_directory = request.directory == Path::new(daemon::DEFAULT_DIRECTORY);
+    let name = request.name;
+    let server = ServerSetup {
+        directory: request.directory.to_owned(),
+        name: name.to_owned(),
+        address,
+        port: request.port,
+        endpoint,
+        nat: request.nat,
+        // Where the service's sandbox lets it write.
+        status_socket: in_service_directory
+            .then(|| PathBuf::from(format!("/run/quantunnel/{name}.sock"))),
+    };
+    let files = setup::create_server(&server)?;
+    let config = files.config.display();
+
+    println!("network    {name}");
+    println!("config     {config}");
+    println!("identity   {}", files.identity);
+    println!("listens    UDP port {} on every address", server.port);
+    println!("reached at {endpoint}");
+    println!(
+        "traffic    {}",
+        if server.nat {
+            "devices reach each other and, through this machine, the internet"
+        } else {
+            "devices reach this machine and each other"
+        }
+    );
+    println!();
+
+    let mut step = 1;
+
+    if !request.start {
+        println!("{step}. Start it:  sudo quantunnel up {config}");
+        step += 1;
+    } else if !in_service_directory {
+        println!(
+            "{step}. Start it:  sudo quantunnel up {config}\n   \
+             (only networks in {} are run as a service)",
+            daemon::DEFAULT_DIRECTORY
+        );
+        step += 1;
+    } else {
+        match start_service(name) {
+            Ok(unit) => println!("The server is running as {unit} and starts with the machine.\n"),
+            Err(error) => {
+                println!("{step}. It was not started: {error}.");
+                println!("   Start it:  sudo quantunnel up {config}");
+                step += 1;
+            }
+        }
+    }
+
+    for firewall in host_firewalls() {
+        println!(
+            "{step}. This machine's firewall ({}) is in the way. Open it:",
+            firewall.label()
+        );
+
+        for command in firewall.commands(server.port, "qtun0", server.nat) {
+            println!("   {command}");
+        }
+
+        step += 1;
+    }
+
+    println!(
+        "{step}. If this machine is rented, allow UDP port {} to it in the provider's \
+         firewall too\n   (a security list, security group, or firewall rule in their console).",
+        server.port
+    );
+    // The name is enough only where `invite` looks for it.
+    let network = if in_service_directory {
+        name.to_owned()
+    } else {
+        config.to_string()
+    };
+
+    println!(
+        "{}. Add a device:  sudo quantunnel invite {network} laptop{}",
+        step + 1,
+        if server.nat {
+            " --full-tunnel --dns 9.9.9.9 --kill-switch"
+        } else {
+            ""
+        }
+    );
+
+    if server.nat {
+        println!(
+            "   --full-tunnel sends all of the device's traffic through this server; \
+             --dns is the\n   resolver it then uses (any public one); --kill-switch blocks \
+             traffic whenever the\n   tunnel is down. Leave all three out to reach only \
+             the network."
+        );
+    }
 
     Ok(())
 }
@@ -442,8 +784,20 @@ fn revoke(config: &Path, name: &str) -> Result<(), RunError> {
     invite::revoke(config, name)?;
 
     println!("removed    {name} from {}", config.display());
-    println!("A running server keeps serving it until it is reloaded:");
-    println!("  sudo systemctl reload quantunnel@<name>   or   sudo kill -HUP <pid of quantunnel>");
+
+    match reload_service(config) {
+        Reload::Done(unit) => println!("The running server ({unit}) has cut it off."),
+        Reload::Failed(unit, error) => {
+            println!("Reloading {unit} failed ({error}); it is served until you reload it:");
+            println!("  sudo systemctl reload {unit}");
+        }
+        Reload::NotAService => {
+            println!("A running server keeps serving it until it is reloaded:");
+            println!(
+                "  sudo systemctl reload quantunnel@<name>   or   sudo kill -HUP <pid of quantunnel>"
+            );
+        }
+    }
 
     Ok(())
 }
@@ -694,7 +1048,7 @@ fn execute(cli: &Cli) -> Result<(), RunError> {
             network,
             output,
         } => invite(
-            config,
+            &server_config(config),
             name,
             &InviteOptions {
                 endpoint: *endpoint,
@@ -706,7 +1060,27 @@ fn execute(cli: &Cli) -> Result<(), RunError> {
             output.as_deref(),
         ),
         Command::Join { invite, dir } => join(invite, dir),
-        Command::Revoke { config, name } => revoke(config, name),
+        Command::Revoke { config, name } => revoke(&server_config(config), name),
+        Command::Server {
+            action:
+                ServerAction::Setup {
+                    name,
+                    endpoint,
+                    port,
+                    address,
+                    dir,
+                    no_nat,
+                    no_start,
+                },
+        } => server_setup(&SetupRequest {
+            name,
+            endpoint: endpoint.as_deref(),
+            port: *port,
+            address,
+            directory: dir,
+            nat: !no_nat,
+            start: !no_start,
+        }),
         Command::KillSwitch {
             action: KillSwitchAction::Off,
         } => kill_switch_off(),
