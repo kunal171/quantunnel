@@ -153,7 +153,16 @@ impl ControlSocket {
     /// one, the manager still knows about any tunnel it started.
     pub async fn serve(&self, manager: &mut Manager) {
         loop {
-            let mut stream = match self.listener.accept().await {
+            // Between requests the manager's own work is done: a tunnel
+            // that ended by itself is noticed and started again.
+            let accepted = tokio::select! {
+                accepted = self.listener.accept() => accepted,
+                () = manager.attention() => {
+                    manager.tend().await;
+                    continue;
+                }
+            };
+            let mut stream = match accepted {
                 Ok((stream, _)) => stream,
                 Err(error) => {
                     log::debug!("control socket: could not accept a connection: {error}");
