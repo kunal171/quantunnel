@@ -4,6 +4,30 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.8.0
+
+### Added
+
+- `quantunnel daemon` runs a service that connects this device to its networks when asked on
+  a Unix socket, so that connecting needs no privileges. It runs one network at a time and
+  removes routes, DNS settings, and the kill switch when it disconnects or stops.
+- `quantunnel net list|status|connect|disconnect|join|leave` asks the daemon. `list` and
+  `status` print JSON with `--json`.
+- `packaging/systemd/quantunnel-daemon.service`, and `packaging/sysusers.d/quantunnel.conf`
+  for the `quantunnel` group whose members may use the daemon.
+- The `daemon` module: `Request` and `Response` (one line of JSON each way), `Manager`,
+  `ControlSocket`, `daemon::request` as the client, and `daemon::run`.
+  `examples/daemon_control.rs` shows both sides.
+- `runtime::run_embedded` runs a tunnel that reports nothing to the service manager, for a
+  program that starts and stops tunnels while it keeps running.
+- `invite::leave` removes what `invite::accept` wrote, and `JoinedFiles::new` says where
+  those files are.
+
+### Security
+
+- Everyone who may use the daemon's socket can join a network of their choosing and route the
+  device's traffic through it. The socket is its owner's alone unless `--group` is given.
+
 ## 0.7.0
 
 ### Added

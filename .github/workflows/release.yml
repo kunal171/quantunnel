@@ -46,6 +46,7 @@ jobs:
           cp target/release/quantunnel README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "${name}/"
           cp -r examples/config "${name}/examples"
           cp -r packaging/systemd "${name}/systemd"
+          cp -r packaging/sysusers.d "${name}/sysusers.d"
           tar -czf "${name}.tar.gz" "${name}"
           sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256"
 

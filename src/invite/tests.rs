@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{
-    Invite, InviteError, InviteOptions, accept, create, next_free_address, revoke, without_peer,
+    Invite, InviteError, InviteOptions, accept, create, leave, next_free_address, revoke,
+    without_peer,
 };
 use crate::config::{Config, RoleConfig};
 use crate::crypto::identity::PrivateIdentity;
@@ -510,4 +511,39 @@ allowed_ips = [\"10.0.0.3/32\"]
     );
     assert_eq!(without_peer(text, "b"), None);
     assert_eq!(without_peer(text, "interface"), None);
+}
+
+#[test]
+fn leaving_removes_what_joining_wrote_and_nothing_else() {
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+    let invite = create(&config, "laptop", &endpoint()).unwrap();
+    let device = directory.file("device");
+    let joined = accept(&invite, &device).unwrap();
+    let other = device.join("other.toml");
+
+    fs::write(&other, "kept").unwrap();
+    leave(&device, "office").unwrap();
+
+    for path in [
+        &joined.config,
+        &joined.private_key,
+        &joined.public_key,
+        &joined.server_key,
+    ] {
+        assert!(!path.exists(), "{} was left behind", path.display());
+    }
+
+    assert!(other.exists());
+    assert!(refusal(leave(&device, "office").unwrap_err()).contains("has not joined"));
+    assert!(leave(&device, "../office").is_err());
+}
+
+#[test]
+fn leaving_never_removes_a_server() {
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+
+    assert!(refusal(leave(&directory.0, "office").unwrap_err()).contains("server"));
+    assert!(config.exists());
 }

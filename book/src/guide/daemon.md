@@ -1,0 +1,89 @@
+# The daemon: connecting without root
+
+`quantunnel up` needs root, because it creates an interface and changes routes. The daemon is
+a small service that holds those privileges so that nothing else has to. You ask it to join,
+connect, and disconnect:
+
+```bash
+quantunnel net join laptop.invite
+quantunnel net connect office
+quantunnel net list
+quantunnel net disconnect
+```
+
+None of these need `sudo`. It is also what a desktop application talks to; see
+[The daemon and its protocol](../sdk/daemon.md) to build one.
+
+## Install it
+
+From the release archive, or from `packaging/` in the repository:
+
+```bash
+sudo install -m 0644 sysusers.d/quantunnel.conf /etc/sysusers.d/
+sudo systemd-sysusers                                   # creates the quantunnel group
+sudo install -m 0644 systemd/quantunnel-daemon.service /etc/systemd/system/
+sudo systemctl enable --now quantunnel-daemon
+sudo usermod -aG quantunnel "$USER"                     # then log out and in again
+```
+
+> **Members of the `quantunnel` group can choose where this device's traffic goes**: they can
+> join a network from any invite and send everything through it. Add only people you would
+> trust with that. Without `--group`, only root can use the daemon.
+
+## Use it
+
+| Command | What it does |
+|---|---|
+| `quantunnel net join <invite-file>` | Joins a network: writes its configuration and keys to `/etc/quantunnel` |
+| `quantunnel net list` | Lists the networks this device has joined, and the state of each |
+| `quantunnel net connect <network>` | Connects, and waits up to ten seconds for the first handshake |
+| `quantunnel net status` | Shows the connected network with its traffic counters |
+| `quantunnel net disconnect` | Disconnects; routes, DNS, and the kill switch are removed |
+| `quantunnel net leave <network>` | Forgets a network and deletes its keys |
+
+```text
+$ quantunnel net list
+home             disconnected  10.99.0.4/24 via 198.51.100.20:51820
+office           connected     10.210.0.2/24 via 203.0.113.10:51820, full tunnel, kill switch
+```
+
+`list` and `status` take `--json`. Every command takes `--socket` if the daemon listens
+somewhere other than `/run/quantunnel-daemon/control.sock`.
+
+| State | Meaning |
+|---|---|
+| `disconnected` | Not running |
+| `connecting` | Running; the server has not answered yet. It keeps trying. |
+| `connected` | Carrying traffic |
+| `reconnecting` | The session was lost and is being replaced |
+| `failed` | The last attempt ended with an error, which is shown |
+| `invalid` | The configuration file cannot be used, and why |
+
+## What to know
+
+- **One network at a time.** Connecting a second one is refused until you disconnect.
+- **Nothing connects by itself.** After a reboot the daemon is running and idle. For a tunnel
+  that must be up from boot, use [`quantunnel@<name>`](systemd.md) for that network instead.
+- **One or the other.** Do not run the same network through the daemon and as
+  `quantunnel@<name>`.
+- **A kill switch is removed by `disconnect`** and by stopping the daemon, which are both clean
+  stops. It stays in place if the daemon is killed or crashes; `sudo quantunnel kill-switch off`
+  removes it.
+- **`leave` is local.** The server still accepts the device's key until someone runs
+  `quantunnel revoke` there.
+- Networks you wrote by hand work too: any client configuration `/etc/quantunnel/<name>.toml`
+  is listed.
+
+## Without systemd
+
+```bash
+sudo quantunnel daemon --group quantunnel
+```
+
+| Option | Default |
+|---|---|
+| `--dir` | `/etc/quantunnel` |
+| `--socket` | `/run/quantunnel-daemon/control.sock` |
+| `--group` | none: only the user the daemon runs as may connect |
+
+`SIGINT` or `SIGTERM` disconnects and exits.

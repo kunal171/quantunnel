@@ -306,6 +306,54 @@ impl fmt::Display for StatusReport {
     }
 }
 
+/// Binds a Unix stream socket at `path` with exactly `mode`, and owned by
+/// `group` when one is given, replacing a stale socket but never any other
+/// kind of file.
+///
+/// The socket is bound under a temporary name, restricted, and only then
+/// moved into place, so it is never reachable with the umask's mode.
+pub(crate) fn bind_listener(
+    path: &Path,
+    mode: u32,
+    group: Option<u32>,
+) -> io::Result<UnixListener> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(path)?,
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} exists and is not a socket", path.display()),
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
+    let mut temporary = path.as_os_str().to_owned();
+
+    temporary.push(format!(".{}.tmp", std::process::id()));
+
+    let temporary = PathBuf::from(temporary);
+    let _ = fs::remove_file(&temporary);
+    let listener = UnixListener::bind(&temporary)?;
+    // Narrowed first, so a new group never sees the umask's mode either.
+    let placed = fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
+        .and_then(|()| match group {
+            Some(group) => std::os::unix::fs::chown(&temporary, None, Some(group)),
+            None => Ok(()),
+        })
+        .and_then(|()| fs::set_permissions(&temporary, fs::Permissions::from_mode(mode)))
+        .and_then(|()| fs::rename(&temporary, path));
+
+    if let Err(error) = placed {
+        let _ = fs::remove_file(&temporary);
+
+        return Err(error);
+    }
+
+    Ok(listener)
+}
+
 /// The Unix socket a tunnel answers status requests on.
 ///
 /// Binding removes a socket file a previous process left behind. Dropping
@@ -324,35 +372,7 @@ impl StatusSocket {
     ///
     /// Must be called inside a `tokio` runtime.
     pub fn bind(path: &Path) -> io::Result<Self> {
-        match fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(path)?,
-            Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!("{} exists and is not a socket", path.display()),
-                ));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-
-        // Bound under a temporary name, restricted, and only then moved into
-        // place, so the socket is never reachable with the umask's mode.
-        let mut temporary = path.as_os_str().to_owned();
-
-        temporary.push(format!(".{}.tmp", std::process::id()));
-
-        let temporary = PathBuf::from(temporary);
-        let _ = fs::remove_file(&temporary);
-        let listener = UnixListener::bind(&temporary)?;
-        let placed = fs::set_permissions(&temporary, fs::Permissions::from_mode(SOCKET_MODE))
-            .and_then(|()| fs::rename(&temporary, path));
-
-        if let Err(error) = placed {
-            let _ = fs::remove_file(&temporary);
-
-            return Err(error);
-        }
+        let listener = bind_listener(path, SOCKET_MODE, None)?;
 
         Ok(Self {
             listener,

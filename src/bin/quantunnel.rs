@@ -7,11 +7,13 @@ use std::io::{self, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use log::{Level, LevelFilter, Log, Metadata, Record};
 use quantunnel::config::{Config, RoleConfig};
 use quantunnel::crypto::identity::PrivateIdentity;
+use quantunnel::daemon::{self, NetworkInfo, NetworkState, Request, Response};
 use quantunnel::invite::{self, Invite, InviteOptions};
 use quantunnel::platform::linux::firewall::remove_kill_switch;
 use quantunnel::runtime::key_files::{load_public_identity, write_identity};
@@ -115,6 +117,63 @@ enum Command {
     KillSwitch {
         #[command(subcommand)]
         action: KillSwitchAction,
+    },
+    /// Run the service that connects this device's networks on request.
+    Daemon {
+        /// Where this device's networks are.
+        #[arg(long, value_name = "DIRECTORY", default_value = daemon::DEFAULT_DIRECTORY)]
+        dir: PathBuf,
+        /// Where to take requests.
+        #[arg(long, value_name = "PATH", default_value = daemon::DEFAULT_SOCKET)]
+        socket: PathBuf,
+        /// A group, by name or number, whose members may use the daemon
+        /// besides the user it runs as.
+        #[arg(long, value_name = "GROUP")]
+        group: Option<String>,
+    },
+    /// Ask the daemon to list, join, connect, or disconnect networks.
+    Net {
+        /// The daemon's socket.
+        #[arg(long, global = true, value_name = "PATH", default_value = daemon::DEFAULT_SOCKET)]
+        socket: PathBuf,
+        #[command(subcommand)]
+        action: NetAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum NetAction {
+    /// List the networks this device has joined.
+    List {
+        /// Print the daemon's answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the connected network in full.
+    Status {
+        /// Print the daemon's answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Connect to a network and wait until it carries traffic.
+    Connect {
+        /// The network's name, as `quantunnel net list` shows it.
+        network: String,
+        /// Return as soon as the tunnel has started.
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Disconnect from the connected network.
+    Disconnect,
+    /// Join a network from an invite file.
+    Join {
+        /// The invite file written by `quantunnel invite`.
+        invite: PathBuf,
+    },
+    /// Forget a network and delete its configuration and keys.
+    Leave {
+        /// The network's name.
+        network: String,
     },
 }
 
@@ -392,6 +451,213 @@ fn kill_switch_off() -> Result<(), RunError> {
     Ok(())
 }
 
+fn run_daemon(directory: &Path, socket: &Path, group: Option<&str>) -> Result<(), RunError> {
+    let options = daemon::Options {
+        directory: directory.to_owned(),
+        socket: socket.to_owned(),
+        group: group.map(daemon::group_id).transpose()?,
+    };
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async { daemon::run(&options, shutdown::signal_received()?).await })
+}
+
+/// How long `net connect` waits for the first handshake.
+const CONNECT_WAIT: Duration = Duration::from_secs(10);
+
+/// Sends one request to the daemon; a refusal is an error like any other.
+fn ask(socket: &Path, request: &Request) -> Result<Response, RunError> {
+    let response = daemon::request(socket, request).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => format!(
+            "the quantunnel daemon is not running: nothing is listening on {}",
+            socket.display()
+        ),
+        io::ErrorKind::PermissionDenied => format!(
+            "you may not use {}; the daemon's --group option says who may",
+            socket.display()
+        ),
+        _ => format!("no answer from the daemon on {}: {error}", socket.display()),
+    })?;
+
+    match response {
+        Response::Error { message } => Err(message.into()),
+        response => Ok(response),
+    }
+}
+
+fn print_json(response: &Response) -> Result<(), RunError> {
+    println!("{}", serde_json::to_string_pretty(response)?);
+
+    Ok(())
+}
+
+fn print_network(network: &NetworkInfo) {
+    let mut line = format!("{:<16} {:<13}", network.name, network.state.label());
+
+    if let Some(address) = &network.address {
+        line.push_str(&format!(" {address}"));
+    }
+
+    if let Some(endpoint) = network.endpoint {
+        line.push_str(&format!(" via {endpoint}"));
+    }
+
+    if network.full_tunnel {
+        line.push_str(", full tunnel");
+    }
+
+    if network.kill_switch {
+        line.push_str(", kill switch");
+    }
+
+    println!("{}", line.trim_end());
+
+    if let Some(error) = &network.error {
+        println!("{:<16} {error}", "");
+    }
+}
+
+fn networks(socket: &Path) -> Result<Vec<NetworkInfo>, RunError> {
+    match ask(socket, &Request::Networks)? {
+        Response::Networks { networks } => Ok(networks),
+        other => Err(format!("the daemon answered something else: {other:?}").into()),
+    }
+}
+
+fn net_connect(socket: &Path, network: &str, wait: bool) -> Result<(), RunError> {
+    ask(
+        socket,
+        &Request::Connect {
+            network: network.to_owned(),
+        },
+    )?;
+
+    if !wait {
+        println!("connecting to {network}");
+
+        return Ok(());
+    }
+
+    let started = Instant::now();
+
+    loop {
+        let found = networks(socket)?
+            .into_iter()
+            .find(|found| found.name == network);
+
+        match found {
+            Some(found) if found.state == NetworkState::Connected => {
+                println!("connected to {network}");
+
+                return Ok(());
+            }
+            Some(found) if found.state == NetworkState::Failed => {
+                return Err(format!(
+                    "{network} failed: {}",
+                    found.error.as_deref().unwrap_or("no reason was given")
+                )
+                .into());
+            }
+            _ => {}
+        }
+
+        if started.elapsed() >= CONNECT_WAIT {
+            println!(
+                "{network} is still connecting: its server has not answered yet. It keeps \
+                 trying; `quantunnel net status` shows where it is."
+            );
+
+            return Ok(());
+        }
+
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn net(socket: &Path, action: &NetAction) -> Result<(), RunError> {
+    match action {
+        NetAction::List { json: true } => print_json(&ask(socket, &Request::Networks)?),
+        NetAction::List { json: false } => {
+            let networks = networks(socket)?;
+
+            if networks.is_empty() {
+                println!("no networks yet; join one with: quantunnel net join <invite-file>");
+            }
+
+            networks.iter().for_each(print_network);
+
+            Ok(())
+        }
+        NetAction::Status { json: true } => print_json(&ask(socket, &Request::Status)?),
+        NetAction::Status { json: false } => {
+            match ask(socket, &Request::Status)? {
+                Response::Status {
+                    network: Some(network),
+                    report,
+                } => {
+                    print_network(&network);
+
+                    if let Some(report) = report {
+                        print!("{report}");
+                    }
+                }
+                _ => println!("not connected"),
+            }
+
+            Ok(())
+        }
+        NetAction::Connect { network, no_wait } => net_connect(socket, network, !no_wait),
+        NetAction::Disconnect => {
+            match ask(socket, &Request::Disconnect)? {
+                Response::Done {
+                    network: Some(network),
+                } => println!("disconnected from {network}"),
+                _ => println!("not connected"),
+            }
+
+            Ok(())
+        }
+        NetAction::Join { invite } => {
+            // Parsed here first, so a wrong file is reported before
+            // anything is sent, and the daemon gets the canonical text.
+            let text = Invite::load(invite)?.to_text();
+            let response = ask(
+                socket,
+                &Request::Join {
+                    invite: text.to_string(),
+                },
+            )?;
+
+            if let Response::Done {
+                network: Some(network),
+            } = response
+            {
+                println!("joined {network}");
+                println!("Connect with:  quantunnel net connect {network}");
+                println!(
+                    "Then delete {}; it contains this device's private key.",
+                    invite.display()
+                );
+            }
+
+            Ok(())
+        }
+        NetAction::Leave { network } => {
+            ask(
+                socket,
+                &Request::Leave {
+                    network: network.clone(),
+                },
+            )?;
+            println!("left {network}; its configuration and keys are deleted");
+
+            Ok(())
+        }
+    }
+}
+
 fn execute(cli: &Cli) -> Result<(), RunError> {
     log::set_logger(&LOGGER)?;
     log::set_max_level(cli.log_level);
@@ -431,6 +697,8 @@ fn execute(cli: &Cli) -> Result<(), RunError> {
         Command::KillSwitch {
             action: KillSwitchAction::Off,
         } => kill_switch_off(),
+        Command::Daemon { dir, socket, group } => run_daemon(dir, socket, group.as_deref()),
+        Command::Net { socket, action } => net(socket, action),
     }
 }
 

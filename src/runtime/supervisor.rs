@@ -65,6 +65,14 @@ impl Reporter {
         Self { notifier, watchdog }
     }
 
+    /// Reports nothing, whatever the environment says.
+    const fn silent() -> Self {
+        Self {
+            notifier: None,
+            watchdog: None,
+        }
+    }
+
     fn send(&self, what: &str, send: impl FnOnce(&Notifier) -> std::io::Result<()>) {
         if let Some(notifier) = &self.notifier
             && let Err(error) = send(notifier)
@@ -285,6 +293,31 @@ pub async fn run_with_reloads(
     shutdown: impl Future<Output = ()>,
     reloads: mpsc::Receiver<Config>,
 ) -> Result<(), RunError> {
+    start(config, shutdown, reloads, Reporter::from_environment()).await
+}
+
+/// [`run`] for a tunnel that is one part of a longer-lived service: it
+/// reports nothing to a service manager.
+///
+/// [`run`] tells `systemd` that the process is ready when the tunnel is, and
+/// that it is stopping when the tunnel stops. A program that starts and
+/// stops tunnels while it keeps running, as `daemon` does, must
+/// make those reports itself, about itself.
+pub async fn run_embedded(
+    config: &Config,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), RunError> {
+    let (_, reloads) = mpsc::channel(1);
+
+    start(config, shutdown, reloads, Reporter::silent()).await
+}
+
+async fn start(
+    config: &Config,
+    shutdown: impl Future<Output = ()>,
+    reloads: mpsc::Receiver<Config>,
+    reporter: Reporter,
+) -> Result<(), RunError> {
     let LoadedKeys { identity, peers } = load_keys(config)?;
     let identity = Arc::new(identity);
     let listen = config.interface.listen;
@@ -317,7 +350,7 @@ pub async fn run_with_reloads(
     }
 
     let service = Service {
-        reporter: Reporter::from_environment(),
+        reporter,
         status,
         base: ReportBase {
             role: config.role.label(),

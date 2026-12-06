@@ -20,21 +20,29 @@ INSTALLED_BINARY=/usr/local/bin/quantunnel
 INSTALLED_UNIT=/etc/systemd/system/quantunnel@.service
 CONFIG_DIR=/etc/quantunnel
 SOCKET="/run/quantunnel/$NAME.sock"
+DAEMON_UNIT=quantunnel-daemon.service
+INSTALLED_DAEMON_UNIT=/etc/systemd/system/quantunnel-daemon.service
+DAEMON_SOCKET=/run/quantunnel-daemon/control.sock
+SCRATCH="$(mktemp -d)"
+CREATED_GROUP=
 CHECKS=0
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 [ -d /run/systemd/system ] || { echo "systemd is not running here" >&2; exit 1; }
 
-for path in "$INSTALLED_BINARY" "$INSTALLED_UNIT" "$CONFIG_DIR" /run/quantunnel; do
+for path in "$INSTALLED_BINARY" "$INSTALLED_UNIT" "$INSTALLED_DAEMON_UNIT" "$CONFIG_DIR" \
+    /run/quantunnel /run/quantunnel-daemon; do
     [ ! -e "$path" ] || { echo "$path already exists; not touching it" >&2; exit 1; }
 done
 
 cleanup() {
+    systemctl stop "$DAEMON_UNIT" 2>/dev/null || true
     systemctl stop "$UNIT" 2>/dev/null || true
-    rm -f "$INSTALLED_BINARY" "$INSTALLED_UNIT"
-    rm -rf "$CONFIG_DIR" /run/quantunnel
+    rm -f "$INSTALLED_BINARY" "$INSTALLED_UNIT" "$INSTALLED_DAEMON_UNIT"
+    rm -rf "$CONFIG_DIR" /run/quantunnel /run/quantunnel-daemon "$SCRATCH"
+    [ -z "$CREATED_GROUP" ] || groupdel quantunnel 2>/dev/null || true
     systemctl daemon-reload
-    systemctl reset-failed "$UNIT" 2>/dev/null || true
+    systemctl reset-failed "$UNIT" "$DAEMON_UNIT" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -57,6 +65,12 @@ property() { systemctl show "$UNIT" --property "$1" --value; }
 
 install -m 0755 "$BINARY" "$INSTALLED_BINARY"
 install -m 0644 "$ROOT/packaging/systemd/quantunnel@.service" "$INSTALLED_UNIT"
+install -m 0644 "$ROOT/packaging/systemd/quantunnel-daemon.service" "$INSTALLED_DAEMON_UNIT"
+chmod 0755 "$SCRATCH"
+if ! getent group quantunnel >/dev/null; then
+    groupadd --system quantunnel
+    CREATED_GROUP=yes
+fi
 install -d -m 0700 "$CONFIG_DIR"
 
 quantunnel keygen "$CONFIG_DIR/server.key" "$CONFIG_DIR/server.pub" >/dev/null
@@ -142,6 +156,74 @@ pass "systemctl reload adds a peer without restarting the service"
 status_line="$(property StatusText)"
 [[ "$status_line" == *"0 of 2 peers connected"* ]] || fail "unexpected status line: $status_line"
 pass "the status line counts the new peer"
+
+# --- the daemon --------------------------------------------------------------
+
+# The daemon's unit, while the server above is still running: a device is
+# invited, and the daemon joins and connects it from behind its sandbox.
+problems="$(systemd-analyze verify "$DAEMON_UNIT" 2>&1 | grep -F "quantunnel-daemon" || true)"
+[ -z "$problems" ] || fail "systemd-analyze verify: $problems"
+pass "systemd accepts the daemon's unit file"
+
+systemctl start "$DAEMON_UNIT" || {
+    journalctl -u "$DAEMON_UNIT" --no-pager -n 30 >&2 || true
+    fail "the daemon did not start"
+}
+[ "$(systemctl is-active "$DAEMON_UNIT")" = active ] || fail "the daemon is not active"
+pass "the daemon starts and reports ready under its sandbox"
+
+[ "$(stat -c '%a %G' "$DAEMON_SOCKET")" = "660 quantunnel" ] ||
+    fail "the control socket is $(stat -c '%a %G' "$DAEMON_SOCKET")"
+pass "the control socket belongs to the quantunnel group"
+
+as_member() { setpriv --reuid=65534 --regid=quantunnel --clear-groups "$@"; }
+as_stranger() { setpriv --reuid=65534 --regid=65534 --clear-groups "$@"; }
+
+if as_stranger quantunnel net list >/dev/null 2>"$SCRATCH/stranger"; then
+    fail "a user outside the group could use the daemon"
+fi
+grep -q "may not use" "$SCRATCH/stranger" || fail "unexpected refusal: $(cat "$SCRATCH/stranger")"
+pass "a user outside the group is refused"
+
+quantunnel invite "$CONFIG_DIR/$NAME.toml" device --network checkclient \
+    --output "$SCRATCH/device.invite" >/dev/null
+systemctl reload "$UNIT" || fail "systemctl reload failed after the invite"
+chmod 0644 "$SCRATCH/device.invite"
+
+joined="$(as_member quantunnel net join "$SCRATCH/device.invite")" ||
+    fail "a member of the group could not join a network"
+[[ "$joined" == *"joined checkclient"* ]] || fail "unexpected answer: $joined"
+[ -f "$CONFIG_DIR/checkclient.toml" ] || fail "the daemon wrote no configuration"
+pass "an unprivileged member of the group joins a network through the daemon"
+
+connected="$(as_member quantunnel net connect checkclient)" ||
+    {
+        journalctl -u "$DAEMON_UNIT" --no-pager -n 30 >&2 || true
+        fail "the daemon could not connect"
+    }
+[[ "$connected" == "connected to checkclient" ]] || {
+    journalctl -u "$DAEMON_UNIT" --no-pager -n 30 >&2 || true
+    fail "unexpected answer: $connected"
+}
+ip link show qtun0 >/dev/null 2>&1 || fail "the daemon's tunnel interface is missing"
+pass "the daemon connects from behind its sandbox"
+
+listed="$(as_member quantunnel net list)"
+[[ "$listed" == checkclient*connected* ]] || fail "unexpected list: $listed"
+pass "the member sees the network as connected"
+
+as_member quantunnel net disconnect >/dev/null || fail "the disconnect failed"
+ip link show qtun0 >/dev/null 2>&1 && fail "the interface outlived the disconnect"
+as_member quantunnel net leave checkclient >/dev/null || fail "leaving failed"
+[ ! -e "$CONFIG_DIR/checkclient.key" ] || fail "leaving kept the key"
+pass "the member disconnects and leaves"
+
+[ "$(systemctl is-active "$DAEMON_UNIT")" = active ] || fail "the daemon is no longer active"
+systemctl stop "$DAEMON_UNIT"
+[ "$(systemctl is-active "$DAEMON_UNIT" || true)" = inactive ] ||
+    fail "the daemon is $(systemctl is-active "$DAEMON_UNIT" || true) after stop"
+[ ! -e "$DAEMON_SOCKET" ] || fail "the control socket outlived the daemon"
+pass "the daemon stops cleanly"
 
 # --- stop --------------------------------------------------------------------
 
