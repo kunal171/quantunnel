@@ -1,0 +1,513 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use super::{
+    Invite, InviteError, InviteOptions, accept, create, next_free_address, revoke, without_peer,
+};
+use crate::config::{Config, RoleConfig};
+use crate::crypto::identity::PrivateIdentity;
+use crate::net::cidr::Ipv4Cidr;
+use crate::runtime::key_files::{load_private_identity, load_public_identity, write_identity};
+use crate::runtime::load_keys;
+
+/// A directory that is removed when the test ends.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+
+        let path = std::env::temp_dir().join(format!(
+            "quantunnel-invite-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+
+        fs::create_dir_all(&path).unwrap();
+
+        Self(path)
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const SERVER: &str = "\
+# The office network.
+[interface]
+role        = \"server\"
+address     = \"10.210.0.1/24\"
+private_key = \"server.key\"
+listen      = \"0.0.0.0:51820\"   # every address
+";
+
+/// Writes a server configuration with no peers and its key; returns the
+/// configuration's path.
+fn server(directory: &TempDir, text: &str) -> PathBuf {
+    let config = directory.file("office.toml");
+    let identity = PrivateIdentity::generate().unwrap();
+
+    write_identity(
+        &identity,
+        &directory.file("server.key"),
+        &directory.file("server.pub"),
+    )
+    .unwrap();
+    fs::write(&config, text).unwrap();
+
+    config
+}
+
+fn endpoint() -> InviteOptions {
+    InviteOptions {
+        endpoint: Some("203.0.113.10:51820".parse().unwrap()),
+        ..InviteOptions::default()
+    }
+}
+
+fn networks(texts: &[&str]) -> Vec<Ipv4Cidr> {
+    texts.iter().map(|text| text.parse().unwrap()).collect()
+}
+
+fn refusal(error: InviteError) -> String {
+    match error {
+        InviteError::Refused(reason) => reason,
+        other => panic!("expected a refusal, got {other}"),
+    }
+}
+
+fn peer_names(config: &Path) -> Vec<String> {
+    match Config::load(config).unwrap().role {
+        RoleConfig::Server(server) => server.peers.into_iter().map(|peer| peer.name).collect(),
+        RoleConfig::Client(_) => panic!("not a server"),
+    }
+}
+
+#[test]
+fn the_first_free_address_skips_the_server_and_every_taken_network() {
+    let interface = "10.210.0.1/24".parse().unwrap();
+
+    assert_eq!(
+        next_free_address(interface, &[]),
+        Some("10.210.0.2".parse().unwrap())
+    );
+    assert_eq!(
+        next_free_address(
+            interface,
+            &networks(&["10.210.0.2/32", "10.210.0.3/32", "10.210.0.4/30"])
+        ),
+        Some("10.210.0.8".parse().unwrap())
+    );
+
+    // The server need not have the first address.
+    assert_eq!(
+        next_free_address("10.210.0.9/24".parse().unwrap(), &[]),
+        Some("10.210.0.1".parse().unwrap())
+    );
+}
+
+#[test]
+fn a_full_network_has_no_free_address() {
+    // A /30 has two hosts: the server and one device.
+    let interface = "10.210.0.1/30".parse().unwrap();
+
+    assert_eq!(
+        next_free_address(interface, &[]),
+        Some("10.210.0.2".parse().unwrap())
+    );
+    assert_eq!(
+        next_free_address(interface, &networks(&["10.210.0.2/32"])),
+        None
+    );
+    // Neither the network address nor broadcast is ever handed out.
+    assert_eq!(
+        next_free_address("10.210.0.1/31".parse().unwrap(), &[]),
+        None
+    );
+    assert_eq!(
+        next_free_address("10.210.0.1/32".parse().unwrap(), &[]),
+        None
+    );
+    assert_eq!(
+        next_free_address(interface, &networks(&["10.210.0.0/24"])),
+        None
+    );
+}
+
+#[test]
+fn an_invite_survives_being_written_as_text() {
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+    let invite = create(
+        &config,
+        "laptop",
+        &InviteOptions {
+            full_tunnel: true,
+            dns: vec!["10.210.0.1".parse().unwrap()],
+            kill_switch: true,
+            ..endpoint()
+        },
+    )
+    .unwrap();
+    let text = invite.to_text();
+    let read = Invite::from_text(&text).unwrap();
+
+    assert_eq!(read.network, "office");
+    assert_eq!(read.name, "laptop");
+    assert_eq!(read.address.to_string(), "10.210.0.2/24");
+    assert_eq!(read.endpoint.to_string(), "203.0.113.10:51820");
+    assert_eq!(read.allowed_ips, networks(&["0.0.0.0/0"]));
+    assert!(read.full_tunnel && read.kill_switch);
+    assert_eq!(read.dns, invite.dns);
+    assert_eq!(read.server.id(), invite.server.id());
+    assert_eq!(read.identity.public().id(), invite.identity.public().id());
+    assert_eq!(*read.identity.to_bytes(), *invite.identity.to_bytes());
+    assert!(text.starts_with("# Quantunnel invite for \"laptop\" to join \"office\".\n"));
+}
+
+#[test]
+fn text_that_is_not_an_invite_is_refused_with_the_reason() {
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+    let text = create(&config, "laptop", &endpoint()).unwrap().to_text();
+    let broken = |from: &str, to: &str| {
+        let changed = text.replace(from, to);
+
+        assert_ne!(changed, *text, "{from:?} is not in the invite");
+
+        match Invite::from_text(&changed) {
+            Err(InviteError::Format(reason)) => reason,
+            Err(other) => panic!("expected a format error, got {other}"),
+            Ok(_) => panic!("a broken invite was accepted"),
+        }
+    };
+
+    assert!(broken("version = 1", "version = 2").contains("version 2"));
+    assert!(broken("private_key = \"", "private_key = \"zz").contains("private_key"));
+    assert!(
+        broken("server_public_key = \"", "server_public_key = \"00").contains("server_public_key")
+    );
+    assert!(broken("10.210.0.2/24", "10.210.0.2").contains("address"));
+    assert!(broken("name = \"laptop\"", "name = \"../laptop\"").contains("name"));
+    assert!(broken("full_tunnel = false", "full_tunnel = false\nextra = 1").contains("extra"));
+    assert!(matches!(
+        Invite::from_text("hello"),
+        Err(InviteError::Format(_))
+    ));
+}
+
+#[test]
+fn creating_an_invite_adds_the_peer_and_keeps_the_rest_of_the_file() {
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+    let laptop = create(&config, "laptop", &endpoint()).unwrap();
+    let phone = create(&config, "phone", &endpoint()).unwrap();
+    let text = fs::read_to_string(&config).unwrap();
+
+    assert!(text.starts_with(SERVER), "the original text was changed");
+    assert!(text.contains("# The office network."));
+    assert!(text.contains("# every address"));
+    assert_eq!(peer_names(&config), ["laptop", "phone"]);
+    assert_eq!(laptop.address.to_string(), "10.210.0.2/24");
+    assert_eq!(phone.address.to_string(), "10.210.0.3/24");
+    assert_eq!(laptop.allowed_ips, networks(&["10.210.0.0/24"]));
+    assert!(!laptop.full_tunnel);
+
+    // The server's side is complete: every key it names loads.
+    let keys = load_keys(&Config::load(&config).unwrap()).unwrap();
+
+    assert_eq!(keys.peers.len(), 2);
+    assert_eq!(keys.peers[0].identity.id(), laptop.identity.public().id());
+    assert_eq!(keys.peers[1].identity.id(), phone.identity.public().id());
+    assert_eq!(keys.peers[0].allowed_ips, networks(&["10.210.0.2/32"]));
+    assert_eq!(laptop.server.id(), keys.identity.public().id());
+}
+
+#[test]
+fn an_invite_that_cannot_be_made_changes_nothing() {
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+
+    create(&config, "laptop", &endpoint()).unwrap();
+
+    let before = fs::read_to_string(&config).unwrap();
+    let refused = |name: &str, options: &InviteOptions| {
+        let reason = refusal(create(&config, name, options).err().unwrap());
+
+        assert_eq!(fs::read_to_string(&config).unwrap(), before);
+        assert!(!directory.file(&format!("peers/{name}.pub")).exists() || name == "laptop");
+
+        reason
+    };
+
+    assert!(refused("laptop", &endpoint()).contains("already has a peer"));
+    assert!(refused("../x", &endpoint()).contains("may contain only"));
+    assert!(refused("", &endpoint()).contains("1 to 64"));
+    // The server listens on every address, which a device cannot send to.
+    assert!(refused("phone", &InviteOptions::default()).contains("--endpoint"));
+
+    // A kill switch without a full tunnel is not a configuration a device
+    // could run; the error is the device's own validation.
+    let invalid = create(
+        &config,
+        "phone",
+        &InviteOptions {
+            kill_switch: true,
+            ..endpoint()
+        },
+    );
+
+    assert!(matches!(invalid, Err(InviteError::Config(_))));
+    assert_eq!(fs::read_to_string(&config).unwrap(), before);
+    assert!(!directory.file("peers/phone.pub").exists());
+}
+
+#[test]
+fn a_specific_listen_address_is_the_default_endpoint() {
+    let directory = TempDir::new();
+    let config = server(
+        &directory,
+        &SERVER.replace("0.0.0.0:51820", "198.51.100.4:4000"),
+    );
+    let invite = create(&config, "laptop", &InviteOptions::default()).unwrap();
+
+    assert_eq!(invite.endpoint.to_string(), "198.51.100.4:4000");
+}
+
+#[test]
+fn a_client_configuration_cannot_issue_invites() {
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+    let invite = create(&config, "laptop", &endpoint()).unwrap();
+    let joined = accept(&invite, &directory.file("device")).unwrap();
+
+    assert!(
+        refusal(create(&joined.config, "phone", &endpoint()).err().unwrap())
+            .contains("created on the server")
+    );
+}
+
+#[test]
+fn accepting_an_invite_writes_a_configuration_the_tunnel_can_run() {
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+    let invite = create(
+        &config,
+        "laptop",
+        &InviteOptions {
+            full_tunnel: true,
+            dns: vec!["10.210.0.1".parse().unwrap()],
+            kill_switch: true,
+            ..endpoint()
+        },
+    )
+    .unwrap();
+    let device = directory.file("device");
+    let joined = accept(&invite, &device).unwrap();
+
+    assert_eq!(joined.config, device.join("office.toml"));
+
+    let loaded = Config::load(&joined.config).unwrap();
+    let keys = load_keys(&loaded).unwrap();
+    let RoleConfig::Client(client) = &loaded.role else {
+        panic!("the device's configuration is not a client's");
+    };
+
+    assert_eq!(loaded.interface.address.to_string(), "10.210.0.2/24");
+    assert_eq!(client.server.endpoint.to_string(), "203.0.113.10:51820");
+    assert!(client.full_tunnel && client.kill_switch && client.block_ipv6);
+    assert_eq!(client.dns, invite.dns);
+    assert_eq!(keys.identity.public().id(), invite.identity.public().id());
+    assert_eq!(keys.peers[0].identity.id(), invite.server.id());
+
+    // The private key is the device's alone.
+    let mode = fs::metadata(&joined.private_key)
+        .unwrap()
+        .permissions()
+        .mode();
+
+    assert_eq!(mode & 0o777, 0o600);
+
+    // What the device holds is what the server expects.
+    let server_side = load_public_identity(&directory.file("peers/laptop.pub")).unwrap();
+    let device_side = load_private_identity(&joined.private_key).unwrap();
+
+    assert_eq!(server_side.id(), device_side.public().id());
+}
+
+#[test]
+fn a_split_tunnel_invite_writes_no_client_section() {
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+    let invite = create(&config, "laptop", &endpoint()).unwrap();
+    let joined = accept(&invite, &directory.file("device")).unwrap();
+    let text = fs::read_to_string(&joined.config).unwrap();
+
+    assert!(!text.contains("[client]"));
+    assert!(text.contains("allowed_ips = [\"10.210.0.0/24\"]"));
+}
+
+#[test]
+fn accepting_never_overwrites_and_leaves_nothing_half_written() {
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+    let invite = create(&config, "laptop", &endpoint()).unwrap();
+    let device = directory.file("device");
+
+    accept(&invite, &device).unwrap();
+
+    let key = fs::read(device.join("office.key")).unwrap();
+
+    assert!(refusal(accept(&invite, &device).err().unwrap()).contains("already exists"));
+    assert_eq!(fs::read(device.join("office.key")).unwrap(), key);
+
+    // One file in the way: nothing else is written.
+    let other = directory.file("other");
+
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("office-server.pub"), b"in the way").unwrap();
+
+    assert!(accept(&invite, &other).is_err());
+    assert!(!other.join("office.toml").exists());
+    assert!(!other.join("office.key").exists());
+    assert_eq!(
+        fs::read(other.join("office-server.pub")).unwrap(),
+        b"in the way"
+    );
+}
+
+#[test]
+fn an_invite_file_is_private_and_reads_back() {
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+    let invite = create(&config, "laptop", &endpoint()).unwrap();
+    let path = directory.file("laptop.invite");
+
+    invite.save(&path).unwrap();
+
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        Invite::load(&path).unwrap().identity.public().id(),
+        invite.identity.public().id()
+    );
+    // An invite is never overwritten either.
+    assert!(matches!(invite.save(&path), Err(InviteError::Io { .. })));
+}
+
+#[test]
+fn revoking_removes_exactly_one_peer_and_its_key() {
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+
+    for name in ["laptop", "phone", "tablet"] {
+        create(&config, name, &endpoint()).unwrap();
+    }
+
+    revoke(&config, "phone").unwrap();
+
+    let text = fs::read_to_string(&config).unwrap();
+
+    assert_eq!(peer_names(&config), ["laptop", "tablet"]);
+    assert!(text.starts_with(SERVER));
+    assert!(!text.contains("phone"));
+    assert!(!text.contains("\n\n\n"), "a gap was left behind:\n{text}");
+    assert!(!directory.file("peers/phone.pub").exists());
+    assert!(directory.file("peers/laptop.pub").exists());
+
+    // The freed address is handed out again.
+    assert_eq!(
+        create(&config, "watch", &endpoint())
+            .unwrap()
+            .address
+            .to_string(),
+        "10.210.0.3/24"
+    );
+
+    assert!(refusal(revoke(&config, "phone").err().unwrap()).contains("no peer called"));
+
+    // Down to none: a server may have no peers.
+    for name in ["laptop", "tablet", "watch"] {
+        revoke(&config, name).unwrap();
+    }
+
+    assert!(peer_names(&config).is_empty());
+    assert_eq!(fs::read_to_string(&config).unwrap(), SERVER);
+}
+
+#[test]
+fn revoking_keeps_comments_and_keys_that_were_written_by_hand() {
+    let directory = TempDir::new();
+    let manual = PrivateIdentity::generate().unwrap();
+
+    write_identity(
+        &manual,
+        &directory.file("manual.key"),
+        &directory.file("manual.pub"),
+    )
+    .unwrap();
+
+    let text = format!(
+        "{SERVER}
+# Added by hand.
+[[peer]]
+name        = \"manual\"
+public_key  = \"manual.pub\"   # not in peers/
+allowed_ips = [\"10.210.0.50/32\"]
+
+# The print server.
+[[peer]]
+name        = \"printer\"
+public_key  = \"manual.pub\"
+allowed_ips = [\"10.210.0.60/32\"]
+"
+    );
+    let config = server(&directory, &text);
+
+    revoke(&config, "manual").unwrap();
+
+    let after = fs::read_to_string(&config).unwrap();
+
+    assert_eq!(peer_names(&config), ["printer"]);
+    assert!(after.contains("# The print server.\n[[peer]]\nname        = \"printer\""));
+    // A key outside peers/ was not put there by an invite and is kept.
+    assert!(directory.file("manual.pub").exists());
+}
+
+#[test]
+fn a_peer_block_is_found_by_its_name_only() {
+    let text = "\
+[interface]
+role = \"server\"
+
+[[peer]]
+name = \"a\"
+allowed_ips = [\"10.0.0.2/32\"]
+
+[[peer]]
+name = \"ab\"
+allowed_ips = [\"10.0.0.3/32\"]
+";
+
+    assert_eq!(
+        without_peer(text, "ab").unwrap(),
+        "[interface]\nrole = \"server\"\n\n[[peer]]\nname = \"a\"\nallowed_ips = [\"10.0.0.2/32\"]\n"
+    );
+    assert_eq!(
+        without_peer(text, "a").unwrap(),
+        "[interface]\nrole = \"server\"\n\n[[peer]]\nname = \"ab\"\nallowed_ips = [\"10.0.0.3/32\"]\n"
+    );
+    assert_eq!(without_peer(text, "b"), None);
+    assert_eq!(without_peer(text, "interface"), None);
+}

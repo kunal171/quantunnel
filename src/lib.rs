@@ -15,6 +15,8 @@
 //!   timers.
 //! - [`platform`] changes operating-system state: the TUN interface, routes,
 //!   and DNS.
+//! - [`invite`] enrols a device with one file instead of hand-written
+//!   configuration.
 //! - [`learning`] is teaching-only mathematics that never protects traffic.
 
 #![warn(missing_docs)]
@@ -25,6 +27,8 @@ pub mod config;
 pub mod crypto;
 /// The hybrid post-quantum handshake as two I/O-free state machines.
 pub mod handshake;
+/// Enrolling a device with one invite file.
+pub mod invite;
 /// Hand-written cryptographic math for learning. Never use it for real secrets.
 pub mod learning;
 /// Inner IPv4 packets, CIDR networks, and route planning.
