@@ -61,6 +61,8 @@ enum Behaviour {
     FailsAtOnce,
     /// Runs and answers on its status socket with its peer in this state.
     Reports(&'static str),
+    /// Runs until asked to stop, and then ends with an error.
+    StopsBadly,
 }
 
 /// The test's side of the tunnels a [`Manager`] starts.
@@ -68,8 +70,25 @@ enum Behaviour {
 struct Tunnels {
     behaviour: Arc<Mutex<Behaviour>>,
     launched: Arc<Mutex<Vec<Config>>>,
-    /// Ends the most recent tunnel with this error.
-    fail: Arc<Mutex<Option<oneshot::Sender<String>>>>,
+    /// Ends a tunnel with this error: one for each tunnel that was told to
+    /// run, with the name of its network, the most recent last.
+    fail: Arc<Mutex<Vec<Failing>>>,
+}
+
+/// The name of a network, and what ends its tunnel with an error.
+type Failing = (String, oneshot::Sender<String>);
+
+/// The network a tunnel was started for, which its status socket is named
+/// after.
+fn network_of(config: &Config) -> String {
+    config
+        .interface
+        .status_socket
+        .as_deref()
+        .and_then(Path::file_stem)
+        .and_then(|stem| stem.to_str())
+        .expect("no status socket")
+        .to_owned()
 }
 
 fn report(state: &str) -> StatusReport {
@@ -96,7 +115,7 @@ impl Tunnels {
         Self {
             behaviour: Arc::new(Mutex::new(Behaviour::Runs)),
             launched: Arc::new(Mutex::new(Vec::new())),
-            fail: Arc::new(Mutex::new(None)),
+            fail: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -108,15 +127,34 @@ impl Tunnels {
         self.launched.lock().unwrap().len()
     }
 
+    /// Ends the most recent tunnel.
     fn fail_running(&self, reason: &str) {
-        let sender = self
-            .fail
-            .lock()
-            .unwrap()
-            .take()
-            .expect("nothing is running");
+        let (_, sender) = self.fail.lock().unwrap().pop().expect("nothing is running");
 
         sender.send(reason.to_owned()).unwrap();
+    }
+
+    /// Ends the most recent tunnel of `network`.
+    fn fail_network(&self, network: &str, reason: &str) {
+        let mut running = self.fail.lock().unwrap();
+        let position = running
+            .iter()
+            .rposition(|(name, _)| name == network)
+            .expect("the network is not running");
+        let (_, sender) = running.remove(position);
+
+        sender.send(reason.to_owned()).unwrap();
+    }
+
+    /// The interface each tunnel was told to create, in the order they
+    /// were started.
+    fn interfaces(&self) -> Vec<String> {
+        self.launched
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|config| config.interface.name.clone())
+            .collect()
     }
 
     fn launcher(&self) -> Launcher {
@@ -131,10 +169,19 @@ impl Tunnels {
                 Behaviour::FailsAtOnce => {
                     tokio::spawn(async { Err("could not create the interface".to_owned()) })
                 }
+                Behaviour::StopsBadly => tokio::spawn(async move {
+                    let _ = stop.await;
+
+                    Err("could not remove its routes".to_owned())
+                }),
                 Behaviour::Runs => {
                     let (fail, failed) = oneshot::channel();
 
-                    *tunnels.fail.lock().unwrap() = Some(fail);
+                    tunnels
+                        .fail
+                        .lock()
+                        .unwrap()
+                        .push((network_of(&config), fail));
 
                     tokio::spawn(async move {
                         let failed = async {
@@ -188,23 +235,64 @@ fn manager(directory: &TempDir, tunnels: &Tunnels) -> Manager {
     )
 }
 
-/// The text of an invite to a network called `network`.
+/// The text of an invite to a network called `network`, which takes all of
+/// the device's traffic.
 fn invite_text(network: &str) -> String {
+    invite_for(network, "10.210.0.2/24", &["0.0.0.0/0"], true)
+}
+
+/// The text of an invite to `network` that gives the device `address` and
+/// reaches `allowed_ips`; with `full_tunnel` it takes all traffic and has a
+/// kill switch.
+fn invite_for(network: &str, address: &str, allowed_ips: &[&str], full_tunnel: bool) -> String {
     let invite = Invite {
         network: network.to_owned(),
         name: "laptop".to_owned(),
-        address: "10.210.0.2/24".parse().unwrap(),
+        address: address.parse().unwrap(),
         address6: None,
         endpoint: "203.0.113.10:51820".parse().unwrap(),
-        allowed_ips: vec!["0.0.0.0/0".parse().unwrap()],
-        full_tunnel: true,
+        allowed_ips: allowed_ips
+            .iter()
+            .map(|network| network.parse().unwrap())
+            .collect(),
+        full_tunnel,
         dns: Vec::new(),
-        kill_switch: true,
+        kill_switch: full_tunnel,
         server: PrivateIdentity::generate().unwrap().public().clone(),
         identity: PrivateIdentity::generate().unwrap(),
     };
 
     invite.to_text().to_string()
+}
+
+/// Joins `network` as one that carries only its own traffic: the device is
+/// `10.<number>.0.2` in `10.<number>.0.0/24`.
+async fn join_split(manager: &mut Manager, network: &str, number: u8) {
+    let invite = invite_for(
+        network,
+        &format!("10.{number}.0.2/24"),
+        &[&format!("10.{number}.0.0/24")],
+        false,
+    );
+
+    assert_eq!(
+        manager.handle(Request::Join { invite }).await,
+        done(network)
+    );
+}
+
+fn disconnect(network: &str) -> Request {
+    Request::Disconnect {
+        network: Some(network.to_owned()),
+    }
+}
+
+async fn status(manager: &mut Manager, network: Option<&str>) -> Response {
+    manager
+        .handle(Request::Status {
+            network: network.map(str::to_owned),
+        })
+        .await
 }
 
 async fn join(manager: &mut Manager, network: &str) {
@@ -344,7 +432,7 @@ async fn joined_networks_are_listed_by_name_and_servers_are_not() {
 }
 
 #[tokio::test]
-async fn one_network_connects_at_a_time_and_disconnects_cleanly() {
+async fn a_network_that_takes_all_traffic_connects_alone_and_disconnects_cleanly() {
     let directory = TempDir::new();
     let tunnels = Tunnels::new();
     let mut manager = manager(&directory, &tunnels);
@@ -1713,4 +1801,761 @@ async fn a_limit_of_no_time_is_refused_and_the_member_is_optional() {
             ..
         }
     ));
+}
+
+#[tokio::test]
+async fn networks_that_do_not_overlap_connect_together_each_on_its_own_interface() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+
+    join_split(&mut manager, "home", 1).await;
+    join_split(&mut manager, "office", 2).await;
+    join_split(&mut manager, "cafe", 3).await;
+
+    assert_eq!(manager.handle(connect("office")).await, done("office"));
+    assert_eq!(manager.handle(connect("home")).await, done("home"));
+    assert_eq!(manager.active(), ["home", "office"]);
+    assert_eq!(
+        states(&mut manager).await,
+        [
+            ("cafe".to_owned(), NetworkState::Disconnected),
+            ("home".to_owned(), NetworkState::Connecting),
+            ("office".to_owned(), NetworkState::Connecting),
+        ]
+    );
+
+    // Asking again for either changes nothing.
+    assert_eq!(manager.handle(connect("office")).await, done("office"));
+    assert_eq!(manager.handle(connect("home")).await, done("home"));
+    assert_eq!(tunnels.launched(), 2);
+
+    // Every joined network names the same interface; the second tunnel
+    // was given the next one, and each has a status socket of its own.
+    assert_eq!(tunnels.interfaces(), ["qtun0", "qtun1"]);
+
+    let sockets: Vec<String> = tunnels
+        .launched
+        .lock()
+        .unwrap()
+        .iter()
+        .map(network_of)
+        .collect();
+
+    assert_eq!(sockets, ["office", "home"]);
+
+    // A name that has come free is used again, and one in use is not.
+    assert_eq!(manager.handle(disconnect("office")).await, done("office"));
+    assert_eq!(manager.handle(connect("cafe")).await, done("cafe"));
+    assert_eq!(manager.handle(connect("office")).await, done("office"));
+    assert_eq!(
+        tunnels.interfaces(),
+        ["qtun0", "qtun1", "qtun0", "qtun2"],
+        "home still has qtun1"
+    );
+    assert_eq!(manager.active(), ["cafe", "home", "office"]);
+
+    manager.shutdown().await;
+    assert!(manager.active().is_empty());
+}
+
+#[tokio::test]
+async fn each_connected_network_has_its_own_state_and_status() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+
+    join_split(&mut manager, "home", 1).await;
+    join_split(&mut manager, "office", 2).await;
+    join_split(&mut manager, "cafe", 3).await;
+
+    tunnels.behave(Behaviour::Reports("handshaking"));
+    assert_eq!(manager.handle(connect("home")).await, done("home"));
+    tunnels.behave(Behaviour::Reports("established"));
+    assert_eq!(manager.handle(connect("office")).await, done("office"));
+
+    assert_eq!(
+        states(&mut manager).await,
+        [
+            ("cafe".to_owned(), NetworkState::Disconnected),
+            ("home".to_owned(), NetworkState::Connecting),
+            ("office".to_owned(), NetworkState::Connected),
+        ]
+    );
+
+    // By name, each network answers with what its own tunnel reports.
+    for (name, state, reported) in [
+        ("home", NetworkState::Connecting, "handshaking"),
+        ("office", NetworkState::Connected, "established"),
+    ] {
+        let Response::Status {
+            network: Some(network),
+            report: Some(report),
+        } = status(&mut manager, Some(name)).await
+        else {
+            panic!("expected the status of {name}");
+        };
+
+        assert_eq!((network.name.as_str(), network.state), (name, state));
+        assert_eq!(report.peers[0].state, reported);
+    }
+
+    // With no name it is the first by name.
+    assert_eq!(
+        status(&mut manager, None).await,
+        status(&mut manager, Some("home")).await
+    );
+
+    // A network that is not connected is described, and has no report.
+    let Response::Status {
+        network: Some(network),
+        report: None,
+    } = status(&mut manager, Some("cafe")).await
+    else {
+        panic!("expected cafe without a report");
+    };
+
+    assert_eq!(
+        (network.name.as_str(), network.state),
+        ("cafe", NetworkState::Disconnected)
+    );
+
+    // One that this device has not joined is nothing at all, and a name
+    // is never a path.
+    assert_eq!(
+        status(&mut manager, Some("nowhere")).await,
+        Response::Status {
+            network: None,
+            report: None
+        }
+    );
+    refusal(status(&mut manager, Some("../home")).await);
+
+    manager.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_of_a_network_being_reconnected_has_no_report() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+
+    join_split(&mut manager, "home", 1).await;
+    join_split(&mut manager, "office", 2).await;
+    manager.handle(connect("home")).await;
+    manager.handle(connect("office")).await;
+    tunnels.fail_network("home", "the interface disappeared");
+    tend(&mut manager).await;
+
+    let Response::Status {
+        network: Some(network),
+        report: None,
+    } = status(&mut manager, Some("home")).await
+    else {
+        panic!("expected home without a report");
+    };
+
+    assert_eq!(network.state, NetworkState::Reconnecting);
+    assert_eq!(network.error.as_deref(), Some("the interface disappeared"));
+
+    // With no name, a network that is running comes before one that is
+    // not, whatever their names.
+    let Response::Status {
+        network: Some(network),
+        ..
+    } = status(&mut manager, None).await
+    else {
+        panic!("expected the network that is running");
+    };
+
+    assert_eq!(network.name, "office");
+    manager.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_network_that_takes_all_traffic_and_another_refuse_each_other() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+
+    join(&mut manager, "vpn").await;
+    join(&mut manager, "other-vpn").await;
+    join_split(&mut manager, "home", 1).await;
+
+    assert_eq!(manager.handle(connect("vpn")).await, done("vpn"));
+    assert_eq!(
+        refusal(manager.handle(connect("home")).await),
+        "vpn is connected and takes all of this device's traffic; disconnect it before \
+         connecting home"
+    );
+    assert_eq!(
+        refusal(manager.handle(connect("other-vpn")).await),
+        "vpn is connected and takes all of this device's traffic; disconnect it before \
+         connecting other-vpn"
+    );
+    assert_eq!(manager.active(), ["vpn"]);
+    assert_eq!(
+        manager.handle(Request::Disconnect { network: None }).await,
+        done("vpn")
+    );
+
+    // The other way round.
+    assert_eq!(manager.handle(connect("home")).await, done("home"));
+    assert_eq!(
+        refusal(manager.handle(connect("vpn")).await),
+        "vpn takes all of this device's traffic and home is connected; disconnect it before \
+         connecting vpn"
+    );
+    assert_eq!(manager.active(), ["home"]);
+
+    // A network that is on its way back is as much in the way.
+    tunnels.fail_network("home", "the interface disappeared");
+    tend(&mut manager).await;
+    assert_eq!(manager.retrying(), ["home"]);
+    assert_eq!(
+        refusal(manager.handle(connect("vpn")).await),
+        "vpn takes all of this device's traffic and home is being reconnected; disconnect it \
+         before connecting vpn"
+    );
+    assert_eq!(manager.handle(disconnect("home")).await, done("home"));
+
+    assert_eq!(manager.handle(connect("vpn")).await, done("vpn"));
+    tunnels.fail_network("vpn", "the interface disappeared");
+    tend(&mut manager).await;
+    assert_eq!(
+        refusal(manager.handle(connect("home")).await),
+        "vpn is being reconnected and takes all of this device's traffic; disconnect it \
+         before connecting home"
+    );
+
+    // Nothing was started for a refusal.
+    assert_eq!(tunnels.launched(), 3);
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn networks_that_use_the_same_addresses_are_not_connected_together() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+    let join = |network: &str, address: &str, allowed_ips: &[&str]| Request::Join {
+        invite: invite_for(network, address, allowed_ips, false),
+    };
+
+    join_split(&mut manager, "home", 1).await;
+    // The same network under another name.
+    join_split(&mut manager, "twin", 1).await;
+    // A network of its own, whose server also sends from part of home's.
+    assert_eq!(
+        manager
+            .handle(join(
+                "lab",
+                "10.9.0.2/24",
+                &["10.9.0.0/24", "10.1.0.128/25"]
+            ))
+            .await,
+        done("lab")
+    );
+    // One whose server sends from a network that home's lies inside.
+    assert_eq!(
+        manager
+            .handle(join("wide", "10.8.0.2/24", &["10.8.0.0/24", "10.0.0.0/14"]))
+            .await,
+        done("wide")
+    );
+    join_split(&mut manager, "office", 2).await;
+
+    assert_eq!(manager.handle(connect("home")).await, done("home"));
+
+    for (network, shared) in [
+        ("twin", "10.1.0.0/24"),
+        ("lab", "10.1.0.128/25"),
+        ("wide", "10.1.0.0/24"),
+    ] {
+        assert_eq!(
+            refusal(manager.handle(connect(network)).await),
+            format!(
+                "home is connected and uses {shared} too; disconnect it before connecting \
+                 {network}"
+            )
+        );
+    }
+
+    assert_eq!(tunnels.launched(), 1);
+
+    // It is the addresses that matter, not the order of asking.
+    assert_eq!(manager.handle(disconnect("home")).await, done("home"));
+    assert_eq!(manager.handle(connect("lab")).await, done("lab"));
+    assert_eq!(
+        refusal(manager.handle(connect("home")).await),
+        "lab is connected and uses 10.1.0.128/25 too; disconnect it before connecting home"
+    );
+    assert_eq!(manager.handle(connect("office")).await, done("office"));
+    assert_eq!(manager.active(), ["lab", "office"]);
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn disconnecting_by_name_leaves_the_others_and_without_one_stops_them_all() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+
+    for (network, number) in [("home", 1), ("office", 2), ("cafe", 3)] {
+        join_split(&mut manager, network, number).await;
+        assert_eq!(manager.handle(connect(network)).await, done(network));
+    }
+
+    assert_eq!(manager.handle(disconnect("office")).await, done("office"));
+    assert_eq!(manager.active(), ["cafe", "home"]);
+    assert_eq!(
+        states(&mut manager).await,
+        [
+            ("cafe".to_owned(), NetworkState::Connecting),
+            ("home".to_owned(), NetworkState::Connecting),
+            ("office".to_owned(), NetworkState::Disconnected),
+        ]
+    );
+
+    // A network that is not connected, or is not one at all, is nothing to
+    // disconnect; a name is never a path.
+    for network in ["office", "nowhere"] {
+        assert_eq!(
+            manager.handle(disconnect(network)).await,
+            Response::Done { network: None }
+        );
+    }
+
+    refusal(manager.handle(disconnect("../home")).await);
+    assert_eq!(manager.active(), ["cafe", "home"]);
+
+    // Without a name every network is disconnected, and no one name is
+    // the answer.
+    assert_eq!(
+        manager.handle(Request::Disconnect { network: None }).await,
+        Response::Done { network: None }
+    );
+    assert!(manager.active().is_empty());
+    assert!(
+        states(&mut manager)
+            .await
+            .iter()
+            .all(|(_, state)| *state == NetworkState::Disconnected)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnecting_everything_includes_a_network_that_is_being_reconnected() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+
+    join_split(&mut manager, "home", 1).await;
+    join_split(&mut manager, "office", 2).await;
+    manager.handle(connect("home")).await;
+    manager.handle(connect("office")).await;
+
+    tunnels.fail_network("home", "the interface disappeared");
+    tend(&mut manager).await;
+    assert_eq!(manager.retrying(), ["home"]);
+    assert_eq!(manager.active(), ["office"]);
+
+    // One was waiting and one was running: both are disconnected.
+    assert_eq!(
+        manager.handle(Request::Disconnect { network: None }).await,
+        Response::Done { network: None }
+    );
+    assert!(manager.active().is_empty() && manager.retrying().is_empty());
+
+    let waited = tokio::time::timeout(Duration::from_secs(3600), manager.attention()).await;
+
+    assert!(waited.is_err(), "the manager still had something to do");
+    assert_eq!(tunnels.launched(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tunnel_that_ends_by_itself_is_retried_while_the_others_run() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+    let second = Duration::from_secs(1);
+
+    join_split(&mut manager, "home", 1).await;
+    join_split(&mut manager, "office", 2).await;
+    manager.handle(connect("home")).await;
+    manager.handle(connect("office")).await;
+
+    // Nothing to do while both run.
+    let waited = tokio::time::timeout(Duration::from_secs(30), manager.attention()).await;
+
+    assert!(waited.is_err(), "the manager had something to do");
+
+    // The manager wakes for the second tunnel as for the first.
+    tunnels.fail_network("office", "the interface disappeared");
+    tend(&mut manager).await;
+    assert_eq!(manager.active(), ["home"]);
+    assert_eq!(manager.retrying(), ["office"]);
+    assert_eq!(
+        states(&mut manager).await,
+        [
+            ("home".to_owned(), NetworkState::Connecting),
+            ("office".to_owned(), NetworkState::Reconnecting),
+        ]
+    );
+
+    // It is started again after its pause, with home's tunnel untouched,
+    // and takes the interface home does not have.
+    assert_eq!(
+        pause_before_next_attempt(&mut manager).await,
+        second + super::STARTUP_WAIT
+    );
+    assert_eq!(manager.active(), ["home", "office"]);
+    assert!(manager.retrying().is_empty());
+    assert_eq!(tunnels.launched(), 3);
+    assert_eq!(tunnels.interfaces(), ["qtun0", "qtun1", "qtun1"]);
+
+    // And for the first tunnel as for the second.
+    tunnels.fail_network("home", "the route was removed");
+    tend(&mut manager).await;
+    assert_eq!(manager.active(), ["office"]);
+    assert_eq!(manager.retrying(), ["home"]);
+
+    // Two networks may be waiting at once, each for its own moment: the
+    // manager wakes for the earlier one, and starts only that one.
+    tokio::time::advance(Duration::from_millis(400)).await;
+    tunnels.fail_network("office", "the interface disappeared");
+    tend(&mut manager).await;
+    assert!(manager.active().is_empty());
+    assert_eq!(manager.retrying(), ["home", "office"]);
+
+    assert_eq!(
+        pause_before_next_attempt(&mut manager).await,
+        Duration::from_millis(600) + super::STARTUP_WAIT
+    );
+    assert_eq!(manager.active(), ["home"]);
+    assert_eq!(manager.retrying(), ["office"]);
+
+    // Office has now failed twice in a row, so its pause is two seconds
+    // from when it ended; starting home took up some of that.
+    assert_eq!(
+        pause_before_next_attempt(&mut manager).await,
+        2 * second - Duration::from_millis(600)
+    );
+    assert_eq!(manager.active(), ["home", "office"]);
+    assert_eq!(tunnels.launched(), 5);
+    assert_eq!(
+        tunnels.interfaces(),
+        ["qtun0", "qtun1", "qtun1", "qtun0", "qtun1"]
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn retries_that_are_due_together_are_all_started() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+
+    join_split(&mut manager, "home", 1).await;
+    join_split(&mut manager, "office", 2).await;
+    manager.handle(connect("home")).await;
+    manager.handle(connect("office")).await;
+
+    // Both end before the manager looks, and one look finds both.
+    tunnels.fail_network("home", "the route was removed");
+    tunnels.fail_network("office", "the interface disappeared");
+    tokio::task::yield_now().await;
+    tend(&mut manager).await;
+    assert_eq!(manager.retrying(), ["home", "office"]);
+
+    let listed = networks(&mut manager).await;
+
+    assert_eq!(listed[0].error.as_deref(), Some("the route was removed"));
+    assert_eq!(
+        listed[1].error.as_deref(),
+        Some("the interface disappeared")
+    );
+
+    // One that cannot start does not hold up the other.
+    fs::remove_file(directory.networks().join("home.key")).unwrap();
+    tend(&mut manager).await;
+    assert_eq!(manager.active(), ["office"]);
+    assert_eq!(manager.retrying(), ["home"]);
+    assert_eq!(tunnels.launched(), 3);
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn every_connected_network_is_remembered_and_restored() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let state = directory.0.join("state/daemon.json");
+    let recorded = || fs::read_to_string(&state).unwrap();
+    let mut first = remembering(&directory, &tunnels);
+
+    join_split(&mut first, "home", 1).await;
+    join_split(&mut first, "office", 2).await;
+    join(&mut first, "vpn").await;
+    first.handle(connect("office")).await;
+    assert_eq!(recorded(), r#"{"connected":["office"]}"#);
+    first.handle(connect("home")).await;
+    assert_eq!(recorded(), r#"{"connected":["home","office"]}"#);
+
+    // A network that was refused is not remembered.
+    refusal(first.handle(connect("vpn")).await);
+    assert_eq!(recorded(), r#"{"connected":["home","office"]}"#);
+
+    // The daemon stops, as at a reboot: nothing is forgotten.
+    first.shutdown().await;
+    assert_eq!(recorded(), r#"{"connected":["home","office"]}"#);
+    drop(first);
+
+    let mut second = remembering(&directory, &tunnels);
+
+    assert_eq!(second.restore().await, ["home", "office"]);
+    assert_eq!(second.active(), ["home", "office"]);
+    assert_eq!(tunnels.launched(), 4);
+    assert_eq!(tunnels.interfaces()[2..], ["qtun0", "qtun1"]);
+
+    // Disconnecting one forgets that one.
+    assert_eq!(second.handle(disconnect("office")).await, done("office"));
+    assert_eq!(recorded(), r#"{"connected":["home"]}"#);
+    second.shutdown().await;
+    drop(second);
+
+    let mut third = remembering(&directory, &tunnels);
+
+    assert_eq!(third.restore().await, ["home"]);
+    third.handle(connect("office")).await;
+    assert_eq!(
+        third.handle(Request::Disconnect { network: None }).await,
+        Response::Done { network: None }
+    );
+    assert_eq!(recorded(), "{}");
+    drop(third);
+
+    // What a daemon that connected one network at a time wrote is read.
+    fs::write(&state, r#"{"connected":"office"}"#).unwrap();
+
+    let mut fourth = remembering(&directory, &tunnels);
+
+    assert_eq!(fourth.restore().await, ["office"]);
+    assert_eq!(fourth.active(), ["office"]);
+
+    // And is kept in the new form from the next change on.
+    fourth.handle(connect("home")).await;
+    assert_eq!(recorded(), r#"{"connected":["home","office"]}"#);
+    fourth.shutdown().await;
+}
+
+#[tokio::test]
+async fn what_is_restored_is_only_what_can_still_be_connected_together() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let state = directory.0.join("state/daemon.json");
+    let mut first = remembering(&directory, &tunnels);
+
+    join_split(&mut first, "home", 1).await;
+    join_split(&mut first, "office", 2).await;
+    join(&mut first, "vpn").await;
+    drop(first);
+
+    // A record no daemon would write: names that are not networks, one
+    // that is gone, and a network that takes all traffic beside others.
+    fs::create_dir_all(state.parent().unwrap()).unwrap();
+    fs::write(
+        &state,
+        r#"{"connected":["../home","gone","home","office","vpn"]}"#,
+    )
+    .unwrap();
+
+    let mut second = remembering(&directory, &tunnels);
+
+    assert_eq!(second.restore().await, ["home", "office"]);
+    assert_eq!(second.active(), ["home", "office"]);
+    assert_eq!(
+        fs::read_to_string(&state).unwrap(),
+        r#"{"connected":["home","office"]}"#
+    );
+
+    // One that cannot start does not stop the next from being restored.
+    second.shutdown().await;
+    drop(second);
+    fs::remove_file(directory.networks().join("home.key")).unwrap();
+
+    let mut third = remembering(&directory, &tunnels);
+
+    assert_eq!(third.restore().await, ["office"]);
+    assert_eq!(third.active(), ["office"]);
+    assert_eq!(third.retrying(), ["home"]);
+    assert_eq!(
+        fs::read_to_string(&state).unwrap(),
+        r#"{"connected":["home","office"]}"#
+    );
+    third.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_undone_for_one_network_while_another_is_still_wanted() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let released = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&released);
+    let mut manager = manager(&directory, &tunnels).with_release(Box::new(move || {
+        count.fetch_add(1, Ordering::Relaxed);
+
+        Ok(true)
+    }));
+    let released = || released.load(Ordering::Relaxed);
+
+    join_split(&mut manager, "home", 1).await;
+    join_split(&mut manager, "office", 2).await;
+    manager.handle(connect("home")).await;
+    manager.handle(connect("office")).await;
+
+    // Office fails and is given up while home runs: what is on the host
+    // is home's, and stays.
+    tunnels.fail_network("office", "the interface disappeared");
+    tend(&mut manager).await;
+    assert_eq!(manager.handle(disconnect("office")).await, done("office"));
+    assert_eq!(released(), 0);
+
+    // A connection that could not start, beside one that runs.
+    tunnels.behave(Behaviour::FailsAtOnce);
+    refusal(manager.handle(connect("office")).await);
+    assert_eq!(released(), 0);
+
+    // The same while home is only waiting to be tried again.
+    tunnels.fail_network("home", "the interface disappeared");
+    tend(&mut manager).await;
+    assert_eq!(manager.retrying(), ["home"]);
+    refusal(manager.handle(connect("office")).await);
+    assert_eq!(released(), 0);
+
+    // A network that disappears while another is being reconnected.
+    tunnels.behave(Behaviour::Runs);
+    assert_eq!(manager.handle(connect("office")).await, done("office"));
+    tunnels.fail_network("office", "the interface disappeared");
+    tend(&mut manager).await;
+    assert_eq!(manager.retrying(), ["home", "office"]);
+    crate::invite::leave(&directory.networks(), "office").unwrap();
+    tokio::time::advance(Duration::from_secs(120)).await;
+    tunnels.behave(Behaviour::FailsAtOnce);
+    tend(&mut manager).await;
+    assert_eq!(manager.retrying(), ["home"]);
+    assert_eq!(released(), 0);
+
+    // Once the last one is given up, the host is opened.
+    assert_eq!(manager.handle(disconnect("home")).await, done("home"));
+    assert_eq!(released(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnecting_everything_undoes_what_a_failed_tunnel_left() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let released = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&released);
+    let mut manager = manager(&directory, &tunnels).with_release(Box::new(move || {
+        count.fetch_add(1, Ordering::Relaxed);
+
+        Ok(true)
+    }));
+
+    join_split(&mut manager, "home", 1).await;
+    join_split(&mut manager, "office", 2).await;
+    manager.handle(connect("home")).await;
+    manager.handle(connect("office")).await;
+    tunnels.fail_network("office", "the interface disappeared");
+    tend(&mut manager).await;
+
+    // Nothing is wanted afterwards, and one of them had failed: once.
+    assert_eq!(
+        manager.handle(Request::Disconnect { network: None }).await,
+        Response::Done { network: None }
+    );
+    assert_eq!(released.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn leaving_is_refused_for_each_network_in_use_and_no_other() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = remembering(&directory, &tunnels);
+    let leave = |network: &str| Request::Leave {
+        network: network.to_owned(),
+    };
+
+    for (network, number) in [("home", 1), ("office", 2), ("cafe", 3)] {
+        join_split(&mut manager, network, number).await;
+    }
+
+    manager.handle(connect("home")).await;
+    manager.handle(connect("office")).await;
+    tunnels.fail_network("office", "the interface disappeared");
+    tend(&mut manager).await;
+
+    assert_eq!(
+        refusal(manager.handle(leave("home")).await),
+        "home is connected; disconnect it before leaving it"
+    );
+    assert_eq!(
+        refusal(manager.handle(leave("office")).await),
+        "office is being reconnected; disconnect it before leaving it"
+    );
+    assert_eq!(manager.handle(leave("cafe")).await, done("cafe"));
+    assert!(directory.networks().join("home.toml").exists());
+    assert!(directory.networks().join("office.toml").exists());
+
+    // Disconnected by name, a network can be left while the other runs.
+    manager.handle(disconnect("office")).await;
+    assert_eq!(manager.handle(leave("office")).await, done("office"));
+    assert_eq!(manager.active(), ["home"]);
+    assert_eq!(
+        fs::read_to_string(directory.0.join("state/daemon.json")).unwrap(),
+        r#"{"connected":["home"]}"#
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_tunnel_that_stops_badly_is_reported_once_every_tunnel_is_stopped() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let released = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&released);
+    let mut manager = manager(&directory, &tunnels).with_release(Box::new(move || {
+        count.fetch_add(1, Ordering::Relaxed);
+
+        Ok(true)
+    }));
+    let released = || released.load(Ordering::Relaxed);
+
+    for (network, number, behaviour) in [
+        ("cafe", 3, Behaviour::StopsBadly),
+        ("home", 1, Behaviour::StopsBadly),
+        ("office", 2, Behaviour::Runs),
+    ] {
+        join_split(&mut manager, network, number).await;
+        tunnels.behave(behaviour);
+        assert_eq!(manager.handle(connect(network)).await, done(network));
+    }
+
+    // By name: it is disconnected all the same, and what the others have
+    // on the host is left alone.
+    assert_eq!(
+        refusal(manager.handle(disconnect("home")).await),
+        "home is disconnected, but stopping it reported: could not remove its routes"
+    );
+    assert_eq!(manager.active(), ["cafe", "office"]);
+    assert_eq!(released(), 0);
+
+    // All of them: the one that stops cleanly is stopped too, and then
+    // nothing is wanted any more.
+    assert_eq!(
+        refusal(manager.handle(Request::Disconnect { network: None }).await),
+        "cafe is disconnected, but stopping it reported: could not remove its routes"
+    );
+    assert!(manager.active().is_empty());
+    assert_eq!(released(), 1);
 }
