@@ -84,6 +84,11 @@ jobs:
       - name: Check the RPM package where it is for
         run: scripts/rpm-check.sh quantunnel-*.rpm
 
+      - name: Check the one-line installer with these files
+        run: |
+          scripts/get-check.sh quantunnel_*.deb quantunnel-*.rpm \
+            "quantunnel-${VERSION}-${{ matrix.static }}"
+
       - uses: actions/upload-artifact@v4
         with:
           name: packages-${{ matrix.target }}
@@ -121,11 +126,19 @@ jobs:
           test -s notes.md
           echo "VERSION=${version}" >> "$GITHUB_ENV"
 
+      # The script behind the one-line install. It carries this release's
+      # version, so the copy at releases/latest installs the latest release.
+      - name: Make the one-line installer
+        run: |
+          scripts/stamp-get.sh "${VERSION}" get.sh
+          sha256sum get.sh > get.sh.sha256
+
       - name: Check that every package is here
         run: |
           ls -l
-          sha256sum --check quantunnel-*.sha256 quantunnel_*.sha256
+          sha256sum --check quantunnel-*.sha256 quantunnel_*.sha256 get.sh.sha256
           for file in \
+            get.sh \
             "quantunnel-${VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
             "quantunnel-${VERSION}-aarch64-unknown-linux-gnu.tar.gz" \
             "quantunnel_${VERSION}_amd64.deb" \
@@ -144,6 +157,7 @@ jobs:
             --notes-file notes.md \
             quantunnel-*.tar.gz quantunnel-*.tar.gz.sha256 \
             quantunnel_*.deb quantunnel_*.deb.sha256 \
-            quantunnel-*.rpm quantunnel-*.rpm.sha256
+            quantunnel-*.rpm quantunnel-*.rpm.sha256 \
+            get.sh get.sh.sha256
         env:
           GH_TOKEN: ${{ github.token }}
