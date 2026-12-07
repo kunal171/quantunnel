@@ -31,6 +31,7 @@ A client has exactly one peer, its server. A server has one `[[peer]]` block per
 | `allowed_ips` | both | Inner networks that belong to this peer. Packets from the peer must come from them, and a server routes packets for them to this peer. Peers of one server may not overlap. |
 | `endpoint` | client | Where the server is: an IP address and port, or a host name and port such as `vpn.example.com:51820`. See [a server found by name](#a-server-found-by-name). |
 | `name` | server | A label for logs, unique among the server's peers |
+| `expires` | server | Optional. The moment the server stops serving this peer, as a date and time with its offset from UTC: `expires = 2026-12-08T14:00:00Z`, without quotes. See [a device for a limited time](invites.md#a-device-for-a-limited-time). |
 
 A server is not told where its peers are. It learns each peer's address when the peer connects
 and follows it when it moves.

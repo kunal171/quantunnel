@@ -103,7 +103,8 @@ To add a device:
 
 1. Click **Add a device…** and give it a name, such as `phone`. Tick **Send all of the
    device's traffic through this network** if it should reach the internet through this
-   computer.
+   computer. Beside **It may connect**, choose **for a day** or **for a week** for a guest:
+   the device is then cut off by itself when the time is up, and the list shows until when.
 2. Click **Add**, then **Save the invite file…** and choose where to put it.
 3. Send the file to the device over a channel you trust. On the device it is opened with
    **Choose an invite file…**, as in [Join a network](#join-a-network).

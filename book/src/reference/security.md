@@ -22,7 +22,9 @@
   learns nothing else and cannot complete the handshake.
 - An [invite file](../guide/invites.md) contains the device's private key, and the person who
   created it has seen that key. Whoever reads the file can connect as the device until it is
-  revoked. Invites do not expire.
+  revoked. An invite does not stop working by itself; a device
+  [added for a limited time](../guide/invites.md#a-device-for-a-limited-time) does, at the
+  moment the server's own clock says, so that limit is worth as much as that clock.
 - Everyone the [daemon](../guide/daemon.md) admits can join a network of their choosing and
   route the device's traffic through it. On a machine that runs a server, they can also add
   a device to it, which is a way into its network, and remove any device. It admits root

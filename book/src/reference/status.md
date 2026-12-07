@@ -33,6 +33,7 @@
 | A running server that sees changes to its devices by itself, with no reload | Done |
 | A server's devices listed, added and removed through the daemon, without root | Done |
 | Devices added and removed by clicking, in the desktop application | Done |
+| A device for a limited time, which the server cuts off by itself | Done |
 | A test between real machines | Next |
 | Other platforms, several networks connected at once | Later |
 
