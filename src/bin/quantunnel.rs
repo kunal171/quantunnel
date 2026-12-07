@@ -69,6 +69,18 @@ enum ServerAction {
         /// Write the files and do not start anything.
         #[arg(long)]
         no_start: bool,
+        /// Open this machine's own firewall for the server, instead of
+        /// printing the commands that do.
+        #[arg(long)]
+        open_firewall: bool,
+    },
+    /// Open this machine's own firewall (ufw, firewalld, or saved iptables
+    /// rules) for a server: its port, and passing its devices' traffic on.
+    OpenFirewall {
+        /// The network's name in /etc/quantunnel, or the server's
+        /// configuration file.
+        #[arg(default_value = "vpn")]
+        network: PathBuf,
     },
     /// Look at a server and say what is wrong and what to run. With sudo
     /// it looks at this machine's firewall too.
@@ -566,6 +578,7 @@ struct SetupRequest<'a> {
     directory: &'a Path,
     nat: bool,
     start: bool,
+    open_firewall: bool,
 }
 
 /// Reads `--endpoint`: an address or a host name, with or without a port.
@@ -713,16 +726,43 @@ fn server_setup(request: &SetupRequest<'_>) -> Result<(), RunError> {
     }
 
     for firewall in host_firewalls() {
-        println!(
-            "{step}. This machine's firewall ({}) is in the way. Open it:",
-            firewall.label()
-        );
+        let label = firewall.label();
+        let opened = request
+            .open_firewall
+            .then(|| open_firewall(firewall, server.port, "qtun0", server.nat));
 
-        for command in firewall.commands(server.port, "qtun0", server.nat) {
-            println!("   {command}");
+        match opened {
+            Some(Ok(ran)) if ran.is_empty() => {
+                println!("This machine's firewall ({label}) already lets the server through.\n");
+            }
+            Some(Ok(ran)) => {
+                println!("This machine's firewall ({label}) was opened for the server:");
+
+                for command in ran {
+                    println!("   {command}");
+                }
+
+                println!();
+            }
+            failed => {
+                if let Some(Err(error)) = failed {
+                    println!("{step}. This machine's firewall ({label}) was not opened: {error}.");
+                    println!("   Open it:");
+                } else {
+                    println!("{step}. This machine's firewall ({label}) is in the way. Open it:");
+                }
+
+                for command in firewall.commands(server.port, "qtun0", server.nat) {
+                    println!("   {command}");
+                }
+
+                if !request.open_firewall {
+                    println!("   or have that done:  sudo quantunnel server open-firewall {name}");
+                }
+
+                step += 1;
+            }
         }
-
-        step += 1;
     }
 
     println!(
@@ -826,6 +866,143 @@ fn firewall_facts(firewall: HostFirewall, port: u16, interface: &str) -> Firewal
     }
 }
 
+/// Whether this process runs as root: whoever owns its own entry in /proc
+/// is who it runs as.
+fn is_privileged() -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    std::fs::metadata("/proc/self").is_ok_and(|entry| entry.uid() == 0)
+}
+
+/// Opens one of this machine's firewalls for a server: runs what
+/// `HostFirewall::steps` names for whatever the firewall does not already
+/// allow, and asks the firewall again afterwards. Returns the commands it
+/// ran, as a person would type them; none when nothing was closed.
+fn open_firewall(
+    firewall: HostFirewall,
+    port: u16,
+    interface: &str,
+    nat: bool,
+) -> Result<Vec<String>, String> {
+    if !is_privileged() {
+        return Err("changing a firewall takes an administrator".to_owned());
+    }
+
+    let closed = |facts: FirewallFacts| {
+        (
+            facts.port_open != Some(true),
+            nat && facts.forward_open != Some(true),
+        )
+    };
+    let (open_port, open_forward) = closed(firewall_facts(firewall, port, interface));
+    let mut ran = Vec::new();
+
+    for step in firewall.steps(port, interface, open_port, open_forward) {
+        let (program, arguments) = step.split_first().expect("a step names a program");
+
+        // A rule that is already there is not inserted a second time.
+        if let [insert, rule @ ..] = arguments
+            && program == "iptables"
+            && insert == "-I"
+        {
+            let rule: Vec<&str> = rule.iter().map(String::as_str).collect();
+
+            if succeeds("iptables", &[&["-C"], rule.as_slice()].concat()) == Some(true) {
+                continue;
+            }
+        }
+
+        let typed = format!("sudo {}", step.join(" "));
+        let output = std::process::Command::new(program)
+            .args(arguments)
+            .output()
+            .map_err(|error| format!("could not run {program}: {error}"))?;
+
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            let said = said.trim();
+
+            return Err(if said.is_empty() {
+                format!("`{typed}` failed")
+            } else {
+                format!("`{typed}` failed: {said}")
+            });
+        }
+
+        ran.push(typed);
+    }
+
+    if ran.is_empty() {
+        return Ok(ran);
+    }
+
+    match closed(firewall_facts(firewall, port, interface)) {
+        (false, false) => Ok(ran),
+        (true, _) => Err(format!(
+            "the commands ran, but {} still does not let UDP port {port} in",
+            firewall.label()
+        )),
+        (false, true) => Err(format!(
+            "the commands ran, but {} still does not let traffic pass through {interface}",
+            firewall.label()
+        )),
+    }
+}
+
+fn server_open_firewall(given: &Path) -> Result<(), RunError> {
+    let path = server_config(given);
+    let config = Config::load(&path)?;
+    let RoleConfig::Server(server) = &config.role else {
+        return Err(format!(
+            "{} is a device's configuration; only a server needs its firewall opened",
+            path.display()
+        )
+        .into());
+    };
+
+    if !is_privileged() {
+        return Err(format!(
+            "changing a firewall takes an administrator:\n  sudo quantunnel server open-firewall {}",
+            given.display()
+        )
+        .into());
+    }
+
+    let port = config.interface.listen.port();
+    let interface = &config.interface.name;
+    let firewalls = host_firewalls();
+
+    if firewalls.is_empty() {
+        println!(
+            "No firewall that setup knows (ufw, firewalld, saved iptables rules) is active on \
+             this machine. Nothing was changed."
+        );
+    }
+
+    for firewall in firewalls {
+        let label = firewall.label();
+        let ran = open_firewall(firewall, port, interface, server.nat)
+            .map_err(|error| format!("{label} was not opened: {error}"))?;
+
+        if ran.is_empty() {
+            println!("{label} already lets the server through. Nothing was changed.");
+        } else {
+            println!("{label} was opened for the server:");
+
+            for command in ran {
+                println!("  {command}");
+            }
+        }
+    }
+
+    println!(
+        "\nIf this machine is rented, UDP port {port} has to be allowed in the provider's \
+         firewall too\n(a security list, security group, or firewall rule in their console)."
+    );
+
+    Ok(())
+}
+
 /// Where devices are told to find the server, and what this machine knows
 /// about that address.
 fn endpoint_facts(configured: &ServerAddress, ipv4: bool) -> EndpointFacts {
@@ -857,8 +1034,6 @@ fn endpoint_facts(configured: &ServerAddress, ipv4: bool) -> EndpointFacts {
 }
 
 fn server_doctor(given: &Path) -> Result<(), RunError> {
-    use std::os::unix::fs::MetadataExt;
-
     let path = server_config(given);
     let config = Config::load(&path)?;
     let RoleConfig::Server(server) = &config.role else {
@@ -875,8 +1050,7 @@ fn server_doctor(given: &Path) -> Result<(), RunError> {
     });
     let port = config.interface.listen.port();
     let interface = &config.interface.name;
-    // Whoever owns this process's own entry in /proc is who it runs as.
-    let privileged = std::fs::metadata("/proc/self").is_ok_and(|entry| entry.uid() == 0);
+    let privileged = is_privileged();
     let unit = format!("quantunnel@{name}");
     let managed = service.is_some() && Path::new("/run/systemd/system").is_dir();
     let facts = ServerFacts {
@@ -1277,6 +1451,7 @@ fn execute(cli: &Cli) -> Result<(), RunError> {
                     dir,
                     no_nat,
                     no_start,
+                    open_firewall,
                 },
         } => server_setup(&SetupRequest {
             name,
@@ -1286,7 +1461,11 @@ fn execute(cli: &Cli) -> Result<(), RunError> {
             directory: dir,
             nat: !no_nat,
             start: !no_start,
+            open_firewall: *open_firewall,
         }),
+        Command::Server {
+            action: ServerAction::OpenFirewall { network },
+        } => server_open_firewall(network),
         Command::Server {
             action: ServerAction::Doctor { network },
         } => server_doctor(network),

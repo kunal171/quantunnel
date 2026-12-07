@@ -494,9 +494,15 @@ fn firewall_findings(facts: &ServerFacts, arriving: Option<bool>, findings: &mut
 
     for facts_of in &facts.firewalls {
         let label = facts_of.firewall.label();
-        let commands = facts_of
+        let mut commands = facts_of
             .firewall
             .commands(port, &facts.interface, facts.nat);
+
+        commands.push("Or have them run for you:".to_owned());
+        commands.push(format!(
+            "sudo quantunnel server open-firewall {}",
+            facts.reference
+        ));
         // What already arrives is not being dropped, whatever the rules
         // look like.
         let port_closed = facts_of.port_open == Some(false) && arriving != Some(true);
