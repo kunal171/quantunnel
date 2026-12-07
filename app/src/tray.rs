@@ -11,7 +11,7 @@
 //! - [`icon`] draws the icon for each [`Mood`].
 //! - [`run`] puts both on the desktop's panel and keeps them current.
 
-use quantunnel::daemon::NetworkState;
+use quantunnel::daemon::{NetworkInfo, NetworkState};
 
 use crate::model::{Action, Daemon, Model, Tone};
 
@@ -25,9 +25,10 @@ pub use item::{TrayError, run};
 pub enum Mood {
     /// Nothing is connected.
     Off,
-    /// On the way: connecting, reconnecting, or working on a request.
+    /// On the way: a network is connecting or reconnecting, or a request is
+    /// under way.
     Busy,
-    /// Connected.
+    /// Every network that runs is connected.
     On,
     /// Something needs the person: the service is not there, or a network
     /// could not be connected.
@@ -68,7 +69,8 @@ pub enum Entry {
 pub struct View {
     /// The icon's colour.
     pub mood: Mood,
-    /// The state in a few words, such as "Connected to work".
+    /// The state in a few words, such as "Connected to work" or "Connected
+    /// to home and work".
     pub title: String,
     /// What is worth knowing besides, if anything.
     pub detail: Option<String>,
@@ -90,16 +92,17 @@ pub fn view(model: &Model) -> View {
     };
     let mut title = headline.text;
 
-    // A connection that could not be made is the news until the next try;
-    // the window has the reason.
-    if mood == Mood::Off
-        && let Some(failed) = model
-            .networks()
-            .iter()
-            .find(|network| network.state == NetworkState::Failed)
-    {
+    // A connection that could not be made is the news until the next try,
+    // whatever else is connected; the window has the reason. A request
+    // that is under way may be that next try, so it keeps the icon busy.
+    if let Some(failed) = failed(model) {
         mood = Mood::Trouble;
-        title = format!("Could not connect to {}", failed.name);
+
+        // With something connected the title stays what the window says,
+        // and the failure is the line under it.
+        if model.running().is_empty() {
+            title = format!("Could not connect to {}", failed.name);
+        }
     }
 
     let detail = detail(model);
@@ -161,23 +164,59 @@ pub fn view(model: &Model) -> View {
     }
 }
 
-/// The one thing worth saying under the state: where traffic goes, or that
-/// it is blocked.
+/// The network whose connection could not be made, when that is what the
+/// icon should say: the service answers and no request is under way.
+fn failed(model: &Model) -> Option<&NetworkInfo> {
+    if *model.daemon() != Daemon::Ready || model.busy().is_some() {
+        return None;
+    }
+
+    model
+        .networks()
+        .iter()
+        .find(|network| network.state == NetworkState::Failed)
+}
+
+/// The one thing worth saying under the state: that a network could not be
+/// connected, that traffic is blocked, or where it goes.
 fn detail(model: &Model) -> Option<String> {
     if *model.daemon() != Daemon::Ready {
         return None;
     }
 
-    let network = *model.running().first()?;
+    let running = model.running();
 
-    match network.state {
-        NetworkState::Connected => network
-            .full_tunnel
-            .then(|| "All traffic goes through this network".to_owned()),
-        _ => network
-            .kill_switch
-            .then(|| "Traffic is blocked until it is connected".to_owned()),
+    // With nothing running the title already says it.
+    if let Some(failed) = failed(model)
+        && !running.is_empty()
+    {
+        return Some(format!("Could not connect to {}", failed.name));
     }
+
+    if let [only] = running.as_slice() {
+        return match only.state {
+            NetworkState::Connected => only
+                .full_tunnel
+                .then(|| "All traffic goes through this network".to_owned()),
+            _ => only
+                .kill_switch
+                .then(|| "Traffic is blocked until it is connected".to_owned()),
+        };
+    }
+
+    // Among several, "it" and "this network" would not say which.
+    let blocking = running
+        .iter()
+        .find(|network| network.state != NetworkState::Connected && network.kill_switch)
+        .map(|network| format!("Traffic is blocked until {} is connected", network.name));
+    let taking_all = || {
+        running
+            .iter()
+            .find(|network| network.state == NetworkState::Connected && network.full_tunnel)
+            .map(|network| format!("All traffic goes through {}", network.name))
+    };
+
+    blocking.or_else(taking_all)
 }
 
 #[cfg(test)]
