@@ -4,6 +4,27 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.26.0
+
+### Added
+
+- A running server sees changes to its configuration file by itself. It looks at the file
+  every two seconds and, when it has changed, reads it again and applies the difference to
+  its devices, exactly as `SIGHUP` does. A device added with `quantunnel invite` can connect
+  within that time, and one removed with `quantunnel revoke` is cut off, however the server
+  was started and with nothing to run afterwards.
+- For programs that use the library: `runtime::shutdown::reload_on_change(path, every)`, the
+  same without a signal handler, and `shutdown::WATCH_INTERVAL`.
+
+### Changed
+
+- `runtime::shutdown::reload_requested` now delivers the configuration when the file changes
+  as well as on `SIGHUP`.
+- `quantunnel invite` and `quantunnel revoke` no longer tell you to reload a server that was
+  started by hand. A server that runs as a service is still reloaded for you, at once.
+- Only the configuration file is watched. After replacing a key file it names and nothing
+  else, send `SIGHUP` as before.
+
 ## 0.25.0
 
 ### Added
