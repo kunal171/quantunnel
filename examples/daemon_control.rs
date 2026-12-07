@@ -61,8 +61,15 @@ fn application(socket: &Path, invite: String) -> Result<(), Box<dyn Error + Send
         },
     )?;
     ask(socket, Request::Networks)?;
+    // Several networks can be connected, so these two may name one.
+    // Without a name: the first connected network, and all of them.
     ask(socket, Request::Status { network: None })?;
-    ask(socket, Request::Disconnect { network: None })?;
+    ask(
+        socket,
+        Request::Disconnect {
+            network: Some("office".to_owned()),
+        },
+    )?;
     ask(
         socket,
         Request::Leave {

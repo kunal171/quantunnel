@@ -1191,14 +1191,32 @@ impl Drop for Daemon {
 #[test]
 fn net_commands_say_when_no_daemon_is_running() {
     let directory = TempDir::new();
-    let message = fail(&[
-        "net",
-        "--socket",
-        text(&directory.file("absent.sock")),
-        "list",
-    ]);
+    let socket = directory.file("absent.sock");
 
-    assert!(message.contains("daemon is not running"), "{message}");
+    // A network's name is optional for `status` and `disconnect`.
+    let commands: [&[&str]; 8] = [
+        &["list"],
+        &["status"],
+        &["status", "office"],
+        &["status", "office", "--json"],
+        &["status", "--json"],
+        &["connect", "office"],
+        &["disconnect"],
+        &["disconnect", "office"],
+    ];
+
+    for command in commands {
+        let mut all = vec!["net", "--socket", text(&socket)];
+
+        all.extend_from_slice(command);
+
+        let message = fail(&all);
+
+        assert!(
+            message.contains("daemon is not running"),
+            "{command:?}: {message}"
+        );
+    }
 }
 
 #[test]
