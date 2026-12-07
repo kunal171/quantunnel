@@ -1,7 +1,7 @@
 //! Drives a [`ClientTunnel`] against a [`ServerTunnel`] with simulated time.
 
 use std::collections::VecDeque;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,7 +10,7 @@ use super::{
     TunnelState,
 };
 use crate::crypto::identity::PrivateIdentity;
-use crate::net::cidr::Ipv4Cidr;
+use crate::net::cidr::IpCidr;
 use crate::wire::header::{MessageType, decode_datagram};
 
 const CLIENT_INNER: Ipv4Addr = Ipv4Addr::new(10, 210, 0, 2);
@@ -21,7 +21,7 @@ fn home_address() -> SocketAddr {
     "198.51.100.7:40000".parse().unwrap()
 }
 
-pub(super) fn networks(texts: &[&str]) -> Vec<Ipv4Cidr> {
+pub(super) fn networks(texts: &[&str]) -> Vec<IpCidr> {
     texts.iter().map(|text| text.parse().unwrap()).collect()
 }
 
@@ -40,6 +40,20 @@ pub(super) fn ipv4_packet(source: Ipv4Addr, destination: Ipv4Addr, payload: &[u8
     packet[9] = 17;
     packet[12..16].copy_from_slice(&source.octets());
     packet[16..20].copy_from_slice(&destination.octets());
+    packet.extend_from_slice(payload);
+
+    packet
+}
+
+pub(super) fn ipv6_packet(source: Ipv6Addr, destination: Ipv6Addr, payload: &[u8]) -> Vec<u8> {
+    let mut packet = vec![0_u8; 40];
+
+    packet[0] = 0x60;
+    packet[4..6].copy_from_slice(&(payload.len() as u16).to_be_bytes());
+    packet[6] = 17;
+    packet[7] = 64;
+    packet[8..24].copy_from_slice(&source.octets());
+    packet[24..40].copy_from_slice(&destination.octets());
     packet.extend_from_slice(payload);
 
     packet
@@ -388,13 +402,20 @@ fn inbound_packets_from_a_source_outside_allowed_ips_are_dropped() {
 }
 
 #[test]
-fn outbound_packets_that_are_not_ipv4_are_never_sent() {
+fn outbound_packets_that_are_not_ip_are_never_sent() {
     let mut pair = Pair::established();
-    let mut ipv6 = vec![0_u8; 40];
+    let mut truncated = ipv6_packet("fd00::2".parse().unwrap(), "fd00::1".parse().unwrap(), b"");
 
-    ipv6[0] = 0x60;
+    // Claims eight bytes that are not there.
+    truncated[5] = 8;
 
-    for packet in [ipv6, vec![0x45, 0x00], Vec::new()] {
+    for packet in [
+        truncated,
+        vec![0x60; 39],
+        vec![0x50; 60],
+        vec![0x45, 0x00],
+        Vec::new(),
+    ] {
         let actions = pair.client.handle_inner_packet(&packet, pair.now);
 
         assert!(actions.is_empty());

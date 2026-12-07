@@ -501,7 +501,7 @@ async fn run_client(
     let mut tunnel = ClientTunnel::new(
         identity,
         Arc::new(server.identity),
-        server.allowed_ips,
+        server.allowed_ips.into_iter().map(Into::into).collect(),
         Timers::default(),
         Instant::now(),
     );
@@ -637,7 +637,7 @@ async fn run_server(
         tunnel
             .add_peer(ServerPeer {
                 identity: peer.identity,
-                allowed_ips: peer.allowed_ips,
+                allowed_ips: peer.allowed_ips.into_iter().map(Into::into).collect(),
             })
             .map_err(|error| format!("peer {:?}: {error}", peer.name))?;
     }
@@ -941,7 +941,7 @@ async fn reload_peers(
 
                 if let Err(error) = server.add_peer(ServerPeer {
                     identity: peer.identity,
-                    allowed_ips: peer.allowed_ips,
+                    allowed_ips: peer.allowed_ips.into_iter().map(Into::into).collect(),
                 }) {
                     refused.push((identity, peer.name, error.to_string()));
                 }

@@ -10,8 +10,8 @@ use super::sessions::{Opened, SessionSlots};
 use super::timers::Timers;
 use super::traffic::Traffic;
 use crate::handshake::EstablishedSession;
-use crate::net::cidr::Ipv4Cidr;
-use crate::net::ipv4::decode_ipv4_header;
+use crate::net::cidr::IpCidr;
+use crate::net::packet;
 use crate::wire::header::{Header, MessageType};
 
 /// Why the link lost its sessions during a timer check.
@@ -43,13 +43,13 @@ pub(crate) struct Link {
     liveness: LivenessTracker,
     /// When to probe next; `None` while there is no session to probe with.
     next_probe: Option<Instant>,
-    allowed_ips: Vec<Ipv4Cidr>,
+    allowed_ips: Vec<IpCidr>,
     timers: Timers,
     traffic: Traffic,
 }
 
 impl Link {
-    pub(crate) fn new(allowed_ips: Vec<Ipv4Cidr>, timers: Timers) -> Self {
+    pub(crate) fn new(allowed_ips: Vec<IpCidr>, timers: Timers) -> Self {
         Self {
             slots: SessionSlots::new(timers.session_hard_expiry, timers.previous_session_grace),
             liveness: LivenessTracker::new(timers.max_missed_keepalives),
@@ -154,10 +154,11 @@ impl Link {
         }
     }
 
-    /// Passes an inner packet on only if it is IPv4 from an allowed address.
+    /// Passes an inner packet on only if it is an IPv4 or IPv6 packet from
+    /// an allowed address.
     fn deliver(&mut self, packet: Vec<u8>, actions: &mut Vec<Action>) {
-        let source = match decode_ipv4_header(&packet) {
-            Ok(header) => header.source(),
+        let source = match packet::addresses(&packet) {
+            Ok(addresses) => addresses.source,
             Err(error) => {
                 log::debug!("dropped inbound inner packet: {error}");
                 return;
@@ -210,7 +211,7 @@ impl Link {
         actions: &mut Vec<Action>,
     ) {
         // The peer would discard anything else; do not spend bandwidth on it.
-        if let Err(error) = decode_ipv4_header(packet) {
+        if let Err(error) = packet::addresses(packet) {
             log::trace!("dropped outbound inner packet: {error}");
             return;
         }

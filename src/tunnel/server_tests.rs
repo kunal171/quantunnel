@@ -2,11 +2,11 @@
 //! simulated network in which every client has its own UDP address.
 
 use std::collections::VecDeque;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::tests::{ipv4_packet, message_type, networks, seconds};
+use super::tests::{ipv4_packet, ipv6_packet, message_type, networks, seconds};
 use super::{
     Action, ClientTunnel, Endpoint, Event, Limits, PeerError, ServerAction, ServerPeer,
     ServerTunnel, Timers, TunnelState,
@@ -123,7 +123,7 @@ impl Net {
             Arc::clone(identity),
             Arc::new(self.server_identity.public().clone()),
             // Other clients are reached through the server.
-            networks(&["10.210.0.0/24"]),
+            networks(&["10.210.0.0/24", "fd00:210::/64"]),
             self.timers,
             self.now,
         )
@@ -307,6 +307,23 @@ impl Net {
 
         if !self.clients[index].offline {
             self.to_server.push_back((source, datagram));
+        }
+
+        self.pump();
+    }
+
+    /// Seals a ready-made inner packet at a client and hands it to the
+    /// server from the client's address.
+    fn client_sends_packet(&mut self, index: usize, packet: &[u8]) {
+        let source = self.clients[index].address;
+        let actions = self.clients[index]
+            .tunnel
+            .handle_inner_packet(packet, self.now);
+
+        for action in actions {
+            if let Action::SendDatagram(datagram) = action {
+                self.to_server.push_back((source, datagram));
+            }
         }
 
         self.pump();
@@ -1146,4 +1163,125 @@ fn a_server_without_work_has_no_timeout_and_timeouts_stay_in_the_future() {
 
         assert!(next > net.now);
     }
+}
+
+fn v6(text: &str) -> Ipv6Addr {
+    text.parse().unwrap()
+}
+
+/// A server and two connected clients that each own an IPv4 and an IPv6
+/// address: `10.210.0.(2 + n)` and `fd00:210::(2 + n)`.
+fn dual_stack() -> Net {
+    let mut net = Net::new(Limits::default());
+
+    for index in 0..2_u8 {
+        let inner = Ipv4Addr::new(10, 210, 0, 2 + index);
+
+        net.add_client(
+            &[
+                &format!("{inner}/32"),
+                &format!("fd00:210::{}/128", 2 + index),
+            ],
+            inner,
+        );
+        net.start(usize::from(index));
+    }
+
+    net.pump();
+
+    net
+}
+
+#[test]
+fn ipv6_packets_cross_in_both_directions() {
+    let mut net = dual_stack();
+    let up = ipv6_packet(v6("fd00:210::2"), v6("fd00:210::1"), b"up");
+    let down = ipv6_packet(v6("fd00:210::1"), v6("fd00:210::3"), b"down");
+
+    net.client_sends_packet(0, &up);
+
+    assert_eq!(net.server_delivered, [up]);
+
+    let actions = net.server.handle_inner_packet(&down, net.now);
+
+    net.apply_server(actions);
+    net.pump();
+
+    assert!(net.clients[0].delivered.is_empty());
+    assert_eq!(net.clients[1].delivered, [down]);
+
+    // IPv4 is carried by the same sessions.
+    net.assert_traffic_flows(0);
+    net.assert_traffic_flows(1);
+}
+
+#[test]
+fn an_ipv6_source_is_held_to_the_same_rule_as_an_ipv4_one() {
+    let mut net = dual_stack();
+
+    // Another peer's address, and one that nobody owns.
+    for source in ["fd00:210::2", "fd00:210::99", "2001:db8::1"] {
+        net.client_sends_packet(1, &ipv6_packet(v6(source), v6("fd00:210::1"), b"forged"));
+    }
+
+    assert!(net.server_delivered.is_empty());
+
+    // The peer's own address still works.
+    let own = ipv6_packet(v6("fd00:210::3"), v6("fd00:210::1"), b"own");
+
+    net.client_sends_packet(1, &own);
+
+    assert_eq!(net.server_delivered, [own]);
+}
+
+#[test]
+fn a_peer_allowed_only_ipv4_cannot_send_or_be_sent_ipv6() {
+    let mut net = Net::connected(1);
+    let packet = ipv6_packet(v6("fd00:210::2"), v6("fd00:210::1"), b"six");
+
+    net.client_sends_packet(0, &packet);
+
+    assert!(net.server_delivered.is_empty());
+
+    let actions = net.server.handle_inner_packet(
+        &ipv6_packet(v6("fd00:210::1"), v6("fd00:210::2"), b"six"),
+        net.now,
+    );
+
+    assert!(actions.is_empty(), "no peer owns that address");
+    net.assert_traffic_flows(0);
+}
+
+#[test]
+fn the_two_families_share_a_table_without_colliding() {
+    let mut net = dual_stack();
+    let stranger = PrivateIdentity::generate().unwrap();
+    let peer = |allowed: &[&str]| ServerPeer {
+        identity: stranger.public().clone(),
+        allowed_ips: networks(allowed),
+    };
+
+    // An IPv6 network that is taken is refused, and nothing of the peer
+    // that asked for it stays behind.
+    let Err(PeerError::DuplicateNetwork(network)) = net
+        .server
+        .add_peer(peer(&["10.210.0.9/32", "fd00:210::3/128"]))
+    else {
+        panic!("a network that is already owned was accepted");
+    };
+
+    assert_eq!(network.to_string(), "fd00:210::3/128");
+
+    // The whole of one family and the whole of the other are different
+    // networks, though both are written with a prefix of zero.
+    net.server
+        .add_peer(peer(&["10.210.0.9/32", "::/0"]))
+        .unwrap();
+
+    let outside = ipv6_packet(v6("fd00:210::1"), v6("2001:db8::7"), b"out");
+    let actions = net.server.handle_inner_packet(&outside, net.now);
+
+    // The new peer owns the address and has no session yet.
+    assert!(actions.is_empty());
+    net.assert_traffic_flows(0);
 }
