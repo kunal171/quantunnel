@@ -363,9 +363,55 @@ fn a_device_is_added_by_naming_it() {
             server: "office".to_owned(),
             device: "phone".to_owned(),
             full_tunnel: true,
+            expires_in: None,
         }]
     );
     assert!(shows(&harness, "Adding phone to office…"));
+}
+
+#[test]
+fn a_device_can_be_added_for_a_week_and_shows_until_when() {
+    let mut harness = screen(vec![serving(vec![server("office", true, Vec::new())])]);
+
+    click(&mut harness, "Add a device…");
+    assert!(shows(&harness, "It may connect"));
+    assert!(shows(&harness, "until I remove it"));
+
+    harness.state_mut().model.adding.as_mut().unwrap().name = "guest".to_owned();
+    harness.run_steps(2);
+    click(&mut harness, "for a week");
+    click(&mut harness, "Add");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::Invite {
+            server: "office".to_owned(),
+            device: "guest".to_owned(),
+            full_tunnel: false,
+            expires_in: Some(604_800),
+        }]
+    );
+
+    let mut guest = device("guest", true);
+
+    guest.expires = Some("2026-12-08T14:00:00Z".parse().unwrap());
+
+    let mut ended = device("visitor", false);
+
+    ended.expires = Some("2026-12-01T09:30:00Z".parse().unwrap());
+    ended.expired = true;
+
+    let harness = screen(vec![serving(vec![server(
+        "office",
+        true,
+        vec![guest, ended],
+    )])]);
+
+    assert!(shows(
+        &harness,
+        "10.210.0.2, fd4c:91e2:7a10::2 · until 2026-12-08 14:00 UTC"
+    ));
+    assert!(shows(&harness, "Its time is up"));
 }
 
 #[test]

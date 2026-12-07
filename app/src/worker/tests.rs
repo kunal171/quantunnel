@@ -112,6 +112,7 @@ fn devices_are_added_and_removed_in_the_daemon_s_words() {
         server: "office".to_owned(),
         device: "tablet".to_owned(),
         full_tunnel: true,
+        expires_in: None,
     });
     wait_for(&worker, |update| matches!(update, Update::Finished(..)));
     worker.send(Action::Revoke {

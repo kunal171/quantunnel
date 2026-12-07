@@ -8,7 +8,8 @@ use quantunnel::daemon::{DEFAULT_SOCKET, DeviceInfo, NetworkInfo, ServerInfo};
 
 use crate::allow;
 use crate::model::{
-    Action, Daemon, Model, Notice, Tone, device_line, is_running, server_line, state_line,
+    Action, Daemon, LIFETIMES, Model, Notice, Tone, device_facts, device_line, is_running,
+    server_line, state_line,
 };
 
 /// What one frame's clicks amount to.
@@ -308,7 +309,7 @@ fn device(
         });
     } else {
         ui.horizontal_wrapped(|ui| {
-            ui.weak(device.addresses.join(", "));
+            ui.weak(device_facts(device));
 
             let remove = ui.add_enabled(
                 model.busy().is_none(),
@@ -364,6 +365,14 @@ fn new_device(ui: &mut egui::Ui, model: &mut Model, server: &ServerInfo, outcome
                 "Send all of the device's traffic through this network",
             );
         }
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label("It may connect");
+
+            for (lifetime, label) in LIFETIMES {
+                ui.selectable_value(&mut form.lifetime, lifetime, label);
+            }
+        });
 
         ui.horizontal(|ui| {
             let named = !form.name.trim().is_empty();

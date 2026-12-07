@@ -3,6 +3,7 @@
 use std::io;
 use std::path::Path;
 
+use quantunnel::config::Expiry;
 use quantunnel::daemon::{DeviceInfo, InviteText, NetworkInfo, NetworkState, Response, ServerInfo};
 use quantunnel::invite::Invite;
 use quantunnel::runtime::StatusReport;
@@ -55,6 +56,8 @@ pub enum Action {
         device: String,
         /// Send all of the device's traffic through the server.
         full_tunnel: bool,
+        /// Serve the device for this many seconds and no longer.
+        expires_in: Option<u64>,
     },
     /// Remove a device from a server this computer runs.
     Revoke {
@@ -117,7 +120,17 @@ pub struct NewDevice {
     pub name: String,
     /// Send all of the device's traffic through the server.
     pub full_tunnel: bool,
+    /// How long the device may connect, in seconds; `None` for until it is
+    /// removed.
+    pub lifetime: Option<u64>,
 }
+
+/// How long a new device can be given, and what the window calls it.
+pub const LIFETIMES: [(Option<u64>, &str); 3] = [
+    (None, "until I remove it"),
+    (Some(86_400), "for a day"),
+    (Some(604_800), "for a week"),
+];
 
 /// The invite of a device that was just added. Nothing else has a copy, so
 /// it stays here until it is in a file or the device is removed again.
@@ -307,6 +320,7 @@ impl Model {
             server: form.server.clone(),
             device: device.to_owned(),
             full_tunnel: form.full_tunnel,
+            expires_in: form.lifetime,
         })
     }
 
@@ -762,8 +776,39 @@ pub fn server_line(server: &ServerInfo) -> Notice {
     }
 }
 
+/// A moment as the person would read it: `2026-12-08 14:00 UTC`.
+pub fn moment(expiry: Expiry) -> String {
+    let text = expiry.to_string();
+
+    // The form is fixed: a date, `T`, hours and minutes, seconds, `Z`.
+    match (text.get(..10), text.get(11..16)) {
+        (Some(date), Some(time)) => format!("{date} {time} UTC"),
+        _ => text,
+    }
+}
+
+/// What is worth knowing about a device besides its state: its addresses,
+/// and until when it may connect if that is limited.
+pub fn device_facts(device: &DeviceInfo) -> String {
+    let mut facts = device.addresses.join(", ");
+
+    if let Some(expiry) = device.expires.filter(|_| !device.expired) {
+        if !facts.is_empty() {
+            facts.push_str(" · ");
+        }
+
+        facts.push_str(&format!("until {}", moment(expiry)));
+    }
+
+    facts
+}
+
 /// A device's state in words.
 pub fn device_line(device: &DeviceInfo) -> Notice {
+    if device.expired {
+        return Notice::new(Tone::Idle, "Its time is up");
+    }
+
     match (device.connected, device.seconds_since_received) {
         (true, _) => Notice::new(Tone::Good, "Connected"),
         (false, Some(seconds)) => Notice::new(Tone::Idle, format!("Last heard {}", ago(seconds))),

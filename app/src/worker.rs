@@ -104,12 +104,14 @@ fn as_request(action: &Action) -> Request {
             server,
             device,
             full_tunnel,
+            expires_in,
         } => Request::Invite {
             server: server.clone(),
             device: device.clone(),
             full_tunnel: *full_tunnel,
             dns: Vec::new(),
             kill_switch: false,
+            expires_in: *expires_in,
         },
         Action::Revoke { server, device } => Request::Revoke {
             server: server.clone(),
