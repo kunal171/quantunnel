@@ -4,6 +4,29 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.25.0
+
+### Added
+
+- The desktop application as an RPM package, `quantunnel-app-<version>-1.<arch>.rpm`, for a
+  current Fedora and for RHEL 10 and its relatives. It holds the window, the icon in the
+  panel and their desktop entries, and requires the `quantunnel` package at the same version.
+  It asks for the C library it was built against (glibc 2.35), so an older system refuses it
+  with the reason instead of installing a program that cannot start.
+- The one-line installer adds the application on an RPM system that has a desktop and a C
+  library new enough, and installs the command alone on the others, as before.
+  `--command-only` still leaves the application out everywhere.
+- `scripts/app-rpm-check.sh` installs both packages in a Fedora container and checks the
+  files, the autostart file kept through an upgrade, and removal, and checks the refusal on
+  AlmaLinux 8. CI and the release run it.
+
+### Changed
+
+- A release has 22 files: the application's RPM for each processor family, each with its
+  checksum, beside the 18 there were.
+- `scripts/get-check.sh` takes the application's RPM as a fourth argument, and also runs on
+  Fedora with and without a desktop.
+
 ## 0.24.0
 
 ### Added

@@ -47,7 +47,7 @@ The first line installs Quantunnel, choosing the package for the system
 whose traffic all goes through it. `--open-firewall` opens the machine's own firewall for the
 server; at a cloud provider, allow UDP port 51820 in their console too
 ([how](https://kunal171.github.io/quantunnel/guide/server.html)). The server can be any Linux:
-there is a `.deb`, an `.rpm`, and a statically linked command. If a device cannot connect,
+there is a `.deb`, an `.rpm` (and one of the desktop application), and a statically linked command. If a device cannot connect,
 `sudo quantunnel server doctor office` says why.
 
 Send `laptop.invite` to the device over a channel you trust; it contains the device's private
@@ -74,7 +74,7 @@ with the unit in [`packaging/systemd/`](packaging/systemd/).
 ## Use it as a library
 
 ```toml
-quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.24.0", default-features = false }
+quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.25.0", default-features = false }
 ```
 
 | Level | You provide | Guide |
