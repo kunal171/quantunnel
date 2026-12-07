@@ -47,7 +47,7 @@ impl Transport for Scripted {
             Request::Revoke { server, .. } if *self.serves.lock().unwrap() => Response::Done {
                 network: Some(server.clone()),
             },
-            Request::Status => Response::Status {
+            Request::Status { network: None } => Response::Status {
                 network: None,
                 report: Some(Box::new(report(10, 20, None))),
             },

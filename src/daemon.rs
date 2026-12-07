@@ -99,16 +99,26 @@ const MAX_REPORT_LENGTH: u64 = 16 * 1024 * 1024;
 pub enum Request {
     /// List the networks this device has joined, with their states.
     Networks,
-    /// Describe the connected network in full.
-    Status,
+    /// Describe a connected network in full: the one named, or the first
+    /// by name when none is.
+    Status {
+        /// The network's name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<String>,
+    },
     /// Connect to a network. Connecting to the one that is already
     /// connected succeeds; any other is refused until `Disconnect`.
     Connect {
         /// The network's name.
         network: String,
     },
-    /// Disconnect from whatever is connected. Succeeds when nothing is.
-    Disconnect,
+    /// Disconnect the network named, or every connected network when
+    /// none is. Succeeds when nothing is connected.
+    Disconnect {
+        /// The network's name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<String>,
+    },
     /// Join a network from the text of an invite.
     Join {
         /// The contents of an invite file. It holds a private key.
@@ -158,9 +168,11 @@ impl fmt::Debug for Request {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Networks => formatter.write_str("Networks"),
-            Self::Status => formatter.write_str("Status"),
+            Self::Status { network } => write!(formatter, "Status {{ network: {network:?} }}"),
             Self::Connect { network } => write!(formatter, "Connect {{ network: {network:?} }}"),
-            Self::Disconnect => formatter.write_str("Disconnect"),
+            Self::Disconnect { network } => {
+                write!(formatter, "Disconnect {{ network: {network:?} }}")
+            }
             Self::Join { .. } => formatter.write_str("Join { invite: <hidden> }"),
             Self::Leave { network } => write!(formatter, "Leave {{ network: {network:?} }}"),
             Self::Servers => formatter.write_str("Servers"),
@@ -870,9 +882,9 @@ impl Manager {
             Request::Networks => Ok(Response::Networks {
                 networks: self.networks().await,
             }),
-            Request::Status => Ok(self.status().await),
+            Request::Status { .. } => Ok(self.status().await),
             Request::Connect { network } => self.connect(&network).await,
-            Request::Disconnect => {
+            Request::Disconnect { .. } => {
                 // Forgotten first: whatever stopping the tunnel reports,
                 // the person no longer wants it back.
                 self.remember(None);

@@ -367,10 +367,13 @@ async fn one_network_connects_at_a_time_and_disconnects_cleanly() {
     assert_eq!(tunnels.launched(), 1);
     assert!(refusal(manager.handle(connect("home")).await).contains("office is connected"));
 
-    assert_eq!(manager.handle(Request::Disconnect).await, done("office"));
+    assert_eq!(
+        manager.handle(Request::Disconnect { network: None }).await,
+        done("office")
+    );
     assert_eq!(manager.active(), None);
     assert_eq!(
-        manager.handle(Request::Disconnect).await,
+        manager.handle(Request::Disconnect { network: None }).await,
         Response::Done { network: None }
     );
 
@@ -455,7 +458,7 @@ async fn a_tunnel_that_dies_later_is_noticed() {
     let Response::Status {
         network: Some(network),
         report: None,
-    } = manager.handle(Request::Status).await
+    } = manager.handle(Request::Status { network: None }).await
     else {
         panic!("expected the network that is being reconnected");
     };
@@ -484,7 +487,9 @@ async fn the_state_comes_from_what_the_tunnel_reports() {
             [("office".to_owned(), expected)]
         );
 
-        let Response::Status { network, report } = manager.handle(Request::Status).await else {
+        let Response::Status { network, report } =
+            manager.handle(Request::Status { network: None }).await
+        else {
             panic!("expected a status");
         };
 
@@ -507,7 +512,7 @@ async fn leaving_needs_a_disconnect_first_and_then_removes_the_network() {
     manager.handle(connect("office")).await;
 
     assert!(refusal(manager.handle(leave()).await).contains("disconnect it before"));
-    manager.handle(Request::Disconnect).await;
+    manager.handle(Request::Disconnect { network: None }).await;
     assert_eq!(manager.handle(leave()).await, done("office"));
     assert!(networks(&mut manager).await.is_empty());
     assert!(!directory.networks().join("office.key").exists());
@@ -763,7 +768,13 @@ fn a_group_is_a_number_or_a_name() {
 fn nobody_is_listening_is_an_error_not_a_response() {
     let directory = TempDir::new();
 
-    assert!(request(&directory.0.join("absent.sock"), &Request::Status).is_err());
+    assert!(
+        request(
+            &directory.0.join("absent.sock"),
+            &Request::Status { network: None }
+        )
+        .is_err()
+    );
 }
 
 /// A manager that remembers in the test's directory, as a restart would
@@ -794,7 +805,10 @@ async fn a_connection_is_restored_after_a_restart_until_it_is_disconnected() {
     assert_eq!(tunnels.launched(), 2);
 
     // Disconnecting is the person's wish, and it holds across restarts.
-    assert_eq!(second.handle(Request::Disconnect).await, done("office"));
+    assert_eq!(
+        second.handle(Request::Disconnect { network: None }).await,
+        done("office")
+    );
     drop(second);
 
     let mut third = remembering(&directory, &tunnels);
@@ -855,7 +869,7 @@ async fn what_cannot_be_restored_is_reported_and_never_stops_the_start() {
     let mut third = remembering(&directory, &tunnels);
 
     assert_eq!(third.restore().await.as_deref(), Some("office"));
-    third.handle(Request::Disconnect).await;
+    third.handle(Request::Disconnect { network: None }).await;
 
     // A record that is rubbish, or names something that is not a network,
     // is ignored.
@@ -1043,7 +1057,10 @@ async fn disconnecting_ends_the_attempts() {
     assert_eq!(manager.retrying(), Some("office"));
 
     // The same answer as for a tunnel that was running.
-    assert_eq!(manager.handle(Request::Disconnect).await, done("office"));
+    assert_eq!(
+        manager.handle(Request::Disconnect { network: None }).await,
+        done("office")
+    );
     assert_eq!(manager.retrying(), None);
     assert_eq!(
         states(&mut manager).await,
@@ -1060,7 +1077,7 @@ async fn disconnecting_ends_the_attempts() {
     assert!(waited.is_err(), "the manager still had something to do");
     assert_eq!(tunnels.launched(), 1);
     assert_eq!(
-        manager.handle(Request::Disconnect).await,
+        manager.handle(Request::Disconnect { network: None }).await,
         Response::Done { network: None }
     );
 }
@@ -1218,7 +1235,10 @@ async fn what_a_failed_tunnel_left_is_undone_once_it_is_no_longer_wanted() {
 
     // A connection that works and is ended on request leaves nothing.
     manager.handle(connect("office")).await;
-    assert_eq!(manager.handle(Request::Disconnect).await, done("office"));
+    assert_eq!(
+        manager.handle(Request::Disconnect { network: None }).await,
+        done("office")
+    );
     assert_eq!(released(), 0);
 
     // While the manager tries again, the host stays closed.
@@ -1232,7 +1252,10 @@ async fn what_a_failed_tunnel_left_is_undone_once_it_is_no_longer_wanted() {
     assert_eq!(released(), 0);
 
     // Until the person disconnects.
-    assert_eq!(manager.handle(Request::Disconnect).await, done("office"));
+    assert_eq!(
+        manager.handle(Request::Disconnect { network: None }).await,
+        done("office")
+    );
     assert_eq!(released(), 1);
 
     // A connection that was asked for and never started is not wanted

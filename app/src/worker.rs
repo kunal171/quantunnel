@@ -93,7 +93,7 @@ fn as_request(action: &Action) -> Request {
         Action::Connect(network) => Request::Connect {
             network: network.clone(),
         },
-        Action::Disconnect => Request::Disconnect,
+        Action::Disconnect => Request::Disconnect { network: None },
         Action::Join(invite) => Request::Join {
             invite: invite.clone(),
         },
@@ -138,7 +138,7 @@ pub fn poll(transport: &impl Transport) -> Result<Snapshot, Daemon> {
 
     // The report is only worth another round trip while something runs.
     let report = if networks.iter().any(|network| is_running(network.state)) {
-        match ask(transport, &Request::Status)? {
+        match ask(transport, &Request::Status { network: None })? {
             Response::Status { report, .. } => report.map(|report| *report),
             other => return Err(unexpected(other)),
         }

@@ -1579,9 +1579,11 @@ fn net(socket: &Path, action: &NetAction) -> Result<(), RunError> {
 
             Ok(())
         }
-        NetAction::Status { json: true } => print_json(&ask(socket, &Request::Status)?),
+        NetAction::Status { json: true } => {
+            print_json(&ask(socket, &Request::Status { network: None })?)
+        }
         NetAction::Status { json: false } => {
-            match ask(socket, &Request::Status)? {
+            match ask(socket, &Request::Status { network: None })? {
                 Response::Status {
                     network: Some(network),
                     report,
@@ -1599,7 +1601,7 @@ fn net(socket: &Path, action: &NetAction) -> Result<(), RunError> {
         }
         NetAction::Connect { network, no_wait } => net_connect(socket, network, !no_wait),
         NetAction::Disconnect => {
-            match ask(socket, &Request::Disconnect)? {
+            match ask(socket, &Request::Disconnect { network: None })? {
                 Response::Done {
                     network: Some(network),
                 } => println!("disconnected from {network}"),

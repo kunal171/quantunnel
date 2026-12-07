@@ -293,7 +293,7 @@ async fn answer(stream: &mut UnixStream, manager: &mut Manager) -> io::Result<()
             Ok(request) => {
                 if !matches!(
                     request,
-                    Request::Networks | Request::Status | Request::Servers
+                    Request::Networks | Request::Status { .. } | Request::Servers
                 ) {
                     let user = match stream.peer_cred() {
                         Ok(credentials) => credentials.uid().to_string(),

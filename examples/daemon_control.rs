@@ -61,8 +61,8 @@ fn application(socket: &Path, invite: String) -> Result<(), Box<dyn Error + Send
         },
     )?;
     ask(socket, Request::Networks)?;
-    ask(socket, Request::Status)?;
-    ask(socket, Request::Disconnect)?;
+    ask(socket, Request::Status { network: None })?;
+    ask(socket, Request::Disconnect { network: None })?;
     ask(
         socket,
         Request::Leave {
