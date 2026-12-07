@@ -8,7 +8,7 @@ use quantunnel::runtime::status::{PeerReport, TrafficReport};
 
 use super::{
     Action, Daemon, LIFETIMES, Model, Snapshot, Tone, Update, ago, bytes, device_facts,
-    device_line, moment, server_line, state_line,
+    device_line, is_running, moment, server_line, state_line,
 };
 
 pub(crate) fn network(name: &str, state: NetworkState) -> NetworkInfo {
@@ -47,12 +47,37 @@ pub(crate) fn report(sent: u64, received: u64, heard: Option<u64>) -> StatusRepo
     }
 }
 
+/// A look at a daemon with `networks`, where every running one's tunnel
+/// reports `report`.
 pub(crate) fn polled(networks: Vec<NetworkInfo>, report: Option<StatusReport>) -> Update {
+    let reports = networks
+        .iter()
+        .filter(|network| is_running(network.state))
+        .filter_map(|network| Some((network.name.clone(), report.clone()?)))
+        .collect();
+
     Update::Polled(Ok(Snapshot {
         networks,
-        report,
+        reports,
         ..Snapshot::default()
     }))
+}
+
+/// A look at a daemon with `networks`, where the tunnels named in
+/// `reports` report what is given for them.
+pub(crate) fn polled_each(networks: Vec<NetworkInfo>, reports: &[(&str, StatusReport)]) -> Update {
+    Update::Polled(Ok(Snapshot {
+        networks,
+        reports: reports
+            .iter()
+            .map(|(name, report)| ((*name).to_owned(), report.clone()))
+            .collect(),
+        ..Snapshot::default()
+    }))
+}
+
+fn disconnect(name: &str) -> Action {
+    Action::Disconnect(name.to_owned())
 }
 
 pub(crate) fn invite_text() -> String {
@@ -249,7 +274,7 @@ fn what_was_known_is_forgotten_when_the_daemon_goes_away() {
     model.apply(Update::Polled(Err(Daemon::NotRunning)));
 
     assert!(model.networks().is_empty());
-    assert_eq!(model.running(), None);
+    assert!(model.running().is_empty());
 
     // And it comes back by itself.
     model.apply(polled(
@@ -304,7 +329,7 @@ fn the_detail_line_reports_traffic_and_what_a_kill_switch_is_doing() {
     );
     assert_eq!(
         model.button(&restarting),
-        Some(("Cancel", Action::Disconnect))
+        Some(("Cancel", disconnect("office")))
     );
 
     restarting.kill_switch = false;
@@ -336,45 +361,213 @@ fn each_network_has_the_button_its_state_calls_for() {
     );
     assert_eq!(
         button(NetworkState::Connected),
-        Some(("Disconnect", Action::Disconnect))
+        Some(("Disconnect", disconnect("office")))
     );
     assert_eq!(
         button(NetworkState::Connecting),
-        Some(("Cancel", Action::Disconnect))
+        Some(("Cancel", disconnect("office")))
     );
     assert_eq!(
         button(NetworkState::Reconnecting),
-        Some(("Cancel", Action::Disconnect))
+        Some(("Cancel", disconnect("office")))
     );
     assert_eq!(button(NetworkState::Invalid), None);
 }
 
 #[test]
-fn only_the_running_network_can_be_acted_on_and_only_one_request_at_a_time() {
+fn any_network_can_be_acted_on_but_only_one_request_at_a_time() {
     let mut model = Model::new();
     let home = network("home", NetworkState::Disconnected);
     let office = network("office", NetworkState::Connected);
 
     model.apply(polled(vec![home.clone(), office.clone()], None));
 
-    assert!(model.button_enabled(&office));
     assert!(
-        !model.button_enabled(&home),
-        "a second network would be refused"
+        model.button_enabled(),
+        "whether home may run beside office is for the service to say"
+    );
+    assert_eq!(
+        model.button(&home),
+        Some(("Connect", Action::Connect("home".to_owned())))
     );
 
-    assert_eq!(model.start(Action::Disconnect), Some(Action::Disconnect));
-    assert_eq!(model.headline().text, "Disconnecting…");
-    assert!(!model.button_enabled(&office));
+    assert_eq!(
+        model.start(disconnect("office")),
+        Some(disconnect("office"))
+    );
+    assert_eq!(model.headline().text, "Disconnecting from office…");
+    assert!(!model.button_enabled());
     assert_eq!(model.start(Action::Connect("home".to_owned())), None);
 
     // An answer to something else does not end the wait.
     model.apply(Update::Finished(Action::Leave("x".to_owned()), done()));
     assert!(model.busy().is_some());
+    model.apply(Update::Finished(disconnect("home"), done()));
+    assert!(model.busy().is_some());
 
-    model.apply(Update::Finished(Action::Disconnect, done()));
+    model.apply(Update::Finished(disconnect("office"), done()));
     assert_eq!(model.busy(), None);
     assert_eq!(model.message(), None);
+}
+
+#[test]
+fn two_connected_networks_are_both_named_and_each_has_its_own_traffic_and_button() {
+    let mut model = Model::new();
+    let mut home = network("home", NetworkState::Connected);
+
+    home.full_tunnel = false;
+
+    let mut office = home.clone();
+
+    office.name = "office".to_owned();
+
+    model.apply(polled_each(
+        vec![home.clone(), office.clone()],
+        &[
+            ("home", report(1024, 2048, Some(0))),
+            ("office", report(3 * 1024, 4 * 1024, Some(0))),
+        ],
+    ));
+
+    let headline = model.headline();
+
+    assert_eq!(headline.text, "Connected to home and office");
+    assert_eq!(headline.tone, Tone::Good);
+    assert_eq!(
+        model.running(),
+        [&home, &office],
+        "in the order they are listed"
+    );
+    assert_eq!(model.detail(), None, "no one line is true of both");
+    assert_eq!(
+        model.network_detail(&home).unwrap(),
+        "1.0 KiB sent, 2.0 KiB received"
+    );
+    assert_eq!(
+        model.network_detail(&office).unwrap(),
+        "3.0 KiB sent, 4.0 KiB received"
+    );
+    assert_eq!(
+        model.button(&home),
+        Some(("Disconnect", disconnect("home")))
+    );
+    assert_eq!(
+        model.button(&office),
+        Some(("Disconnect", disconnect("office")))
+    );
+
+    // Beyond two, names would crowd the line.
+    let mut lab = home.clone();
+
+    lab.name = "lab".to_owned();
+    model.apply(polled(vec![home, lab, office], None));
+    assert_eq!(model.headline().text, "Connected to 3 networks");
+}
+
+#[test]
+fn a_network_on_its_way_is_the_headline_while_another_is_connected() {
+    let mut model = Model::new();
+    let office = network("office", NetworkState::Connected);
+
+    for (state, text, detail) in [
+        (
+            NetworkState::Connecting,
+            "Connecting to home…",
+            "Waiting for the server to answer. Traffic is blocked until it does.",
+        ),
+        (
+            NetworkState::Reconnecting,
+            "Reconnecting to home…",
+            "The server has stopped answering. Traffic is blocked until it answers.",
+        ),
+    ] {
+        let home = network("home", state);
+
+        model.apply(polled_each(
+            vec![home.clone(), office.clone()],
+            &[("office", report(10, 20, Some(0)))],
+        ));
+
+        let headline = model.headline();
+
+        assert_eq!(headline.text, text);
+        assert_eq!(headline.tone, Tone::Busy);
+        assert_eq!(model.detail(), None);
+        assert_eq!(model.network_detail(&home).unwrap(), detail);
+        assert_eq!(
+            model.network_detail(&office).unwrap(),
+            "10 B sent, 20 B received. All traffic goes through this network."
+        );
+        assert_eq!(model.button(&home), Some(("Cancel", disconnect("home"))));
+    }
+
+    // Of two on their way the first by name is named, however they are
+    // listed.
+    model.apply(polled(
+        vec![
+            network("office", NetworkState::Reconnecting),
+            network("home", NetworkState::Connecting),
+        ],
+        None,
+    ));
+    assert_eq!(model.headline().text, "Connecting to home…");
+}
+
+#[test]
+fn a_network_that_is_not_running_has_nothing_under_its_state() {
+    let mut model = Model::new();
+    let networks: Vec<_> = [
+        NetworkState::Disconnected,
+        NetworkState::Failed,
+        NetworkState::Invalid,
+    ]
+    .into_iter()
+    .map(|state| network("office", state))
+    .collect();
+
+    model.apply(polled(networks.clone(), None));
+
+    for network in &networks {
+        assert_eq!(model.network_detail(network), None);
+    }
+
+    // A connected one whose tunnel has not reported yet has nothing either.
+    assert_eq!(
+        model.network_detail(&network("office", NetworkState::Connected)),
+        None
+    );
+}
+
+#[test]
+fn the_service_s_refusal_of_a_second_network_is_shown_in_its_words() {
+    let mut model = Model::new();
+    let refusal = "office is connected and takes all of this device's traffic; disconnect it \
+                   before connecting home";
+
+    model.apply(polled(
+        vec![
+            network("home", NetworkState::Disconnected),
+            network("office", NetworkState::Connected),
+        ],
+        None,
+    ));
+
+    let connect = model.start(Action::Connect("home".to_owned())).unwrap();
+
+    assert_eq!(model.headline().text, "Connecting to home…");
+    model.apply(Update::Finished(
+        connect,
+        Ok(Response::Error {
+            message: refusal.to_owned(),
+        }),
+    ));
+
+    let message = model.message().unwrap();
+
+    assert_eq!(message.tone, Tone::Bad);
+    assert_eq!(message.text, refusal);
+    assert_eq!(model.headline().text, "Connected to office");
+    assert!(model.button_enabled(), "it can be tried again");
 }
 
 #[test]
@@ -402,12 +595,12 @@ fn a_refusal_is_shown_until_dismissed_or_the_next_request() {
     assert_eq!(model.message(), None);
 
     model.apply(Update::Finished(
-        Action::Disconnect,
+        disconnect("office"),
         Ok(Response::Error {
             message: "again".to_owned(),
         }),
     ));
-    model.start(Action::Disconnect);
+    model.start(disconnect("office"));
     assert_eq!(model.message(), None);
 }
 
@@ -416,9 +609,9 @@ fn losing_the_daemon_during_a_request_ends_the_wait() {
     let mut model = Model::new();
 
     model.apply(polled(Vec::new(), None));
-    model.start(Action::Disconnect);
+    model.start(disconnect("office"));
     model.apply(Update::Finished(
-        Action::Disconnect,
+        disconnect("office"),
         Err(Daemon::NotRunning),
     ));
 

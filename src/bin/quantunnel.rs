@@ -230,13 +230,18 @@ enum NetAction {
         #[arg(long)]
         json: bool,
     },
-    /// Show the connected network in full.
+    /// Show a connected network in full.
     Status {
+        /// The network's name. Without it, the first connected network by
+        /// name is shown.
+        network: Option<String>,
         /// Print the daemon's answer as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Connect to a network and wait until it carries traffic.
+    /// Connect to a network and wait until it carries traffic. Other
+    /// networks stay connected; one that takes all of this device's
+    /// traffic must be the only one.
     Connect {
         /// The network's name, as `quantunnel net list` shows it.
         network: String,
@@ -244,8 +249,12 @@ enum NetAction {
         #[arg(long)]
         no_wait: bool,
     },
-    /// Disconnect from the connected network.
-    Disconnect,
+    /// Disconnect from a network, or from every connected network.
+    Disconnect {
+        /// The network's name. Without it, every connected network is
+        /// disconnected.
+        network: Option<String>,
+    },
     /// Join a network from an invite file.
     Join {
         /// The invite file written by `quantunnel invite`.
@@ -1555,13 +1564,65 @@ fn net_connect(socket: &Path, network: &str, wait: bool) -> Result<(), RunError>
         if started.elapsed() >= CONNECT_WAIT {
             println!(
                 "{network} is still connecting: its server has not answered yet. It keeps \
-                 trying; `quantunnel net status` shows where it is."
+                 trying; `quantunnel net status {network}` shows where it is."
             );
 
             return Ok(());
         }
 
         std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Disconnects one network, or all of them when none is named.
+fn net_disconnect(socket: &Path, wanted: Option<&str>) -> Result<(), RunError> {
+    // The answer names a network only when exactly one was disconnected,
+    // so which ones were running is asked first.
+    let running = match wanted {
+        Some(_) => Vec::new(),
+        None => networks(socket)?
+            .into_iter()
+            .filter(|network| {
+                !matches!(
+                    network.state,
+                    NetworkState::Disconnected | NetworkState::Invalid
+                )
+            })
+            .map(|network| network.name)
+            .collect(),
+    };
+
+    let answer = ask(
+        socket,
+        &Request::Disconnect {
+            network: wanted.map(str::to_owned),
+        },
+    )?;
+
+    match (answer, wanted) {
+        (
+            Response::Done {
+                network: Some(network),
+            },
+            _,
+        ) => println!("disconnected from {network}"),
+        (_, Some(wanted)) => println!("{wanted} is not connected"),
+        (_, None) => match listed(&running) {
+            Some(names) => println!("disconnected from {names}"),
+            None => println!("not connected"),
+        },
+    }
+
+    Ok(())
+}
+
+/// Names as a person would list them: "home", "home and office",
+/// "home, lab and office". `None` when there are none.
+fn listed(names: &[String]) -> Option<String> {
+    match names {
+        [] => None,
+        [one] => Some(one.clone()),
+        [first @ .., last] => Some(format!("{} and {last}", first.join(", "))),
     }
 }
 
@@ -1579,35 +1640,48 @@ fn net(socket: &Path, action: &NetAction) -> Result<(), RunError> {
 
             Ok(())
         }
-        NetAction::Status { json: true } => print_json(&ask(socket, &Request::Status)?),
-        NetAction::Status { json: false } => {
-            match ask(socket, &Request::Status)? {
-                Response::Status {
-                    network: Some(network),
-                    report,
-                } => {
+        NetAction::Status {
+            network,
+            json: true,
+        } => print_json(&ask(
+            socket,
+            &Request::Status {
+                network: network.clone(),
+            },
+        )?),
+        NetAction::Status {
+            network: wanted,
+            json: false,
+        } => {
+            let answer = ask(
+                socket,
+                &Request::Status {
+                    network: wanted.clone(),
+                },
+            )?;
+
+            match (answer, wanted) {
+                (
+                    Response::Status {
+                        network: Some(network),
+                        report,
+                    },
+                    _,
+                ) => {
                     print_network(&network);
 
                     if let Some(report) = report {
                         print!("{report}");
                     }
                 }
-                _ => println!("not connected"),
+                (_, Some(wanted)) => println!("{wanted} is not connected"),
+                (_, None) => println!("not connected"),
             }
 
             Ok(())
         }
         NetAction::Connect { network, no_wait } => net_connect(socket, network, !no_wait),
-        NetAction::Disconnect => {
-            match ask(socket, &Request::Disconnect)? {
-                Response::Done {
-                    network: Some(network),
-                } => println!("disconnected from {network}"),
-                _ => println!("not connected"),
-            }
-
-            Ok(())
-        }
+        NetAction::Disconnect { network } => net_disconnect(socket, network.as_deref()),
         NetAction::Join { invite } => {
             // Parsed here first, so a wrong file is reported before
             // anything is sent, and the daemon gets the canonical text.

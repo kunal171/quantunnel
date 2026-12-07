@@ -165,7 +165,7 @@ fn the_application_follows_a_network_from_invite_to_removal() {
 
     perform(&mut model, &worker, connect);
     settle(&mut model, &worker, "the network is running", |model| {
-        model.running().is_some()
+        !model.running().is_empty()
     });
     // A pretend tunnel never finishes a handshake.
     assert_eq!(model.headline().text, "Connecting to office…");
@@ -174,7 +174,7 @@ fn the_application_follows_a_network_from_invite_to_removal() {
         "Waiting for the server to answer. Traffic is blocked until it does."
     );
 
-    let running = model.running().unwrap().clone();
+    let running = model.running()[0].clone();
     let (label, cancel) = model.button(&running).unwrap();
 
     assert_eq!(label, "Cancel");
@@ -183,7 +183,7 @@ fn the_application_follows_a_network_from_invite_to_removal() {
 
     perform(&mut model, &worker, cancel);
     settle(&mut model, &worker, "nothing is running", |model| {
-        model.running().is_none()
+        model.running().is_empty()
     });
     assert_eq!(model.headline().text, "Not connected");
 

@@ -35,6 +35,7 @@ PORT=51820
 
 WORK="$(mktemp -d)"
 SERVER_PID=
+SECOND_SERVER_PID=
 CLIENT_CONFIG="$WORK/client.toml"
 CLIENT_PID=
 NOTIFY_PID=
@@ -46,6 +47,7 @@ CHECKS=0
 cleanup() {
     [ -z "$CLIENT_PID" ] || kill -KILL "$CLIENT_PID" 2>/dev/null || true
     [ -z "$SERVER_PID" ] || kill -KILL "$SERVER_PID" 2>/dev/null || true
+    [ -z "$SECOND_SERVER_PID" ] || kill -KILL "$SECOND_SERVER_PID" 2>/dev/null || true
     [ -z "$NOTIFY_PID" ] || kill -KILL "$NOTIFY_PID" 2>/dev/null || true
     [ -z "$DAEMON_PID" ] || kill -KILL "$DAEMON_PID" 2>/dev/null || true
     rm -rf "$WORK"
@@ -1165,5 +1167,132 @@ kill -TERM "$SERVER_PID"
 wait_for_exit "$SERVER_PID"
 wait "$SERVER_PID" || fail "the managed server did not stop cleanly"
 SERVER_PID=
+
+# --- several networks at once ------------------------------------------------
+
+# Two servers with networks of their own, and one device that is on both
+# at the same time through the daemon. A third network would take all of
+# the device's traffic, and has to wait until the others are disconnected.
+ALPHA_PORT=51831
+BETA_PORT=51832
+ALPHA_INNER=10.220.1.1
+BETA_INNER=10.220.2.1
+for one in "alpha qta $ALPHA_INNER $ALPHA_PORT" "beta qtb $BETA_INNER $BETA_PORT"; do
+    read -r name interface inner port <<<"$one"
+    "$BINARY" keygen "$WORK/$name-server.key" "$WORK/$name-server.pub" >/dev/null
+    cat >"$WORK/$name-server.toml" <<EOF
+[interface]
+role        = "server"
+name        = "$interface"
+address     = "$inner/24"
+private_key = "$name-server.key"
+listen      = "$SERVER_OUTER:$port"
+status_socket = "$WORK/$name-server.sock"
+EOF
+    "$BINARY" invite "$WORK/$name-server.toml" "$name-pad" --network "$name" \
+        --output "$WORK/$name.invite" >/dev/null || fail "could not invite a device to $name"
+done
+"$BINARY" invite "$WORK/alpha-server.toml" everything --network gamma --full-tunnel \
+    --output "$WORK/gamma.invite" >/dev/null || fail "could not invite the full-tunnel device"
+
+nsenter --net="/run/netns/$SERVER_NS" "$BINARY" up "$WORK/alpha-server.toml" \
+    >"$WORK/alpha-server.log" 2>&1 &
+SERVER_PID=$!
+nsenter --net="/run/netns/$SERVER_NS" "$BINARY" up "$WORK/beta-server.toml" \
+    >"$WORK/beta-server.log" 2>&1 &
+SECOND_SERVER_PID=$!
+for _ in $(seq 1 40); do
+    [ -S "$WORK/alpha-server.sock" ] && [ -S "$WORK/beta-server.sock" ] && break
+    sleep 0.25
+done
+[ -S "$WORK/beta-server.sock" ] || fail "the two servers did not start"
+
+DAEMON_SOCK="$WORK/several-run/control.sock"
+start_several() {
+    nsenter --net="/run/netns/$CLIENT_NS" \
+        "$BINARY" daemon --dir "$WORK/several-networks" --socket "$DAEMON_SOCK" \
+        --state "$WORK/several-state/daemon.json" \
+        >>"$WORK/several-daemon.log" 2>&1 &
+    DAEMON_PID=$!
+    for _ in $(seq 1 40); do
+        [ -S "$DAEMON_SOCK" ] && return
+        sleep 0.05
+    done
+    fail "the daemon for several networks did not open its socket"
+}
+
+start_several
+for name in alpha beta gamma; do
+    net join "$WORK/$name.invite" >/dev/null || fail "could not join $name"
+done
+
+net_says "^connected to alpha$" "the first of two networks connects" connect alpha
+net_says "^connected to beta$" "a second network connects beside it" connect beta
+reaches "the first network's server answers" "$ALPHA_INNER"
+reaches "and so does the second's, at the same time" "$BETA_INNER"
+client ip link show qtun0 >/dev/null 2>&1 || fail "the first network has no interface"
+client ip link show qtun1 >/dev/null 2>&1 ||
+    fail "the second network did not get an interface of its own"
+pass "each network has an interface of its own"
+
+printed="$(net list)"
+[[ "$printed" =~ alpha\ +connected\  ]] && [[ "$printed" =~ beta\ +connected\  ]] ||
+    fail "the daemon does not list both networks as connected:
+$printed"
+pass "the daemon lists both as connected"
+net_says "^peer       server .*, established at $SERVER_OUTER:$BETA_PORT$" \
+    "net status describes the network it is asked about" status beta
+net_says "^peer       server .*, established at $SERVER_OUTER:$ALPHA_PORT$" \
+    "and the other one" status alpha
+
+if printed="$(net connect gamma 2>&1)"; then
+    fail "a network that takes all traffic was connected beside others"
+fi
+[[ "$printed" == *"gamma takes all of this device's traffic and alpha is connected; disconnect it before connecting gamma"* ]] ||
+    fail "unexpected refusal: $printed"
+reaches "a refused network disturbs nothing" "$BETA_INNER"
+
+net_says "^disconnected from alpha$" "one network is disconnected by name" disconnect alpha
+blocked "its server is out of reach" "$ALPHA_INNER"
+reaches "and the other network carries on" "$BETA_INNER"
+
+# A restart is what a reboot does: what was connected comes back.
+net connect alpha >/dev/null || fail "alpha did not connect again"
+kill -TERM "$DAEMON_PID"
+wait_for_exit "$DAEMON_PID"
+wait "$DAEMON_PID" 2>/dev/null || true
+blocked "stopping the daemon disconnects every network" "$BETA_INNER"
+start_several
+net_becomes "^alpha  *connected " "a restarted daemon connects the first network again"
+net_becomes "^beta  *connected " "and the second"
+reaches "the first carries traffic after the restart" "$ALPHA_INNER"
+reaches "and so does the second" "$BETA_INNER"
+
+net_says "^disconnected from alpha and beta$" "net disconnect without a name stops them all" disconnect
+blocked "nothing flows to the first network" "$ALPHA_INNER"
+blocked "nor to the second" "$BETA_INNER"
+if client ip link show qtun0 >/dev/null 2>&1 || client ip link show qtun1 >/dev/null 2>&1; then
+    fail "an interface outlived its network"
+fi
+pass "no interface is left behind"
+
+net_says "^connected to gamma$" "alone, the network that takes all traffic connects" connect gamma
+if printed="$(net connect beta 2>&1)"; then
+    fail "a second network was connected beside one that takes all traffic"
+fi
+[[ "$printed" == *"gamma is connected and takes all of this device's traffic; disconnect it before connecting beta"* ]] ||
+    fail "unexpected refusal: $printed"
+pass "and keeps the others out, saying why"
+net_says "^disconnected from gamma$" "it disconnects like any other" disconnect gamma
+
+kill -TERM "$DAEMON_PID"
+wait_for_exit "$DAEMON_PID"
+wait "$DAEMON_PID" || fail "the daemon for several networks did not stop cleanly"
+DAEMON_PID=
+kill -TERM "$SERVER_PID" "$SECOND_SERVER_PID"
+wait_for_exit "$SERVER_PID"
+wait_for_exit "$SECOND_SERVER_PID"
+SERVER_PID=
+SECOND_SERVER_PID=
 
 echo "all $CHECKS checks passed"

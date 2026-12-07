@@ -115,15 +115,9 @@ fn network(ui: &mut egui::Ui, model: &mut Model, network: &NetworkInfo, outcome:
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some((label, action)) = model.button(network) {
-                    let enabled = model.button_enabled(network);
                     let button = ui
-                        .add_enabled(enabled, egui::Button::new(label))
-                        .on_disabled_hover_text(match model.running() {
-                            Some(running) if running.name != network.name => {
-                                format!("Disconnect {} first", running.name)
-                            }
-                            _ => "One moment…".to_owned(),
-                        });
+                        .add_enabled(model.button_enabled(), egui::Button::new(label))
+                        .on_disabled_hover_text("One moment…");
 
                     if button.clicked() {
                         outcome.actions.extend(model.start(action));
@@ -133,6 +127,14 @@ fn network(ui: &mut egui::Ui, model: &mut Model, network: &NetworkInfo, outcome:
         });
 
         notice(ui, &state_line(network));
+
+        // One running network's traffic is under the headline. Several
+        // cannot share that line, so each has its own here.
+        if model.running().len() > 1
+            && let Some(detail) = model.network_detail(network)
+        {
+            ui.label(detail);
+        }
 
         let mut facts = Vec::new();
 

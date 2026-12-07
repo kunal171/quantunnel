@@ -10,7 +10,10 @@ quantunnel invite <network or config-file> <name> [options]
 quantunnel join <invite-file> [--dir <directory>]
 quantunnel revoke <network or config-file> <name>
 quantunnel daemon [--dir <directory>] [--socket <path>] [--group <group>]
-quantunnel net list|status|connect|disconnect|join|leave
+quantunnel net list|join|leave
+quantunnel net connect <network>
+quantunnel net status [<network>] [--json]
+quantunnel net disconnect [<network>]
 quantunnel net servers|invite|revoke
 quantunnel check <config-file>
 quantunnel up <config-file>
@@ -29,7 +32,7 @@ quantunnel kill-switch off
 | `join` | Turns an invite into a device's configuration and keys, in `/etc/quantunnel` or `--dir` | write access to the directory |
 | `revoke` | Removes a device from a server's configuration, and reloads the server if it runs as a service | write access to the configuration |
 | `daemon` | Runs the service that connects this device's networks on request. See [The daemon](daemon.md). | yes |
-| `net …` | Asks the daemon to list, join, connect, disconnect, or leave networks, and to list this machine's servers and add or remove their devices. See [The daemon](daemon.md). | no: membership of the daemon's group |
+| `net …` | Asks the daemon to list, join, connect, disconnect, or leave networks, and to list this machine's servers and add or remove their devices. Several networks can be connected at once; `status` and `disconnect` take the name of one, and without a name `status` shows the first and `disconnect` disconnects them all. See [The daemon](daemon.md). | no: membership of the daemon's group |
 | `quantunnel-app` | A separate program: [the desktop application](app.md) | no |
 | `check` | Validates a configuration and every key file it names, and prints a summary | no |
 | `up` | Runs the tunnel until `SIGINT` or `SIGTERM`, then undoes every system change | yes |

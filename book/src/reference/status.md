@@ -34,8 +34,9 @@
 | A server's devices listed, added and removed through the daemon, without root | Done |
 | Devices added and removed by clicking, in the desktop application | Done |
 | A device for a limited time, which the server cuts off by itself | Done |
+| Several networks connected at once | Done |
 | A test between real machines | Next |
-| Other platforms, several networks connected at once | Later |
+| Other platforms | Later |
 
 How it is built, and the reasoning behind it, is in
 [architecture.md](https://github.com/kunal171/quantunnel/blob/master/docs/architecture.md).
