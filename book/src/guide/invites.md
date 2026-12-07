@@ -29,7 +29,8 @@ invite     laptop.invite (contains a private key: treat it like a password)
 
 What it does on the server:
 
-- picks the first free address in the tunnel network;
+- picks the first free address in the tunnel network, and the IPv6 address with the same
+  number when the server's tunnel [has IPv6](server.md#ipv6);
 - creates the device's identity;
 - writes the device's public key to `peers/laptop.pub` beside the configuration;
 - appends a `[[peer]]` block to the configuration file, leaving the rest of the file, comments

@@ -51,7 +51,8 @@ allowed_ips = ["0.0.0.0/0", "::/0"]
 full_tunnel = true
 ```
 
-Two routes, `::/1` and `8000::/1`, then send every IPv6 destination into the tunnel, as two
+An [invite](invites.md) with `--full-tunnel` from a server whose tunnel has IPv6 writes exactly
+this. Two routes, `::/1` and `8000::/1`, then send every IPv6 destination into the tunnel, as two
 routes do for IPv4. The server must have an IPv6 address in the tunnel and
 [pass traffic on](server.md#letting-clients-reach-each-other-and-the-internet), and it
 reaches the IPv6 internet only if its own machine does. `quantunnel check` says which it is:

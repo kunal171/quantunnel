@@ -70,8 +70,9 @@ allowed_ips = ["10.210.0.0/24", "fd00:210::/64"]
 - This is IPv6 between the hosts of the tunnel's network. For IPv6 to the internet, the
   device's `allowed_ips` names `::/0` and it runs a [full tunnel](full-tunnel.md#ipv6); the
   server, with `nat`, passes it on.
-- [Invites](invites.md) and `server setup` do not hand out IPv6 addresses yet: add the lines
-  above by hand.
+- [`server setup`](server.md#ipv6) and [invites](invites.md) write these lines themselves on
+  a machine that has IPv6 to the internet. By hand is for a server made before that, or one
+  that is to carry IPv6 between its own hosts only.
 
 ## Packet size
 

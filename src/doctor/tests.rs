@@ -1,8 +1,8 @@
 use std::net::IpAddr;
 
 use super::{
-    EndpointFacts, Finding, FirewallFacts, Level, ServerFacts, Service, examine, read_ufw_status,
-    worst,
+    EndpointFacts, Finding, FirewallFacts, Ipv6Facts, Level, ServerFacts, Service, examine,
+    read_ufw_status, worst,
 };
 use crate::runtime::StatusReport;
 use crate::runtime::status::{PeerReport, ServerReport, TrafficReport};
@@ -74,6 +74,7 @@ fn healthy() -> ServerFacts {
         report: Some(report(40, &[true])),
         forwarding: Some(true),
         translation: Some(true),
+        ipv6: None,
         firewalls: Vec::new(),
         privileged: true,
     }
@@ -419,6 +420,87 @@ fn where_devices_are_told_to_look_is_judged() {
         finding(&unsaid, "does not say where devices reach").level,
         Level::Note
     );
+}
+
+#[test]
+fn a_server_with_ipv6_is_judged_on_passing_ipv6_on_as_well() {
+    let working = Ipv6Facts {
+        forwarding: Some(true),
+        translation: Some(true),
+        public: true,
+    };
+    let with = |ipv6: Ipv6Facts| {
+        examine(&ServerFacts {
+            ipv6: Some(ipv6),
+            ..healthy()
+        })
+    };
+
+    // A server without an IPv6 address is not asked about any of it.
+    assert!(!says(&examine(&healthy()), "IPv6"));
+
+    let good = with(working);
+
+    assert_eq!(
+        finding(&good, "IPv6 traffic is passed on too").level,
+        Level::Good
+    );
+    assert_eq!(worst(&good), Level::Note);
+
+    let off = with(Ipv6Facts {
+        forwarding: Some(false),
+        ..working
+    });
+    let forwarding = finding(&off, "IPv6 forwarding is off");
+
+    assert_eq!(forwarding.level, Level::Problem);
+    assert_eq!(forwarding.advice, ["sudo systemctl restart quantunnel@vpn"]);
+    // IPv4 is judged on its own.
+    assert!(says(&off, "passed on to the internet under"));
+
+    let gone = with(Ipv6Facts {
+        translation: Some(false),
+        ..working
+    });
+
+    assert_eq!(
+        finding(&gone, "IPv6 address translation is gone").level,
+        Level::Problem
+    );
+
+    // A machine without IPv6 of its own is worth knowing, not wrong.
+    let nowhere = with(Ipv6Facts {
+        public: false,
+        ..working
+    });
+
+    assert_eq!(
+        finding(&nowhere, "no IPv6 to the internet").level,
+        Level::Note
+    );
+    assert_eq!(worst(&nowhere), Level::Note);
+
+    // What could not be asked is not judged.
+    let unknown = with(Ipv6Facts {
+        translation: None,
+        ..working
+    });
+
+    assert!(!says(&unknown, "IPv6"));
+
+    // A stopped server has turned all of it off itself.
+    let stopped = examine(&ServerFacts {
+        service: Service::Stopped,
+        report: None,
+        ipv6: Some(Ipv6Facts {
+            forwarding: Some(false),
+            translation: Some(false),
+            public: true,
+        }),
+        ..healthy()
+    });
+
+    assert!(!says(&stopped, "IPv6"));
 }
 
 #[test]

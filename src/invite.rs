@@ -25,7 +25,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::{error::Error, fmt};
@@ -37,15 +37,22 @@ use crate::config::{ClientConfig, Config, ConfigError, InterfaceConfig, RemoteSe
 use crate::crypto::identity::{
     PRIVATE_IDENTITY_LENGTH, PUBLIC_IDENTITY_LENGTH, PrivateIdentity, PublicIdentity,
 };
-use crate::net::cidr::{Ipv4Cidr, Ipv4Interface};
+use crate::net::cidr::{IpCidr, Ipv4Cidr, Ipv4Interface, Ipv6Cidr, Ipv6Interface};
 use crate::net::server_address::ServerAddress;
 use crate::runtime::key_files::{
     KeyFileError, load_private_identity, load_public_identity, write_identity,
     write_public_identity,
 };
 
-/// The invite format this version writes and reads.
-pub const INVITE_VERSION: u32 = 1;
+/// The newest invite format this version writes and reads: version 1 with
+/// an IPv6 address for the device and IPv6 networks.
+///
+/// An invite without IPv6 is still written as [`IPV4_INVITE_VERSION`], so
+/// that a device with an older program can use it.
+pub const INVITE_VERSION: u32 = 2;
+
+/// The invite format that carries IPv4 only, which every version reads.
+pub const IPV4_INVITE_VERSION: u32 = 1;
 
 /// Directory, beside a server's configuration, that holds the public keys of
 /// invited devices.
@@ -134,8 +141,9 @@ pub struct InviteOptions {
     /// files [`accept`] writes. Defaults to the configuration file's name
     /// without its extension.
     pub network: Option<String>,
-    /// Send all of the device's IPv4 traffic through the tunnel, not only
-    /// traffic for the tunnel network.
+    /// Send all of the device's traffic through the tunnel, not only
+    /// traffic for the tunnel network: IPv4, and IPv6 when the server's
+    /// tunnel has an IPv6 address.
     pub full_tunnel: bool,
     /// Resolvers for the device to use through the tunnel; needs
     /// `full_tunnel`.
@@ -152,11 +160,14 @@ pub struct Invite {
     pub name: String,
     /// The device's address inside the tunnel.
     pub address: Ipv4Interface,
+    /// The device's IPv6 address inside the tunnel, when the server's
+    /// tunnel has one.
+    pub address6: Option<Ipv6Interface>,
     /// Where the server is reached: an address, or a host name.
     pub endpoint: ServerAddress,
     /// Inner source networks the server may send from.
-    pub allowed_ips: Vec<Ipv4Cidr>,
-    /// Whether all IPv4 traffic goes through the tunnel.
+    pub allowed_ips: Vec<IpCidr>,
+    /// Whether all traffic goes through the tunnel.
     pub full_tunnel: bool,
     /// Resolvers used through the tunnel.
     pub dns: Vec<Ipv4Addr>,
@@ -175,6 +186,8 @@ struct RawInvite {
     network: String,
     name: String,
     address: String,
+    #[serde(default)]
+    address6: Option<String>,
     endpoint: String,
     allowed_ips: Vec<String>,
     #[serde(default)]
@@ -245,12 +258,32 @@ fn quoted_list<T: fmt::Display>(items: &[T]) -> String {
 }
 
 impl Invite {
+    /// The format this invite is written in: [`IPV4_INVITE_VERSION`] unless
+    /// it carries anything of IPv6.
+    pub fn version(&self) -> u32 {
+        let ipv6 = self.address6.is_some()
+            || self
+                .allowed_ips
+                .iter()
+                .any(|network| matches!(network, IpCidr::V6(_)));
+
+        if ipv6 {
+            INVITE_VERSION
+        } else {
+            IPV4_INVITE_VERSION
+        }
+    }
+
     /// The invite as the text of an invite file.
     ///
     /// The text contains the device's private identity. It erases itself
     /// when dropped; whatever it is written to does not.
     pub fn to_text(&self) -> Zeroizing<String> {
         let private = Zeroizing::new(hex(&*self.identity.to_bytes()));
+        let address6 = self
+            .address6
+            .map(|address6| format!("address6 = \"{address6}\"\n"))
+            .unwrap_or_default();
 
         Zeroizing::new(format!(
             "# Quantunnel invite for \"{name}\" to join \"{network}\".\n\
@@ -260,17 +293,18 @@ impl Invite {
              #\n\
              # On the device:  sudo quantunnel join <this file>\n\
              \n\
-             version = {INVITE_VERSION}\n\
+             version = {version}\n\
              network = \"{network}\"\n\
              name = \"{name}\"\n\
              address = \"{address}\"\n\
-             endpoint = \"{endpoint}\"\n\
+             {address6}endpoint = \"{endpoint}\"\n\
              allowed_ips = [{allowed_ips}]\n\
              full_tunnel = {full_tunnel}\n\
              dns = [{dns}]\n\
              kill_switch = {kill_switch}\n\
              server_public_key = \"{server}\"\n\
              private_key = \"{private}\"\n",
+            version = self.version(),
             name = self.name,
             network = self.network,
             address = self.address,
@@ -289,9 +323,10 @@ impl Invite {
         let mut raw: RawInvite = toml::from_str(text)
             .map_err(|error| InviteError::Format(error.message().to_owned()))?;
 
-        if raw.version != INVITE_VERSION {
+        if !(IPV4_INVITE_VERSION..=INVITE_VERSION).contains(&raw.version) {
             return Err(InviteError::Format(format!(
-                "it is version {}, and this program reads version {INVITE_VERSION}",
+                "it is version {}, and this program reads up to version {INVITE_VERSION}; \
+                 update Quantunnel on this device",
                 raw.version
             )));
         }
@@ -306,14 +341,21 @@ impl Invite {
         let mut private_bytes: Zeroizing<[u8; PRIVATE_IDENTITY_LENGTH]> =
             Zeroizing::new(unhex("private_key", &raw.private_key)?);
 
-        Ok(Self {
+        let address6 = raw
+            .address6
+            .as_deref()
+            .map(|text| parse_field("address6", text))
+            .transpose()?;
+        let allowed_ips: Vec<IpCidr> = raw
+            .allowed_ips
+            .iter()
+            .map(|text| parse_field("allowed_ips", text))
+            .collect::<Result<_, _>>()?;
+        let invite = Self {
             address: parse_field("address", &raw.address)?,
+            address6,
             endpoint: parse_field("endpoint", &raw.endpoint)?,
-            allowed_ips: raw
-                .allowed_ips
-                .iter()
-                .map(|text| parse_field("allowed_ips", text))
-                .collect::<Result<_, _>>()?,
+            allowed_ips,
             dns: raw
                 .dns
                 .iter()
@@ -325,7 +367,17 @@ impl Invite {
             kill_switch: raw.kill_switch,
             server,
             identity: PrivateIdentity::from_bytes(&mut private_bytes),
-        })
+        };
+
+        // What a version 1 reader would refuse must not be called version 1.
+        if raw.version < invite.version() {
+            return Err(InviteError::Format(format!(
+                "it says version {} and carries IPv6, which is version {INVITE_VERSION}",
+                raw.version
+            )));
+        }
+
+        Ok(invite)
     }
 
     /// Reads an invite file.
@@ -360,7 +412,7 @@ impl Invite {
             interface: InterfaceConfig {
                 name: crate::config::DEFAULT_INTERFACE_NAME.to_owned(),
                 address: self.address,
-                address6: None,
+                address6: self.address6,
                 private_key: files.private_key,
                 listen: if !self.endpoint.is_ipv6() {
                     SocketAddr::from(([0_u8; 4], 0))
@@ -374,7 +426,7 @@ impl Invite {
                 server: RemoteServer {
                     public_key: files.server_key,
                     endpoint: self.endpoint.clone(),
-                    allowed_ips: self.allowed_ips.iter().copied().map(Into::into).collect(),
+                    allowed_ips: self.allowed_ips.clone(),
                 },
                 full_tunnel: self.full_tunnel,
                 dns: self.dns.clone(),
@@ -424,6 +476,43 @@ pub fn next_free_address(interface: Ipv4Interface, taken: &[Ipv4Cidr]) -> Option
     // Offset 0 is the network address and the last one is broadcast.
     (1..size.saturating_sub(1))
         .map(|offset| Ipv4Addr::from(first + offset as u32))
+        .find(|candidate| {
+            *candidate != interface.address()
+                && !taken.iter().any(|network| network.contains(*candidate))
+        })
+}
+
+/// Returns an address for a device in `interface`'s IPv6 network: the one
+/// whose host number is `host`, or failing that the next free one, going
+/// up and then around to the lowest. Free means neither the interface's
+/// own address nor inside any of `taken`.
+///
+/// With `host` the device's number in the IPv4 network, a device's two
+/// addresses end alike: `10.210.0.7` and `fd00:210::7`. A number the
+/// network is too small for counts as 1. `None` means nothing was free
+/// within the few thousand addresses looked at, or the network has none.
+pub fn next_free_address6(
+    interface: Ipv6Interface,
+    taken: &[Ipv6Cidr],
+    host: u32,
+) -> Option<Ipv6Addr> {
+    /// How many addresses to look at. Those taken by hand are few.
+    const TRIES: usize = 1 << 16;
+
+    let network = interface.network();
+    let host_bits = 128 - u32::from(network.prefix_length());
+    let first = network.network().to_bits();
+    // One past the largest host number; a network of everything has none.
+    let end = 1_u128.checked_shl(host_bits).unwrap_or(u128::MAX);
+    let start = match u128::from(host) {
+        host if host == 0 || host >= end => 1,
+        host => host,
+    };
+
+    (start..end)
+        .chain(1..start)
+        .take(TRIES)
+        .map(|number| Ipv6Addr::from_bits(first | number))
         .find(|candidate| {
             *candidate != interface.address()
                 && !taken.iter().any(|network| network.contains(*candidate))
@@ -485,7 +574,8 @@ fn load_server(config_path: &Path) -> Result<(Config, String), InviteError> {
 /// Invites a device called `name` to the server described by `config_path`.
 ///
 /// The device gets the first free address of the server's tunnel network
-/// and a new identity. Its public key is written to the `peers` directory
+/// and a new identity. When the server's tunnel has an IPv6 address the
+/// device gets one too, with the same host number where that is free. Its public key is written to the `peers` directory
 /// beside the configuration, and a `[[peer]]` block is appended to the
 /// configuration file, leaving everything already in the file as it was.
 /// If any step fails the server's files are left as they were.
@@ -534,13 +624,17 @@ pub fn create(
             )));
         }
     };
-    let taken: Vec<Ipv4Cidr> = server
-        .peers
-        .iter()
-        .flat_map(|peer| peer.allowed_ips.iter())
+    let allowed = || server.peers.iter().flat_map(|peer| peer.allowed_ips.iter());
+    let taken: Vec<Ipv4Cidr> = allowed()
         .filter_map(|network| match network {
-            crate::net::cidr::IpCidr::V4(network) => Some(*network),
-            crate::net::cidr::IpCidr::V6(_) => None,
+            IpCidr::V4(network) => Some(*network),
+            IpCidr::V6(_) => None,
+        })
+        .collect();
+    let taken6: Vec<Ipv6Cidr> = allowed()
+        .filter_map(|network| match network {
+            IpCidr::V4(_) => None,
+            IpCidr::V6(network) => Some(*network),
         })
         .collect();
     let address = next_free_address(config.interface.address, &taken).ok_or_else(|| {
@@ -550,6 +644,40 @@ pub fn create(
         ))
     })?;
     let prefix_length = config.interface.address.prefix_length();
+    let address6 = match config.interface.address6 {
+        Some(server6) => {
+            let host = u32::from(address) - u32::from(config.interface.address.network().network());
+            let device6 = next_free_address6(server6, &taken6, host)
+                .ok_or_else(|| refused(format!("no address is free in {}", server6.network())))?;
+            let text = format!("{device6}/{}", server6.prefix_length());
+
+            Some((
+                device6,
+                text.parse::<Ipv6Interface>()
+                    .map_err(|error| refused(format!("{text}: {error}")))?,
+                server6.network(),
+            ))
+        }
+        None => None,
+    };
+    let everywhere = |text: &str| -> Result<IpCidr, InviteError> {
+        text.parse()
+            .map_err(|error| refused(format!("{text}: {error}")))
+    };
+    let mut allowed_ips = if options.full_tunnel {
+        vec![everywhere("0.0.0.0/0")?]
+    } else {
+        vec![IpCidr::V4(config.interface.address.network())]
+    };
+
+    if let Some((_, _, network6)) = address6 {
+        allowed_ips.push(if options.full_tunnel {
+            everywhere("::/0")?
+        } else {
+            IpCidr::V6(network6)
+        });
+    }
+
     let server_identity = load_private_identity(&config.interface.private_key)?;
     let invite = Invite {
         network,
@@ -557,16 +685,9 @@ pub fn create(
         address: format!("{address}/{prefix_length}")
             .parse()
             .map_err(|error| refused(format!("{address}/{prefix_length}: {error}")))?,
+        address6: address6.map(|(_, interface, _)| interface),
         endpoint,
-        allowed_ips: if options.full_tunnel {
-            vec![
-                "0.0.0.0/0"
-                    .parse()
-                    .map_err(|error| refused(format!("0.0.0.0/0: {error}")))?,
-            ]
-        } else {
-            vec![config.interface.address.network()]
-        },
+        allowed_ips,
         full_tunnel: options.full_tunnel,
         dns: options.dns.clone(),
         kill_switch: options.kill_switch,
@@ -591,11 +712,14 @@ pub fn create(
     } else {
         "\n\n"
     };
+    let own6 = address6
+        .map(|(device6, _, _)| format!(", \"{device6}/128\""))
+        .unwrap_or_default();
     let updated = format!(
         "{original}{separator}[[peer]]\n\
          name        = \"{name}\"\n\
          public_key  = \"{PEERS_DIRECTORY}/{name}.pub\"\n\
-         allowed_ips = [\"{address}/32\"]\n"
+         allowed_ips = [\"{address}/32\"{own6}]\n"
     );
 
     // Checked before it replaces the file the server starts from.
@@ -827,7 +951,7 @@ fn write_joined(invite: &Invite, files: &JoinedFiles, directory: &Path) -> Resul
          [interface]\n\
          role        = \"client\"\n\
          address     = \"{address}\"\n\
-         private_key = \"{network}.key\"\n\
+         {address6}private_key = \"{network}.key\"\n\
          \n\
          [peer]\n\
          public_key  = \"{network}-server.pub\"\n\
@@ -837,6 +961,10 @@ fn write_joined(invite: &Invite, files: &JoinedFiles, directory: &Path) -> Resul
         name = invite.name,
         network = invite.network,
         address = invite.address,
+        address6 = invite
+            .address6
+            .map(|address6| format!("address6    = \"{address6}\"\n"))
+            .unwrap_or_default(),
         endpoint = invite.endpoint,
         allowed_ips = quoted_list(&invite.allowed_ips),
     );

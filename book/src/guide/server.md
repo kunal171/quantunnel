@@ -18,6 +18,8 @@ overwritten: a second run with the same name is refused.
 | `--endpoint ADDRESS[:PORT]` | The public address devices reach this machine at, or a host name that stands for it, such as `vpn.example.com`. Needed when the machine does not have that address itself, as on most rented machines; the command tells you when it is. |
 | `--port PORT` | The UDP port to listen on, `51820` by default |
 | `--address ADDRESS/PREFIX` | The server's address inside the tunnel and its network, `10.210.0.1/24` by default. Devices get the addresses after it. |
+| `--address6 ADDRESS/PREFIX` | The server's IPv6 address inside the tunnel and its network, such as `fd00:210::1/64`. Left out, a private network is made up at random when this machine has IPv6 to the internet, and the tunnel carries IPv4 only when it does not. See [IPv6](#ipv6). |
+| `--no-ipv6` | Carry IPv4 only, even when this machine has IPv6 |
 | `--no-nat` | Only connect devices to the server and to each other; do not pass their traffic on to the internet |
 | `--no-start` | Write the files and start nothing |
 | `--open-firewall` | Open this machine's own firewall for the server, instead of printing the commands that do. See [Firewalls](#firewalls). |
@@ -185,7 +187,7 @@ to the internet takes two more things from the server's kernel, and `nat = true`
   that replies come back to it. The same table tells TCP connections the packet size that fits
   the tunnel.
 
-A server with an IPv6 address in the tunnel (`address6`) does both for IPv6 as well: IPv6
+<a id="ipv6"></a>A server with an IPv6 address in the tunnel (`address6`) does both for IPv6 as well: IPv6
 forwarding, and a second table of the same name for the tunnel's IPv6 network. That is what a
 device needs to reach the IPv6 internet [through a full tunnel](full-tunnel.md#ipv6), and it
 works only if the server's own machine has IPv6 to the internet.
@@ -194,6 +196,14 @@ works only if the server's own machine has IPv6 to the internet.
   the route they gave it. So before turning forwarding on, the server tells every interface
   that was listening to keep listening (`accept_ra` from 1 to 2), and puts that back when it
   stops. If forwarding was already on, it changes none of this.
+- `server setup` gives a new server an IPv6 address by itself when the machine has IPv6 to
+  the internet: host 1 of a `/64` chosen at random from `fd00::/8`, the private range. Every
+  [invite](invites.md) then gives the device the address with its own number in that network
+  (`10.210.0.7` goes with `…::7`), and a full tunnel for both kinds of address. A server made
+  before this, or on a machine without IPv6, has none; add `address6` to its `[interface]`
+  section and start it again to give it one, and devices invited afterwards get theirs.
+- `server doctor` judges IPv6 forwarding and translation as it does IPv4's, and says when the
+  machine has no IPv6 of its own to pass anything on to.
 - [`server open-firewall`](#firewalls) with saved `iptables` rules opens IPv4 only. If the
   machine has `ip6tables` rules that reject forwarded packets, allow `qtun0` there yourself.
 
