@@ -299,7 +299,11 @@ for the `musl` target, **statically linked**, and published as an archive and as
 depends on nothing of the system it runs on. This is possible because nothing in the command
 is C code. The desktop application is not built this way: a window needs the system's
 graphics libraries, which are loaded at run time and bring the system's C library with them.
-The `.rpm` therefore holds the command and the services only.
+The `quantunnel` `.rpm` therefore holds the command and the services only. The application
+is a second `.rpm`, `quantunnel-app` (`scripts/build-app-rpm.sh`), made from the same build
+as the `.deb`: it requires `quantunnel` at its own version, and the C library version it was
+built against, which is read from the program itself. A system with an older library refuses
+the package instead of installing a program that cannot start.
 
 One difference follows from static linking: host names are looked up by the C library that is
 linked in, from `/etc/hosts` and the resolvers in `/etc/resolv.conf`, without the system's
@@ -308,7 +312,8 @@ other name sources. A lookup that nothing answers ends by timeout, not at once.
 A person should not have to know which of these files is theirs, so each release also carries
 `get.sh` (`packaging/get.sh`), to be piped into a shell. It chooses by what the system has: the
 `.deb` where there is `apt` and a C library new enough for it, the `.rpm` where there is `dnf`
-or `yum`, and the static archive with its installer everywhere else. It checks the file against
+or `yum` (with the application's `.rpm` where a graphical session is listed for logging in
+and the C library is new enough), and the static archive with its installer everywhere else. It checks the file against
 its published checksum before anything is installed, and hands the installing to the system's
 own package tool, so removal and upgrades stay that tool's business. The release fills the
 script's version in (`scripts/stamp-get.sh`), which is why the copy at `releases/latest`
@@ -329,8 +334,9 @@ read from it would swallow the rest.
 | `scripts/install-check.sh`, `scripts/deb-check.sh` | the installer and the package, installed as a person would | yes |
 | `scripts/e2e-in.sh` | `e2e.sh` with the static command inside AlmaLinux 8 and Oracle Linux 9 containers, against their own `nftables` and `iproute` | a privileged container |
 | `scripts/rpm-check.sh` | the `.rpm` installed in AlmaLinux 8, Oracle Linux 9, Fedora and Amazon Linux containers | no, with docker |
+| `scripts/app-rpm-check.sh` | the application's `.rpm` with the command's in a Fedora container: installed, its files, the autostart file kept through an upgrade, removal; and refused in AlmaLinux 8 for its C library | no, with docker |
 | `scripts/firewall-check.sh` | `server open-firewall` against real firewalls in privileged containers: saved iptables rules as Oracle Cloud's Ubuntu images have them, ufw, and firewalld, each asked afterwards with its own tool | no, with docker |
-| `scripts/get-check.sh` | `get.sh` in Ubuntu 22.04 and 20.04, Debian 12, Oracle Linux 9 and Alpine containers: each gets the file meant for it, and a damaged file is refused | no, with docker |
+| `scripts/get-check.sh` | `get.sh` in Ubuntu 22.04 and 20.04, Debian 12, Oracle Linux 9, Fedora and Alpine containers, with and without a desktop: each gets the files meant for it, and a damaged file is refused | no, with docker |
 
 CI runs all of it on every change, on the newest Ubuntu and on Ubuntu 22.04 for both processor
 families, with formatting, lints with warnings denied, and the documentation build.
@@ -341,7 +347,8 @@ families, with formatting, lints with warnings denied, and the documentation bui
 - `server open-firewall` with saved `iptables` rules opens IPv4 only; `ip6tables` rules that
   reject forwarded packets are the administrator's to open.
 - More than one server per client, more than one network connected at a time.
-- Platforms other than Linux; a package repository with updates; the desktop application as
-  an `.rpm`.
+- Platforms other than Linux; a package repository with updates.
+- The application's `.rpm` has been installed in containers only: its window and its icon
+  have not been looked at on a Fedora desktop.
 - The services on an RPM system with SELinux enforcing have not been run.
 - An audit.

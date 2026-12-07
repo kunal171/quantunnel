@@ -9,7 +9,8 @@ curl -fsSL https://github.com/kunal171/quantunnel/releases/latest/download/get.s
 The script finds out what the system is, downloads the file for it from the latest release,
 checks it against the checksum published beside it, and installs it. Which file that is, is
 the table [below](#which-file): the `.deb` on Ubuntu from 22.04 and Debian from 12, the `.rpm`
-on Fedora, RHEL and its relatives, and the statically linked command with
+on Fedora, RHEL and its relatives (and the application's `.rpm` beside it where there is a
+desktop and a C library new enough), and the statically linked command with
 [its installer](#the-installer) everywhere else, older Ubuntu and Debian included. It needs
 `curl` or `wget`, and ends by naming the next command.
 
@@ -55,6 +56,7 @@ its SHA-256 checksum:
 |---|---|---|
 | Ubuntu 22.04 or later, Debian 12 or later, and relatives | [`quantunnel_<version>_<arch>.deb`](#the-debian-package) | The command, the services, the desktop application |
 | Fedora, RHEL, Rocky, AlmaLinux, Oracle Linux (8 or later), Amazon Linux | [`quantunnel-<version>-1.<arch>.rpm`](#the-rpm-package) | The command and the services |
+| The same with a desktop: a current Fedora, RHEL 10 and its relatives | also [`quantunnel-app-<version>-1.<arch>.rpm`](#the-desktop-application-on-rpm-systems) | The desktop application |
 | Any other Linux, or any server | [`quantunnel-<version>-<arch>-unknown-linux-musl.tar.gz`](#any-linux-the-static-command) | The command and the services, with an installer |
 | Another desktop distribution with a current C library | [`quantunnel-<version>-<arch>-unknown-linux-gnu.tar.gz`](#the-installer) | Everything, with an installer |
 
@@ -63,9 +65,9 @@ its SHA-256 checksum:
 ## Requirements
 
 - Linux on a 64-bit Intel or AMD processor (x86-64) or a 64-bit Arm one (aarch64)
-- For the desktop application, and for the `.deb` and the `-gnu` archive that contain it: the
-  C library of Ubuntu 22.04 or Debian 12, or a newer one. The `.rpm` and the `-musl` archive
-  have no such requirement.
+- For the desktop application, and for the `.deb`, the `quantunnel-app` `.rpm` and the `-gnu`
+  archive that contain it: the C library of Ubuntu 22.04 or Debian 12, or a newer one
+  (glibc 2.35). The `quantunnel` `.rpm` and the `-musl` archive have no such requirement.
 - `iproute2` (the `ip` command)
 - `systemd-resolved`, only for the `dns` option
 - `nftables` (the `nft` command), only for the kill switch and the IPv6 block, and for a
@@ -104,8 +106,8 @@ sudo dnf install ./quantunnel-*-1."$(uname -m)".rpm
 ```
 
 It contains the `quantunnel` command, linked statically, and the services: everything a server
-needs, and everything a device needs to connect from the command line. It does not contain the
-desktop application. The daemon is enabled and started, and whoever ran `sudo` is put in the
+needs, and everything a device needs to connect from the command line. The desktop application
+is a [package of its own](#the-desktop-application-on-rpm-systems). The daemon is enabled and started, and whoever ran `sudo` is put in the
 `quantunnel` group, as with the other packages.
 
 `sudo dnf remove quantunnel` removes the programs and keeps your networks in `/etc/quantunnel`.
@@ -113,6 +115,24 @@ desktop application. The daemon is enabled and started, and whoever ran `sudo` i
 These systems run `firewalld`. [`quantunnel server setup`](server.md) prints the commands that
 open it, and [`quantunnel server doctor`](server.md#when-a-device-cannot-connect) says whether
 it is in the way.
+
+### The desktop application on RPM systems
+
+The window and the icon in the panel are in a second package, `quantunnel-app`, which needs the
+first at the same version. Install the two together:
+
+```bash
+sudo dnf install ./quantunnel-*-1."$(uname -m)".rpm
+```
+
+with both files in the directory. The application is linked against the system's C library,
+so its package asks for glibc 2.35 or newer: a current Fedora, and RHEL 10 and its relatives.
+On an older system, RHEL 9 and its relatives among them, `dnf` refuses it and says why, and
+the command's package installs as before.
+
+`sudo dnf remove quantunnel-app` removes the application and leaves the command;
+`sudo dnf remove quantunnel` removes both. The file that starts the icon at login,
+`/etc/xdg/autostart/quantunnel-tray.desktop`, is kept as you edited it through upgrades.
 
 ## Any Linux: the static command
 
