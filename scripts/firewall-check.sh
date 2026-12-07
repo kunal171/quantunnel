@@ -86,9 +86,9 @@ for command in "sudo iptables -I INPUT -p udp --dport 51820 -j ACCEPT" \
     "sudo netfilter-persistent save"; do
     has "$command" "$printed" || fail "opening did not say it ran \"$command\": $printed"
 done
-iptables -C INPUT -p udp --dport 51820 -j ACCEPT || fail "the port is not open"
-iptables -C FORWARD -i qtun0 -j ACCEPT || fail "traffic from the tunnel does not pass"
-iptables -C FORWARD -o qtun0 -j ACCEPT || fail "traffic to the tunnel does not pass"
+iptables -C INPUT -p udp --dport 51820 -j ACCEPT >/dev/null || fail "the port is not open"
+iptables -C FORWARD -i qtun0 -j ACCEPT >/dev/null || fail "traffic from the tunnel does not pass"
+iptables -C FORWARD -o qtun0 -j ACCEPT >/dev/null || fail "traffic to the tunnel does not pass"
 echo "ok   the port is let in and the tunnel'"'"'s traffic passes"
 
 # A rule after the one that rejects everything would never be reached.
@@ -108,7 +108,7 @@ echo "ok   a second run changes nothing"
 # One of three rules lost: only that one is put back.
 iptables -D FORWARD -o qtun0 -j ACCEPT
 quantunnel server open-firewall office >/dev/null 2>&1 || fail "repairing failed"
-iptables -C FORWARD -o qtun0 -j ACCEPT || fail "the missing rule was not put back"
+iptables -C FORWARD -o qtun0 -j ACCEPT >/dev/null || fail "the missing rule was not put back"
 [ "$(iptables -S FORWARD | grep -c -- "-i qtun0")" = 1 ] || fail "a rule that was there was added again"
 echo "ok   a missing rule is put back without doubling the others"
 
@@ -118,7 +118,7 @@ has "was opened for the server:" "$printed" || fail "setup did not open the fire
 has "sudo iptables -I INPUT -p udp --dport 51821 -j ACCEPT" "$printed" ||
     fail "setup did not say what it ran: $printed"
 ! has "is in the way" "$printed" || fail "setup still asks for the firewall to be opened: $printed"
-iptables -C INPUT -p udp --dport 51821 -j ACCEPT || fail "setup did not open the port"
+iptables -C INPUT -p udp --dport 51821 -j ACCEPT >/dev/null || fail "setup did not open the port"
 echo "ok   server setup --open-firewall opens it and says what it ran"
 '
 
@@ -142,7 +142,7 @@ echo "ok   a second run changes nothing"
 '
 
 firewalld_case='
-dnf install -y -q firewalld >/dev/null 2>&1 || fail "could not install firewalld"
+dnf install -y -q firewalld dbus-daemon >/dev/null 2>&1 || fail "could not install firewalld"
 mkdir -p /run/dbus
 dbus-daemon --system --fork || fail "could not start the system bus"
 firewalld --nofork --nopid >/dev/null 2>&1 &
