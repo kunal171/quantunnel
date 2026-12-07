@@ -185,6 +185,18 @@ to the internet takes two more things from the server's kernel, and `nat = true`
   that replies come back to it. The same table tells TCP connections the packet size that fits
   the tunnel.
 
+A server with an IPv6 address in the tunnel (`address6`) does both for IPv6 as well: IPv6
+forwarding, and a second table of the same name for the tunnel's IPv6 network. That is what a
+device needs to reach the IPv6 internet [through a full tunnel](full-tunnel.md#ipv6), and it
+works only if the server's own machine has IPv6 to the internet.
+
+- A Linux machine that forwards IPv6 stops listening to its router's announcements and loses
+  the route they gave it. So before turning forwarding on, the server tells every interface
+  that was listening to keep listening (`accept_ra` from 1 to 2), and puts that back when it
+  stops. If forwarding was already on, it changes none of this.
+- [`server open-firewall`](#firewalls) with saved `iptables` rules opens IPv4 only. If the
+  machine has `ip6tables` rules that reject forwarded packets, allow `qtun0` there yourself.
+
 Nothing is written to the machine's permanent configuration, and nothing is left when the
 server stops. With forwarding on, clients also reach each other through the server; traffic
 between two clients is not translated.

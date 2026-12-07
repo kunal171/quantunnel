@@ -4,6 +4,37 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.23.0
+
+### Added
+
+- A full tunnel takes IPv6 to the internet. When the device has an IPv6 address in the tunnel
+  (`address6`) and the server's `allowed_ips` name `::/0`, two routes, `::/1` and `8000::/1`,
+  send every IPv6 destination into the tunnel, as two routes already do for IPv4.
+  `quantunnel check` says `IPv6 through the tunnel only`.
+- A server with `nat` and an `address6` passes IPv6 on: it turns IPv6 forwarding on and
+  installs a second translation table, `quantunnel_nat` in the `ip6` family, for the tunnel's
+  IPv6 network, with the same fitting of TCP segment sizes. Both go when the server stops.
+- Before it turns IPv6 forwarding on, the server tells every interface that listens to a
+  router to keep listening (`accept_ra` from 1 to 2). Without that a Linux machine that
+  starts forwarding drops the default route its router announced, and would lose its own
+  IPv6. It is put back when the server stops, and nothing is touched if forwarding was
+  already on.
+- The end-to-end test gives the stand-in internet an IPv6 address the tunnel's network has
+  no route back from, and reaches it from a device through the server.
+
+### Changed
+
+- The IPv6 block is unchanged in what it does and now matters in both cases: IPv6 leaves by
+  the tunnel or not at all. A configuration without `address6`, or without `::/0`, behaves
+  exactly as before.
+- For programs that use the library: `FullTunnelPlan::with_ipv6` and `ipv6_routes`;
+  `Nat::with_ipv6` and `ipv6_network`; `InstalledNat::enabled_ipv6_forwarding`;
+  `ClientConfig::full_tunnel_ipv6`. `Nat::ruleset` returns both tables when there is an IPv6
+  network.
+- Not yet: IPv6 addresses from invites and `server setup`, and the doctor's view of IPv6.
+  `server open-firewall` with saved `iptables` rules opens IPv4 only.
+
 ## 0.22.0
 
 ### Added

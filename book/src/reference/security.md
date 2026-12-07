@@ -10,8 +10,8 @@
 - Replay protection for traffic, and a handshake in which nothing is trusted before it is
   proven.
 - With the kill switch, no traffic leaves outside the tunnel while it reconnects or after the
-  client dies, including while the daemon starts a stopped tunnel again. IPv6 is blocked in
-  every full tunnel.
+  client dies, including while the daemon starts a stopped tunnel again. In every full tunnel,
+  IPv6 leaves only through the tunnel or not at all.
 
 ## What it does not provide
 
@@ -31,7 +31,10 @@
   identity is pinned; it can only keep the device from connecting.
 - The kill switch starts with the tunnel. Traffic sent before `quantunnel up` is not covered.
 - `allow_lan` trusts every private IPv4 range, not only the network the host is attached to.
-- A full tunnel sends IPv4 only to the internet; other IPv6 is blocked, not tunnelled. IPv6 between the hosts of the tunnel's own network is carried when both ends are given an IPv6 address.
+- A full tunnel takes IPv6 to the internet only when the device has an IPv6 address in the
+  tunnel and `::/0` in the server's `allowed_ips`; otherwise IPv6 is blocked, not tunnelled.
+  Either way no IPv6 goes around the tunnel, the local network's included, unless
+  `block_ipv6` is turned off.
 - Linux only for the complete tunnel. The protocol core is portable.
 
 ## Implementation notes

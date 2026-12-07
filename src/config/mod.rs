@@ -152,12 +152,14 @@ impl RoleConfig {
 pub struct ClientConfig {
     /// The one server this client connects to.
     pub server: RemoteServer,
-    /// Route every IPv4 destination through the tunnel.
+    /// Route every IPv4 destination through the tunnel, and every IPv6
+    /// destination too when the tunnel carries IPv6 to everywhere: see
+    /// [`full_tunnel_ipv6`](Self::full_tunnel_ipv6).
     pub full_tunnel: bool,
     /// Resolvers that receive every DNS query through the tunnel.
     pub dns: Vec<Ipv4Addr>,
-    /// Reject IPv6 leaving the host while the tunnel is up. A full tunnel
-    /// carries only IPv4, so without this IPv6 goes around it.
+    /// Reject IPv6 leaving the host by anything but the tunnel while it is
+    /// up. Without this, IPv6 the tunnel does not carry goes around it.
     pub block_ipv6: bool,
     /// Let nothing leave the host except through the tunnel, and keep it
     /// that way if the tunnel process dies.
@@ -377,6 +379,17 @@ impl InterfaceConfig {
 }
 
 impl ClientConfig {
+    /// Whether a full tunnel takes IPv6 as well as IPv4: it does when the
+    /// interface has an IPv6 address and the server may send from every
+    /// IPv6 address, which is `::/0` in its `allowed_ips`.
+    pub fn full_tunnel_ipv6(&self, interface: &InterfaceConfig) -> bool {
+        self.full_tunnel
+            && interface.address6.is_some()
+            && self.server.allowed_ips.iter().any(
+                |network| matches!(network, IpCidr::V6(network) if network.prefix_length() == 0),
+            )
+    }
+
     fn validate(&self, interface: &InterfaceConfig) -> Result<(), ConfigError> {
         if self.server.public_key.as_os_str().is_empty() {
             return Err(ConfigError::invalid("peer.public_key", "is empty"));

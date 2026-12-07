@@ -26,3 +26,4 @@ kill_switch = true               # nothing leaves this host except through the t
                                  # even if the tunnel process dies
 # allow_lan  = true              # with kill_switch: keep private networks reachable
 # block_ipv6 = false             # without kill_switch: let IPv6 go around the tunnel
+# With address6 above and "::/0" in allowed_ips, a full tunnel takes IPv6 too.

@@ -1,4 +1,4 @@
-//! Installs and removes Linux routes required by an IPv4 full tunnel.
+//! Installs and removes Linux routes required by a full tunnel.
 //!
 //! The VPN peer bypass is installed before the split-default routes so the
 //! encrypted UDP transport cannot accidentally enter its own tunnel.
@@ -11,6 +11,8 @@ use std::{net::Ipv4Addr, process::Command};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RouteSpec {
+    /// `-4` or `-6`, as `ip` takes it.
+    family: &'static str,
     destination: String,
     gateway: Option<Ipv4Addr>,
     interface: String,
@@ -19,7 +21,7 @@ struct RouteSpec {
 impl RouteSpec {
     fn arguments(&self, action: &str) -> Vec<String> {
         let mut arguments = vec![
-            "-4".to_owned(),
+            self.family.to_owned(),
             "route".to_owned(),
             action.to_owned(),
             self.destination.clone(),
@@ -43,16 +45,29 @@ fn route_specs(
     tunnel_interface: &str,
 ) -> Vec<RouteSpec> {
     let mut routes = vec![RouteSpec {
+        family: "-4",
         destination: format!("{}/32", plan.peer_bypass()),
         gateway: physical_route.gateway(),
         interface: physical_route.interface().to_owned(),
     }];
 
     routes.extend(plan.tunnel_routes().iter().map(|route| RouteSpec {
+        family: "-4",
         destination: route.to_string(),
         gateway: None,
         interface: tunnel_interface.to_owned(),
     }));
+    routes.extend(
+        plan.ipv6_routes()
+            .into_iter()
+            .flatten()
+            .map(|route| RouteSpec {
+                family: "-6",
+                destination: route.to_string(),
+                gateway: None,
+                interface: tunnel_interface.to_owned(),
+            }),
+    );
 
     routes
 }
@@ -155,24 +170,61 @@ impl Drop for InstalledFullTunnelRoutes {
 
 #[cfg(test)]
 mod tests {
-    use super::{RouteSpec, apply_with, remove_with};
-    use crate::platform::linux::route_discovery::LinuxRouteError;
-    use std::net::Ipv4Addr;
+    use super::{RouteSpec, apply_with, remove_with, route_specs};
+    use crate::net::full_tunnel::FullTunnelPlan;
+    use crate::platform::linux::route_discovery::{LinuxRouteError, PhysicalRoute};
+    use std::net::{IpAddr, Ipv4Addr};
+
+    #[test]
+    fn ipv6_routes_follow_the_ipv4_ones_and_only_when_planned() {
+        let physical = PhysicalRoute {
+            gateway: Some(Ipv4Addr::new(192, 168, 1, 1)),
+            interface: "wlan0".to_owned(),
+        };
+        let plan = FullTunnelPlan::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10))).unwrap();
+        let commands = |plan: &FullTunnelPlan| -> Vec<String> {
+            route_specs(plan, &physical, "qtun0")
+                .iter()
+                .map(|route| route.arguments("replace").join(" "))
+                .collect()
+        };
+        let ipv4 = [
+            "-4 route replace 203.0.113.10/32 via 192.168.1.1 dev wlan0",
+            "-4 route replace 0.0.0.0/1 dev qtun0",
+            "-4 route replace 128.0.0.0/1 dev qtun0",
+        ];
+
+        assert_eq!(commands(&plan), ipv4);
+
+        let with_ipv6 = commands(&plan.with_ipv6());
+
+        assert_eq!(with_ipv6[..3], ipv4);
+        assert_eq!(
+            with_ipv6[3..],
+            [
+                "-6 route replace ::/1 dev qtun0",
+                "-6 route replace 8000::/1 dev qtun0"
+            ]
+        );
+    }
 
     #[test]
     fn rolls_back_successful_routes_when_a_later_addition_fails() {
         let routes = vec![
             RouteSpec {
+                family: "-4",
                 destination: "203.0.113.10/32".to_owned(),
                 gateway: Some(Ipv4Addr::new(192, 168, 1, 1)),
                 interface: "wlan0".to_owned(),
             },
             RouteSpec {
+                family: "-4",
                 destination: "0.0.0.0/1".to_owned(),
                 gateway: None,
                 interface: "qtun0".to_owned(),
             },
             RouteSpec {
+                family: "-4",
                 destination: "128.0.0.0/1".to_owned(),
                 gateway: None,
                 interface: "qtun0".to_owned(),
@@ -215,11 +267,13 @@ mod tests {
     fn removes_routes_in_reverse_installation_order() {
         let mut routes = vec![
             RouteSpec {
+                family: "-4",
                 destination: "203.0.113.10/32".to_owned(),
                 gateway: None,
                 interface: "eth0".to_owned(),
             },
             RouteSpec {
+                family: "-4",
                 destination: "0.0.0.0/1".to_owned(),
                 gateway: None,
                 interface: "qtun0".to_owned(),

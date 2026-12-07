@@ -1,9 +1,10 @@
-//! Builds the IPv4 route policy required by a full-tunnel client.
+//! Builds the route policy required by a full-tunnel client: for IPv4
+//! always, and for IPv6 when the tunnel carries it.
 //!
 //! This module only describes routes. Applying or removing privileged Linux
 //! routes belongs to a separate runtime layer.
 
-use crate::net::cidr::Ipv4Cidr;
+use crate::net::cidr::{Ipv4Cidr, Ipv6Cidr};
 use std::{
     error::Error,
     fmt,
@@ -15,6 +16,7 @@ use std::{
 pub struct FullTunnelPlan {
     peer_bypass: Ipv4Addr,
     tunnel_routes: [Ipv4Cidr; 2],
+    ipv6_routes: Option<[Ipv6Cidr; 2]>,
 }
 
 /// Failure while creating an IPv4 full-tunnel route plan.
@@ -54,7 +56,28 @@ impl FullTunnelPlan {
         Ok(Self {
             peer_bypass,
             tunnel_routes: [lower_half, upper_half],
+            ipv6_routes: None,
         })
+    }
+
+    /// Adds two routes covering the complete IPv6 space, for a tunnel that
+    /// carries IPv6 to everywhere. The transport is IPv4, so no IPv6 route
+    /// has to go around the tunnel.
+    #[must_use]
+    pub fn with_ipv6(mut self) -> Self {
+        let lower_half = "::/1".parse().expect("::/1 is a valid canonical CIDR");
+        let upper_half = "8000::/1"
+            .parse()
+            .expect("8000::/1 is a valid canonical CIDR");
+
+        self.ipv6_routes = Some([lower_half, upper_half]);
+        self
+    }
+
+    /// Returns the two routes that capture the complete IPv6 address space,
+    /// if the tunnel carries IPv6 to everywhere.
+    pub const fn ipv6_routes(&self) -> Option<&[Ipv6Cidr; 2]> {
+        self.ipv6_routes.as_ref()
     }
 
     /// Returns the VPN server address that must bypass the tunnel.
@@ -93,6 +116,26 @@ mod tests {
         assert!(plan.tunnel_routes()[1].contains(Ipv4Addr::new(128, 0, 0, 0)));
 
         assert!(plan.tunnel_routes()[1].contains(Ipv4Addr::new(255, 255, 255, 255)));
+    }
+
+    #[test]
+    fn ipv6_is_captured_only_when_asked_for_and_then_whole() {
+        let plan = FullTunnelPlan::new(IpAddr::V4(Ipv4Addr::LOCALHOST)).unwrap();
+
+        assert_eq!(plan.ipv6_routes(), None);
+
+        let plan = plan.with_ipv6();
+        let routes = plan.ipv6_routes().unwrap();
+
+        assert_eq!(routes[0].to_string(), "::/1");
+        assert_eq!(routes[1].to_string(), "8000::/1");
+        assert!(routes[0].contains("2001:db8::1".parse().unwrap()));
+        assert!(routes[0].contains(Ipv6Addr::LOCALHOST));
+        assert!(routes[1].contains("fd00:210::1".parse().unwrap()));
+        assert!(routes[1].contains("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap()));
+        assert!(!routes[0].overlaps(&routes[1]));
+        // The IPv4 routes are the same with it.
+        assert_eq!(plan.tunnel_routes()[0].to_string(), "0.0.0.0/1");
     }
 
     #[test]

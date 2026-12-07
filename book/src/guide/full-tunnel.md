@@ -35,11 +35,37 @@ on the local network that sees every name you look up.
 
 ## IPv6
 
-A full tunnel sends only IPv4 through the server. A host with IPv6 connectivity would keep
-using it directly, so every full tunnel rejects IPv6 leaving the host while it runs, except
-to the tunnel's own network when the tunnel has an
-[IPv6 address](configuration.md#ipv6-inside-the-tunnel). Programs fall back to IPv4 at
-once. Set `block_ipv6 = false` if you want direct IPv6 anyway.
+A full tunnel always takes IPv4. It takes IPv6 as well when two things are in the device's
+configuration: an [IPv6 address](configuration.md#ipv6-inside-the-tunnel) for the tunnel, and
+`::/0` in the server's `allowed_ips`, which says the whole of IPv6 comes from the server:
+
+```toml
+[interface]
+address  = "10.210.0.2/24"
+address6 = "fd00:210::2/64"
+
+[peer]
+allowed_ips = ["0.0.0.0/0", "::/0"]
+
+[client]
+full_tunnel = true
+```
+
+Two routes, `::/1` and `8000::/1`, then send every IPv6 destination into the tunnel, as two
+routes do for IPv4. The server must have an IPv6 address in the tunnel and
+[pass traffic on](server.md#letting-clients-reach-each-other-and-the-internet), and it
+reaches the IPv6 internet only if its own machine does. `quantunnel check` says which it is:
+`IPv6 through the tunnel only`, or `IPv6 blocked`.
+
+Without those two things the tunnel carries no IPv6 to the internet. A host with IPv6
+connectivity would keep using it directly, so every full tunnel rejects IPv6 leaving the
+host by anything but the tunnel while it runs, and programs fall back to IPv4 at once. The
+same rule stays in place when the tunnel does take IPv6, so none goes around it. Set
+`block_ipv6 = false` if you want direct IPv6 anyway.
+
+A tunnel's IPv6 addresses are private ones, and programs given the choice prefer IPv4 over a
+private IPv6 address. Expect most traffic to stay on IPv4, with IPv6 used for what is only
+reachable that way.
 
 ## `kill_switch`
 

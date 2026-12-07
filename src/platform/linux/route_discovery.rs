@@ -8,8 +8,8 @@ use std::{error::Error, fmt, io, net::Ipv4Addr, process::Command};
 /// Physical path that must continue carrying encrypted VPN datagrams.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhysicalRoute {
-    gateway: Option<Ipv4Addr>,
-    interface: String,
+    pub(super) gateway: Option<Ipv4Addr>,
+    pub(super) interface: String,
 }
 
 impl PhysicalRoute {

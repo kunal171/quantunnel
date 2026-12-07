@@ -379,10 +379,14 @@ fn check(path: &Path) -> Result<(), RunError> {
                 (true, false) => "on",
                 (true, true) => "on (private networks allowed)",
             },
-            if client.block_ipv6 {
-                "blocked"
-            } else {
-                "unchanged"
+            match (
+                client.full_tunnel_ipv6(&config.interface),
+                client.block_ipv6
+            ) {
+                (true, true) => "through the tunnel only",
+                (true, false) => "through the tunnel",
+                (false, true) => "blocked",
+                (false, false) => "unchanged",
             }
         );
     }

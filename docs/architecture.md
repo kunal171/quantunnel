@@ -135,11 +135,12 @@ is half full, and a rate limit per source address.
 | Change | Who | Undone |
 |---|---|---|
 | TUN interface with its address, its IPv6 address if it has one (`interface.address6`), and packet size (`interface.mtu`, 1380 unless set) | both | always, on any exit |
-| Routes for a full tunnel | client | always |
+| Routes for a full tunnel: IPv4, and IPv6 when the tunnel has an IPv6 address and the server's `allowed_ips` name `::/0` | client | always |
 | Resolver policy (`systemd-resolved`) | client with `dns` | always |
 | IPv6 block table | client with a full tunnel and no kill switch | always |
 | Kill switch table | client with `kill_switch` | **only on a requested stop** |
 | IPv4 forwarding and a translation table | server with `nat` | always; forwarding only if the server turned it on |
+| IPv6 forwarding, a second translation table, and `accept_ra` raised from 1 to 2 on interfaces that listen to a router | server with `nat` and `interface.address6` | always; forwarding and `accept_ra` only if the server turned forwarding on |
 
 The kill switch is the exception on purpose. A kill switch that disappears when the client
 dies does not protect against the client dying, so a tunnel that ends with an error, or is
@@ -337,9 +338,9 @@ families, with formatting, lints with warnings denied, and the documentation bui
 ## Not done
 
 - A test between two real machines over the internet.
-- IPv6 to the internet through a full tunnel: the tunnel carries IPv6 between the hosts of
-  its own network (`interface.address6`), but there is no IPv6 default route, no translation
-  on the server, and invites and `server setup` hand out IPv4 addresses only.
+- IPv6 addresses from invites and `server setup`: they hand out IPv4 addresses only, so a
+  tunnel gets IPv6 (`interface.address6`, and `::/0` for a full tunnel) by hand. The doctor
+  judges IPv4 forwarding and translation only.
 - More than one server per client, more than one network connected at a time.
 - Platforms other than Linux; a package repository with updates; the desktop application as
   an `.rpm`.

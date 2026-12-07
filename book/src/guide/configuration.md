@@ -67,9 +67,9 @@ allowed_ips = ["10.210.0.0/24", "fd00:210::/64"]
   a device may send only from its own addresses.
 - An IPv6 network in `allowed_ips` without `address6` is refused, and so is an `mtu` below
   1280 with it: IPv6 does not run over smaller packets.
-- This is IPv6 between the hosts of the tunnel's network. A [full tunnel](full-tunnel.md)
-  still sends only IPv4 to the internet through the server, and rejects other IPv6; it lets
-  the tunnel's own IPv6 through.
+- This is IPv6 between the hosts of the tunnel's network. For IPv6 to the internet, the
+  device's `allowed_ips` names `::/0` and it runs a [full tunnel](full-tunnel.md#ipv6); the
+  server, with `nat`, passes it on.
 - [Invites](invites.md) and `server setup` do not hand out IPv6 addresses yet: add the lines
   above by hand.
 
@@ -133,7 +133,7 @@ Only for a server, and optional.
 | Key | Default | Meaning |
 |---|---|---|
 | `endpoint` | none | The address or host name, and the port, that devices reach this server at from outside. [`quantunnel invite`](invites.md) puts it in every invite, so it need not be said each time. Needed when it is not the address in `listen`: a server that listens on every address, or one whose public address is translated by its provider. |
-| `nat` | `false` | Pass the peers' traffic on to other networks under the server's own address, which is what a device with `full_tunnel` needs from its server. While it runs, the server turns on IPv4 forwarding and installs the translation; see [Running a server](server.md#letting-clients-reach-each-other-and-the-internet). |
+| `nat` | `false` | Pass the peers' traffic on to other networks under the server's own address, which is what a device with `full_tunnel` needs from its server. While it runs, the server turns on IPv4 forwarding and installs the translation, and does the same for IPv6 when it has an `address6`; see [Running a server](server.md#letting-clients-reach-each-other-and-the-internet). |
 
 ## `[client]`
 
@@ -143,7 +143,7 @@ Only valid when `role = "client"`. Every key is optional.
 |---|---|---|---|
 | `full_tunnel` | `false` | Route every IPv4 destination through the tunnel | an IPv4 `endpoint` |
 | `dns` | none | Resolvers that receive every DNS query through the tunnel | `full_tunnel` |
-| `block_ipv6` | same as `full_tunnel` | Reject IPv6 leaving the host while the tunnel runs | `full_tunnel` |
+| `block_ipv6` | same as `full_tunnel` | Reject IPv6 leaving the host by anything but the tunnel while it runs | `full_tunnel` |
 | `kill_switch` | `false` | Let nothing leave the host except through the tunnel, also if the client dies | `full_tunnel` |
 | `allow_lan` | `false` | With the kill switch, keep private IPv4 networks reachable directly | `kill_switch` |
 
