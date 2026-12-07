@@ -13,12 +13,14 @@ On the machine that will be the server, one command creates its keys and configu
 starts it as a service:
 
 ```bash
-sudo quantunnel server setup office --endpoint 203.0.113.10
+sudo quantunnel server setup office --endpoint 203.0.113.10 --open-firewall
 ```
 
 `--endpoint` is the public address devices will use to reach this machine. On a rented machine
 it is the address the provider shows in its console; the machine itself usually has only a
-private one, and the command says so if you leave the option out.
+private one, and the command says so if you leave the option out. `--open-firewall` opens the
+machine's own firewall for the server, if it has one; without it the command prints what to
+run.
 
 ```text
 network    office
@@ -31,9 +33,9 @@ traffic    devices reach each other and, through this machine, the internet
 The server is running as quantunnel@office and starts with the machine.
 ```
 
-It then lists what is left for you, which is only firewalls: the exact commands for a firewall
-on the machine itself if it found one, and a reminder to allow UDP port 51820 in the
-provider's console. See [Running a server](server.md) for what the command does and for
+It then says what it opened in the machine's firewall, and lists what is left for you: a
+reminder to allow UDP port 51820 in the provider's console, which no command on the machine
+can do. See [Running a server](server.md) for what the command does and for
 rented machines.
 
 ## 2. Invite a device

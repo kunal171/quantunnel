@@ -200,7 +200,12 @@ gathers the facts. A program that manages servers can gather them its own way.
 - *Arrivals outrank rules.* A firewall whose rules do not look like the ones setup suggests is
   only called closed while nothing arrives. Once datagrams arrive it is evidently open.
 - *It changes nothing.* It prints commands for the person to run, as setup does: a server does
-  not change a firewall it did not install.
+  not change a firewall it did not install unless it is asked to.
+- *Opening is asked for, and narrow.* `server open-firewall`, and `server setup
+  --open-firewall`, run those same commands. `HostFirewall::steps` names them for the part
+  that is closed; the command asks the firewall before, runs what is missing, and asks again
+  after, so a run that changed nothing useful is an error and a second run is a no-op. An
+  `iptables` rule is looked for before it is inserted, because inserting twice makes two.
 
 ## The daemon
 
@@ -323,6 +328,7 @@ read from it would swallow the rest.
 | `scripts/install-check.sh`, `scripts/deb-check.sh` | the installer and the package, installed as a person would | yes |
 | `scripts/e2e-in.sh` | `e2e.sh` with the static command inside AlmaLinux 8 and Oracle Linux 9 containers, against their own `nftables` and `iproute` | a privileged container |
 | `scripts/rpm-check.sh` | the `.rpm` installed in AlmaLinux 8, Oracle Linux 9, Fedora and Amazon Linux containers | no, with docker |
+| `scripts/firewall-check.sh` | `server open-firewall` against real firewalls in privileged containers: saved iptables rules as Oracle Cloud's Ubuntu images have them, ufw, and firewalld, each asked afterwards with its own tool | no, with docker |
 | `scripts/get-check.sh` | `get.sh` in Ubuntu 22.04 and 20.04, Debian 12, Oracle Linux 9 and Alpine containers: each gets the file meant for it, and a damaged file is refused | no, with docker |
 
 CI runs all of it on every change, on the newest Ubuntu and on Ubuntu 22.04 for both processor

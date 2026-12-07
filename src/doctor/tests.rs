@@ -214,6 +214,8 @@ fn silence_behind_a_closed_firewall_is_a_problem_with_the_commands_that_open_it(
             "sudo iptables -I FORWARD -i qtun0 -j ACCEPT",
             "sudo iptables -I FORWARD -o qtun0 -j ACCEPT",
             "sudo netfilter-persistent save",
+            "Or have them run for you:",
+            "sudo quantunnel server open-firewall vpn",
         ]
     );
 

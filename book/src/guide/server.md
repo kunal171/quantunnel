@@ -20,6 +20,7 @@ overwritten: a second run with the same name is refused.
 | `--address ADDRESS/PREFIX` | The server's address inside the tunnel and its network, `10.210.0.1/24` by default. Devices get the addresses after it. |
 | `--no-nat` | Only connect devices to the server and to each other; do not pass their traffic on to the internet |
 | `--no-start` | Write the files and start nothing |
+| `--open-firewall` | Open this machine's own firewall for the server, instead of printing the commands that do. See [Firewalls](#firewalls). |
 | `--dir DIRECTORY` | Write somewhere other than `/etc/quantunnel`. Nothing is started then: the service runs only networks in `/etc/quantunnel`. |
 
 The command never asks another machine what this one's address is. It looks at the address the
@@ -27,14 +28,37 @@ machine would send from, and uses it only if it is a public one.
 
 ### Firewalls
 
-The server opens nothing in a firewall it did not install. `server setup` looks for one on the
-machine and prints the commands that open it:
+The server opens nothing in a firewall it did not install unless you ask it to. `server setup`
+looks for one on the machine and prints the commands that open it:
 
-| Found | Commands it prints |
+| Found | Commands |
 |---|---|
 | `ufw` active | `ufw allow 51820/udp`, and `ufw route allow in on qtun0` and `out on qtun0` for passing traffic on |
 | `firewalld` running | `firewall-cmd --permanent --add-port=51820/udp`, the tunnel interface into the `trusted` zone, and a reload |
 | `/etc/iptables/rules.v4` | `iptables -I INPUT -p udp --dport 51820 -j ACCEPT`, the same for `FORWARD` in and out of `qtun0`, and `netfilter-persistent save` |
+
+To have them run instead of printed, ask for it when you set the server up, or afterwards:
+
+```bash
+sudo quantunnel server setup office --endpoint 203.0.113.10 --open-firewall
+sudo quantunnel server open-firewall office
+```
+
+```text
+iptables rules in /etc/iptables/rules.v4 was opened for the server:
+  sudo iptables -I INPUT -p udp --dport 51820 -j ACCEPT
+  sudo iptables -I FORWARD -i qtun0 -j ACCEPT
+  sudo iptables -I FORWARD -o qtun0 -j ACCEPT
+  sudo netfilter-persistent save
+```
+
+It asks the firewall first and runs only what is missing, so a second run changes nothing; it
+says what it ran; and it asks the firewall again afterwards, and fails if the server is still
+not let through. The rules are the ones in the table, saved so that they are there after a
+restart. Nothing else in the firewall is touched, and nothing is closed again when a server is
+removed.
+
+This reaches the machine's own firewall only. A provider's firewall is in their console.
 
 ### On a rented machine
 
@@ -48,7 +72,7 @@ Two things are different there, and both are outside the machine:
   [a server found by name](configuration.md#a-server-found-by-name).
 
 Oracle Cloud's Ubuntu images also reject everything but SSH with `iptables` rules of their own;
-that is the third row of the table above. Either kind of shape works there, AMD or Ampere
+that is the third row of the table above, and `--open-firewall` deals with it. Either kind of shape works there, AMD or Ampere
 (Arm). On an Ubuntu image, 22.04 or newer, install the `.deb` that matches. On an Oracle Linux
 image, 8 or newer, install the `.rpm`; its firewall is `firewalld`, the second row.
 
@@ -80,6 +104,8 @@ problem  This machine's firewall (iptables rules in /etc/iptables/rules.v4) has 
          sudo iptables -I FORWARD -i qtun0 -j ACCEPT
          sudo iptables -I FORWARD -o qtun0 -j ACCEPT
          sudo netfilter-persistent save
+         Or have them run for you:
+         sudo quantunnel server open-firewall office
 
 error: 1 of the above has to be put right
 ```

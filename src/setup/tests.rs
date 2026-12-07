@@ -247,3 +247,46 @@ fn each_firewall_is_opened_for_the_port_and_for_passing_traffic_on() {
         ]
     );
 }
+
+#[test]
+fn only_what_is_closed_is_opened() {
+    assert!(
+        HostFirewall::Ufw
+            .steps(51820, "qtun0", false, false)
+            .is_empty()
+    );
+    assert!(
+        HostFirewall::Firewalld
+            .steps(51820, "qtun0", false, false)
+            .is_empty()
+    );
+    assert_eq!(
+        HostFirewall::Ufw.steps(51820, "qtun0", false, true),
+        [
+            ["ufw", "route", "allow", "in", "on", "qtun0"],
+            ["ufw", "route", "allow", "out", "on", "qtun0"],
+        ]
+    );
+    // What makes the change last is there whichever part was asked for.
+    assert_eq!(
+        HostFirewall::SavedIptables.steps(443, "qtun0", true, false),
+        [
+            vec![
+                "iptables", "-I", "INPUT", "-p", "udp", "--dport", "443", "-j", "ACCEPT"
+            ],
+            vec!["netfilter-persistent", "save"],
+        ]
+    );
+    assert_eq!(
+        HostFirewall::Firewalld.steps(51820, "tun7", false, true),
+        [
+            vec![
+                "firewall-cmd",
+                "--permanent",
+                "--zone=trusted",
+                "--add-interface=tun7"
+            ],
+            vec!["firewall-cmd", "--reload"],
+        ]
+    );
+}

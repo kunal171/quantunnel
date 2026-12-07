@@ -69,12 +69,14 @@ choose() {
     fi
 }
 
-# download <address> <to>: with whichever of curl and wget is here.
+# download <address> <to>: with whichever of curl and wget is here. Neither
+# waits long for an address that does not answer: BusyBox's wget tries one
+# address only, and would otherwise sit there for minutes.
 download() {
     if has curl; then
-        curl -fsSL --proto '=https' --tlsv1.2 -o "$2" "$1" </dev/null
+        curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 20 -o "$2" "$1" </dev/null
     else
-        wget -q -O "$2" "$1" </dev/null
+        wget -q -T 20 -O "$2" "$1" </dev/null
     fi
 }
 
