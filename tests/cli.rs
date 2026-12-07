@@ -677,6 +677,93 @@ fn invite_and_join_produce_two_configurations_that_match() {
 }
 
 #[test]
+fn a_device_invited_for_a_limited_time_is_shown_with_its_limit() {
+    let directory = TempDir::new();
+    let server = empty_server(&directory);
+    let invite = directory.file("guest.invite");
+    let invited = succeed(&[
+        "invite",
+        text(&server),
+        "guest",
+        "--endpoint",
+        "203.0.113.10:51820",
+        "--expires",
+        "24h",
+        "--output",
+        text(&invite),
+    ]);
+
+    assert!(invited.contains("expires    20"), "{invited}");
+    assert!(
+        invited.contains("the server stops serving it then"),
+        "{invited}"
+    );
+
+    let written = std::fs::read_to_string(&server).unwrap();
+
+    assert!(written.contains("\nexpires     = 20"), "{written}");
+
+    let report = succeed(&["check", text(&server)]);
+
+    assert!(report.contains("peer       guest"), "{report}");
+    assert!(report.contains(", served until 20"), "{report}");
+
+    // The same file after the moment has come.
+    let line = written
+        .lines()
+        .find(|line| line.starts_with("expires"))
+        .unwrap();
+
+    std::fs::write(
+        &server,
+        written.replace(line, "expires     = 2020-01-01T00:00:00Z"),
+    )
+    .unwrap();
+
+    let report = succeed(&["check", text(&server)]);
+
+    assert!(
+        report.contains(", not served: its time was up at 2020-01-01T00:00:00Z"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_limit_that_is_not_a_length_of_time_is_refused_before_anything_is_changed() {
+    let directory = TempDir::new();
+    let server = empty_server(&directory);
+    let before = std::fs::read_to_string(&server).unwrap();
+
+    for (limit, reason) in [
+        ("soon", "such as 30m, 24h, 7d or 2w"),
+        ("24", "such as 30m, 24h, 7d or 2w"),
+        ("h", "such as 30m, 24h, 7d or 2w"),
+        ("-1h", "such as 30m, 24h, 7d or 2w"),
+        ("0d", "no time at all"),
+        ("600w", "longer than ten years"),
+    ] {
+        let output = quantunnel(&[
+            "invite",
+            text(&server),
+            "guest",
+            "--endpoint",
+            "203.0.113.10:51820",
+            &format!("--expires={limit}"),
+            "--output",
+            text(&directory.file("guest.invite")),
+        ]);
+        let refused = stderr(&output);
+
+        // Refused while reading the command line, like any bad usage.
+        assert_eq!(output.status.code(), Some(2), "{limit}: {refused}");
+        assert!(refused.contains(reason), "{limit}: {refused}");
+    }
+
+    assert_eq!(std::fs::read_to_string(&server).unwrap(), before);
+    assert!(!directory.file("guest.invite").exists());
+}
+
+#[test]
 fn invite_refuses_what_it_cannot_do_and_changes_nothing() {
     let directory = TempDir::new();
     let server = empty_server(&directory);

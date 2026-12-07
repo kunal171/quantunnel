@@ -1290,6 +1290,7 @@ fn invite_to(server: &str, device: &str, full_tunnel: bool) -> Request {
         full_tunnel,
         dns: Vec::new(),
         kill_switch: false,
+        expires_in: None,
     }
 }
 
@@ -1325,6 +1326,8 @@ fn server_requests_have_the_documented_shape_and_hide_the_invite() {
             connected: false,
             endpoint: None,
             seconds_since_received: None,
+            expires: None,
+            expired: false,
         },
         invite: InviteText::new("private_key = \"secret\""),
     };
@@ -1550,6 +1553,7 @@ async fn what_is_not_a_server_or_not_a_device_is_refused_and_changes_nothing() {
                 full_tunnel: false,
                 dns: Vec::new(),
                 kill_switch: true,
+                expires_in: None,
             })
             .await,
     );
@@ -1575,4 +1579,115 @@ async fn what_is_not_a_server_or_not_a_device_is_refused_and_changes_nothing() {
             .contains("already has a peer called")
     );
     assert_eq!(servers(&mut manager).await[0].devices.len(), 1);
+}
+
+#[tokio::test]
+async fn a_device_can_be_added_for_a_limited_time() {
+    use std::time::SystemTime;
+
+    use crate::config::Expiry;
+
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+
+    hub(&directory);
+
+    let mut request = invite_to("hub", "guest", false);
+
+    if let Request::Invite { expires_in, .. } = &mut request {
+        *expires_in = Some(3_600);
+    }
+
+    // The limit is counted from the daemon's own clock.
+    let earliest = Expiry::after(SystemTime::now(), Duration::from_secs(3_600));
+    let Response::Invited { device, .. } = manager.handle(request).await else {
+        panic!("the device was not added");
+    };
+    let latest = Expiry::after(SystemTime::now(), Duration::from_secs(3_600));
+    let expiry = device.expires.expect("the device has no limit");
+
+    assert!(earliest <= expiry && expiry <= latest, "{expiry}");
+    assert!(!device.expired);
+
+    let listed = servers(&mut manager).await;
+
+    assert_eq!(listed[0].devices[0].expires, Some(expiry));
+    assert!(!listed[0].devices[0].expired);
+
+    // A device without a limit says nothing about one.
+    manager.handle(invite_to("hub", "laptop", false)).await;
+
+    let listed = servers(&mut manager).await;
+    let laptop = &listed[0].devices[1];
+
+    assert_eq!((laptop.expires, laptop.expired), (None, false));
+    assert!(!serde_json::to_string(laptop).unwrap().contains("expires"));
+
+    // Once the moment has come the device is still listed, and marked.
+    let config = directory.networks().join("hub.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    let written = format!("expires     = {expiry}");
+
+    assert!(text.contains(&written), "{text}");
+    fs::write(
+        &config,
+        text.replace(&written, "expires     = 2020-01-01T00:00:00Z"),
+    )
+    .unwrap();
+
+    let listed = servers(&mut manager).await;
+    let guest = &listed[0].devices[0];
+
+    assert_eq!(guest.name, "guest");
+    assert_eq!(guest.expires, Some("2020-01-01T00:00:00Z".parse().unwrap()));
+    assert!(guest.expired);
+
+    let json = serde_json::to_string(guest).unwrap();
+
+    assert!(
+        json.contains(r#""expires":"2020-01-01T00:00:00Z","expired":true"#),
+        "{json}"
+    );
+}
+
+#[tokio::test]
+async fn a_limit_of_no_time_is_refused_and_the_member_is_optional() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+
+    hub(&directory);
+
+    let request: Request = serde_json::from_str(
+        r#"{"command":"invite","server":"hub","device":"guest","expires_in":0}"#,
+    )
+    .unwrap();
+    let reason = refusal(manager.handle(request).await);
+
+    assert!(reason.contains("no time at all"), "{reason}");
+    assert!(servers(&mut manager).await[0].devices.is_empty());
+
+    let plain: Request =
+        serde_json::from_str(r#"{"command":"invite","server":"hub","device":"guest"}"#).unwrap();
+
+    assert_eq!(plain, invite_to("hub", "guest", false));
+    assert!(
+        !serde_json::to_string(&plain)
+            .unwrap()
+            .contains("expires_in")
+    );
+
+    let limited: Request = serde_json::from_str(
+        r#"{"command":"invite","server":"hub","device":"guest","expires_in":86400}"#,
+    )
+    .unwrap();
+
+    assert!(matches!(
+        limited,
+        Request::Invite {
+            expires_in: Some(86_400),
+            ..
+        }
+    ));
 }

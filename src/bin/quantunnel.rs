@@ -7,11 +7,11 @@ use std::io::{self, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use clap::{Parser, Subcommand};
 use log::{Level, LevelFilter, Log, Metadata, Record};
-use quantunnel::config::{Config, RoleConfig};
+use quantunnel::config::{Config, Expiry, RoleConfig};
 use quantunnel::crypto::identity::PrivateIdentity;
 use quantunnel::daemon::{self, NetworkInfo, NetworkState, Request, Response, ServerInfo};
 use quantunnel::doctor::{self, EndpointFacts, FirewallFacts, Ipv6Facts, ServerFacts, Service};
@@ -155,6 +155,9 @@ enum Command {
         /// Turn the device's kill switch on. Needs --full-tunnel.
         #[arg(long)]
         kill_switch: bool,
+        /// Serve the device for this long and no longer: 30m, 24h, 7d, 2w.
+        #[arg(long, value_name = "TIME", value_parser = parse_lifetime)]
+        expires: Option<Duration>,
         /// The name the device knows this network by; the configuration
         /// file's name by default.
         #[arg(long, value_name = "NAME")]
@@ -276,6 +279,9 @@ enum NetAction {
         /// Turn the device's kill switch on.
         #[arg(long)]
         kill_switch: bool,
+        /// Serve the device for this long and no longer: 30m, 24h, 7d, 2w.
+        #[arg(long, value_name = "TIME", value_parser = parse_lifetime)]
+        expires: Option<Duration>,
         /// Where to write the invite. Defaults to `<device>.invite`.
         #[arg(long, value_name = "FILE")]
         output: Option<PathBuf>,
@@ -394,8 +400,16 @@ fn check(path: &Path) -> Result<(), RunError> {
     for peer in &keys.peers {
         let allowed: Vec<String> = peer.allowed_ips.iter().map(ToString::to_string).collect();
 
+        let limit = match peer.expires {
+            Some(expiry) if expiry.has_passed(SystemTime::now()) => {
+                format!(", not served: its time was up at {expiry}")
+            }
+            Some(expiry) => format!(", served until {expiry}"),
+            None => String::new(),
+        };
+
         println!(
-            "peer       {} {}{address}, allowed {}",
+            "peer       {} {}{address}, allowed {}{limit}",
             peer.name,
             peer.identity.id(),
             allowed.join(", ")
@@ -518,6 +532,11 @@ fn invite(
     }
 
     println!("identity   {}", invite.identity.public().id());
+
+    if let Some(expiry) = options.expires {
+        println!("expires    {expiry}; the server stops serving it then");
+    }
+
     println!(
         "invite     {} (contains a private key: treat it like a password)",
         output.display()
@@ -1347,6 +1366,31 @@ fn print_network(network: &NetworkInfo) {
     }
 }
 
+/// How long a device is to be served: a whole number and `s`, `m`, `h`,
+/// `d` or `w`.
+fn parse_lifetime(text: &str) -> Result<Duration, String> {
+    let form = "write a number and a unit, such as 30m, 24h, 7d or 2w";
+    let unit = text.chars().last().ok_or(form)?;
+    let seconds_each: u64 = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 3_600,
+        'd' => 86_400,
+        'w' => 604_800,
+        _ => return Err(form.to_owned()),
+    };
+    let count: u64 = text[..text.len() - unit.len_utf8()]
+        .parse()
+        .map_err(|_| form.to_owned())?;
+
+    match count.checked_mul(seconds_each) {
+        Some(0) => Err("a device cannot be added for no time at all".to_owned()),
+        // Ten years: longer than that is a device that stays.
+        Some(seconds) if seconds <= 315_360_000 => Ok(Duration::from_secs(seconds)),
+        _ => Err("that is longer than ten years; leave --expires out instead".to_owned()),
+    }
+}
+
 fn print_server(server: &ServerInfo) {
     let mut line = format!(
         "{:<16} {}, UDP port {}",
@@ -1377,11 +1421,16 @@ fn print_server(server: &ServerInfo) {
     }
 
     for device in &server.devices {
-        let state = match (&device.endpoint, device.connected) {
+        let mut state = match (&device.endpoint, device.connected) {
+            _ if device.expired => "its time is up".to_owned(),
             (Some(endpoint), true) => format!("connected from {endpoint}"),
             (None, true) => "connected".to_owned(),
             (_, false) => "not connected".to_owned(),
         };
+
+        if let Some(expiry) = device.expires.filter(|_| !device.expired) {
+            state.push_str(&format!(", until {expiry}"));
+        }
 
         println!(
             "  {:<14} {:<32} {state}",
@@ -1433,6 +1482,10 @@ fn net_invite(
 
     println!("added      {device} to {server}");
     println!("address    {}", added.addresses.join(", "));
+
+    if let Some(expiry) = added.expires {
+        println!("expires    {expiry}; the server stops serving it then");
+    }
     println!(
         "invite     {} (contains a private key: treat it like a password)",
         output.display()
@@ -1618,6 +1671,7 @@ fn net(socket: &Path, action: &NetAction) -> Result<(), RunError> {
             full_tunnel,
             dns,
             kill_switch,
+            expires,
             output,
         } => net_invite(
             socket,
@@ -1629,6 +1683,7 @@ fn net(socket: &Path, action: &NetAction) -> Result<(), RunError> {
                 full_tunnel: *full_tunnel,
                 dns: dns.clone(),
                 kill_switch: *kill_switch,
+                expires_in: expires.map(|lifetime| lifetime.as_secs()),
             },
             output.as_deref(),
         ),
@@ -1668,6 +1723,7 @@ fn execute(cli: &Cli) -> Result<(), RunError> {
             full_tunnel,
             dns,
             kill_switch,
+            expires,
             network,
             output,
         } => invite(
@@ -1679,6 +1735,7 @@ fn execute(cli: &Cli) -> Result<(), RunError> {
                 full_tunnel: *full_tunnel,
                 dns: dns.clone(),
                 kill_switch: *kill_switch,
+                expires: expires.map(|lifetime| Expiry::after(SystemTime::now(), lifetime)),
             },
             output.as_deref(),
         ),

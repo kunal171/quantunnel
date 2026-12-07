@@ -38,7 +38,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
@@ -48,7 +48,7 @@ use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 use zeroize::Zeroize;
 
-use crate::config::{Config, RoleConfig};
+use crate::config::{Config, Expiry, RoleConfig};
 use crate::invite::{self, Invite, InviteOptions, JoinedFiles, validate_name};
 use crate::net::cidr::IpCidr;
 use crate::net::server_address::ServerAddress;
@@ -139,6 +139,10 @@ pub enum Request {
         /// Turn the device's kill switch on; needs `full_tunnel`.
         #[serde(default)]
         kill_switch: bool,
+        /// Serve the device for this many seconds from now and no longer;
+        /// absent for a device that stays until it is removed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_in: Option<u64>,
     },
     /// Remove a device from one of this machine's servers.
     Revoke {
@@ -303,6 +307,14 @@ pub struct DeviceInfo {
     /// absent if it has not since it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds_since_received: Option<u64>,
+    /// When the server stops serving the device; absent for a device that
+    /// stays until it is removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<Expiry>,
+    /// Whether that moment had come when the daemon answered. Such a
+    /// device is still listed, and is not served.
+    #[serde(default)]
+    pub expired: bool,
 }
 
 /// Where a network is between idle and carrying traffic.
@@ -513,7 +525,12 @@ async fn read_report(path: &Path) -> Option<StatusReport> {
 
 /// A server as its configuration and, if it is running, its report
 /// describe it.
-fn describe_server(name: &str, config: &Config, report: Option<&StatusReport>) -> ServerInfo {
+fn describe_server(
+    name: &str,
+    config: &Config,
+    report: Option<&StatusReport>,
+    now: SystemTime,
+) -> ServerInfo {
     let RoleConfig::Server(server) = &config.role else {
         unreachable!("only servers are described as servers");
     };
@@ -548,6 +565,8 @@ fn describe_server(name: &str, config: &Config, report: Option<&StatusReport>) -
                 connected: seen.is_some_and(|seen| seen.state == "established"),
                 endpoint: seen.and_then(|seen| seen.endpoint),
                 seconds_since_received: seen.and_then(|seen| seen.traffic.seconds_since_received),
+                expires: peer.expires,
+                expired: peer.expires.is_some_and(|expiry| expiry.has_passed(now)),
             }
         })
         .collect();
@@ -893,16 +912,23 @@ impl Manager {
                 full_tunnel,
                 dns,
                 kill_switch,
-            } => self.invite(
-                &server,
-                &device,
-                &InviteOptions {
-                    full_tunnel,
-                    dns,
-                    kill_switch,
-                    ..InviteOptions::default()
-                },
-            ),
+                expires_in,
+            } => match expires_in {
+                Some(0) => Err("a device cannot be added for no time at all".to_owned()),
+                _ => self.invite(
+                    &server,
+                    &device,
+                    &InviteOptions {
+                        full_tunnel,
+                        dns,
+                        kill_switch,
+                        expires: expires_in.map(|seconds| {
+                            Expiry::after(SystemTime::now(), Duration::from_secs(seconds))
+                        }),
+                        ..InviteOptions::default()
+                    },
+                ),
+            },
             Request::Revoke { server, device } => self.revoke(&server, &device),
         };
 
@@ -1067,7 +1093,12 @@ impl Manager {
                 None => None,
             };
 
-            servers.push(describe_server(&name, &config, report.as_ref()));
+            servers.push(describe_server(
+                &name,
+                &config,
+                report.as_ref(),
+                SystemTime::now(),
+            ));
         }
 
         servers
@@ -1085,7 +1116,7 @@ impl Manager {
         let invite = invite::create(&path, device, options).map_err(|error| error.to_string())?;
         // Read back, so that the answer is what the server will be told.
         let config = self.server_config(server)?;
-        let device = describe_server(server, &config, None)
+        let device = describe_server(server, &config, None, SystemTime::now())
             .devices
             .into_iter()
             .find(|known| known.name == device)
