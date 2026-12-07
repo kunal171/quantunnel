@@ -4,10 +4,12 @@
 //! every button's meaning comes from the model.
 
 use eframe::egui::{self, Align, Color32, Layout, RichText};
-use quantunnel::daemon::{DEFAULT_SOCKET, NetworkInfo};
+use quantunnel::daemon::{DEFAULT_SOCKET, DeviceInfo, NetworkInfo, ServerInfo};
 
 use crate::allow;
-use crate::model::{Action, Daemon, Model, Notice, Tone, is_running, state_line};
+use crate::model::{
+    Action, Daemon, Model, Notice, Tone, device_line, is_running, server_line, state_line,
+};
 
 /// What one frame's clicks amount to.
 #[derive(Debug, Default)]
@@ -18,6 +20,8 @@ pub struct Outcome {
     pub choose_file: bool,
     /// The person wants to be allowed to use the daemon; their name.
     pub allow: Option<String>,
+    /// The person wants to save an invite; the file name to offer.
+    pub save_invite: Option<String>,
 }
 
 fn color(ui: &egui::Ui, tone: Tone) -> Color32 {
@@ -222,6 +226,198 @@ fn add_network(ui: &mut egui::Ui, model: &mut Model, outcome: &mut Outcome) {
     });
 }
 
+/// The invite of the device that was just added, which exists nowhere else
+/// until it is saved.
+fn unsaved_invite(ui: &mut egui::Ui, model: &mut Model, outcome: &mut Outcome) {
+    let Some(unsaved) = model.unsaved().cloned() else {
+        return;
+    };
+
+    ui.group(|ui| {
+        ui.set_width(ui.available_width());
+        ui.label(
+            RichText::new(format!(
+                "{} was added to {}",
+                unsaved.device, unsaved.server
+            ))
+            .strong(),
+        );
+        ui.label(
+            "Save its invite file and send it to the device. The file is the only way for the \
+             device to join, and it cannot be made again.",
+        );
+
+        ui.horizontal_wrapped(|ui| {
+            if model.saving() {
+                ui.spinner();
+                ui.label("Waiting for the file window…");
+            } else if ui.button("Save the invite file…").clicked() {
+                outcome.save_invite = model.start_saving();
+            }
+
+            let idle = model.busy().is_none() && !model.saving();
+
+            if ui
+                .add_enabled(idle, egui::Button::new("Remove the device again"))
+                .clicked()
+            {
+                outcome.actions.extend(model.discard_invite());
+            }
+        });
+    });
+
+    ui.add_space(10.0);
+}
+
+fn device(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    server: &ServerInfo,
+    device: &DeviceInfo,
+    outcome: &mut Outcome,
+) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(&device.name).strong());
+        notice(ui, &device_line(device));
+    });
+
+    let asked = model
+        .confirming_revoke
+        .as_ref()
+        .is_some_and(|(asked_server, asked_device)| {
+            asked_server == &server.name && asked_device == &device.name
+        });
+
+    if asked {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!(
+                "Remove {}? It is cut off, and its invite stops working.",
+                device.name
+            ));
+
+            if ui.button("Yes, remove").clicked() {
+                outcome.actions.extend(model.start(Action::Revoke {
+                    server: server.name.clone(),
+                    device: device.name.clone(),
+                }));
+            }
+
+            if ui.button("Keep").clicked() {
+                model.confirming_revoke = None;
+            }
+        });
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(device.addresses.join(", "));
+
+            let remove = ui.add_enabled(
+                model.busy().is_none(),
+                egui::Button::new("Remove…").small().frame(false),
+            );
+
+            if remove.clicked() {
+                model.confirming_revoke = Some((server.name.clone(), device.name.clone()));
+            }
+        });
+    }
+}
+
+fn new_device(ui: &mut egui::Ui, model: &mut Model, server: &ServerInfo, outcome: &mut Outcome) {
+    let naming = model
+        .adding
+        .as_ref()
+        .is_some_and(|form| form.server == server.name);
+
+    if !naming {
+        let add = ui
+            .add_enabled(model.can_add_device(), egui::Button::new("Add a device…"))
+            .on_disabled_hover_text(if model.unsaved().is_some() {
+                "Save the last invite first"
+            } else {
+                "One moment…"
+            });
+
+        if add.clicked() {
+            model.name_device(&server.name);
+        }
+
+        return;
+    }
+
+    let ready = model.can_add_device();
+    let mut add = false;
+    let mut cancel = false;
+
+    if let Some(form) = &mut model.adding {
+        ui.label("A name for the device:");
+        ui.add(
+            egui::TextEdit::singleline(&mut form.name)
+                .desired_width(f32::INFINITY)
+                .hint_text("laptop"),
+        );
+
+        // Sending everything through a server that passes nothing on would
+        // leave the device with no internet.
+        if server.nat {
+            ui.checkbox(
+                &mut form.full_tunnel,
+                "Send all of the device's traffic through this network",
+            );
+        }
+
+        ui.horizontal(|ui| {
+            let named = !form.name.trim().is_empty();
+
+            add = ui
+                .add_enabled(ready && named, egui::Button::new("Add"))
+                .clicked();
+            cancel = ui.button("Cancel").clicked();
+        });
+    }
+
+    if add {
+        outcome.actions.extend(model.add_device());
+    } else if cancel {
+        model.adding = None;
+    }
+}
+
+fn server(ui: &mut egui::Ui, model: &mut Model, server: &ServerInfo, outcome: &mut Outcome) {
+    ui.group(|ui| {
+        // As wide as the networks above it, however little it says.
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(&server.name).strong().size(16.0));
+        notice(ui, &server_line(server));
+
+        let mut facts = Vec::new();
+
+        if let Some(endpoint) = &server.endpoint {
+            facts.push(format!("Devices reach it at {endpoint}"));
+        }
+
+        if server.nat {
+            facts.push("passes traffic on to the internet".to_owned());
+        }
+
+        if !facts.is_empty() {
+            ui.weak(facts.join(" · "));
+        }
+
+        ui.add_space(4.0);
+
+        if server.devices.is_empty() {
+            ui.label("No devices yet.");
+        }
+
+        for info in &server.devices {
+            device(ui, model, server, info, outcome);
+        }
+
+        ui.add_space(4.0);
+        new_device(ui, model, server, outcome);
+    });
+}
+
 /// Draws the whole window into `ui` and returns what was asked for.
 pub fn draw(ui: &mut egui::Ui, model: &mut Model) -> Outcome {
     let mut outcome = Outcome::default();
@@ -265,6 +461,8 @@ pub fn draw(ui: &mut egui::Ui, model: &mut Model) -> Outcome {
                 return;
             }
 
+            unsaved_invite(ui, model, &mut outcome);
+
             ui.heading("Networks");
 
             let networks = model.networks().to_vec();
@@ -279,6 +477,18 @@ pub fn draw(ui: &mut egui::Ui, model: &mut Model) -> Outcome {
 
             ui.add_space(14.0);
             add_network(ui, model, &mut outcome);
+
+            let servers = model.servers().to_vec();
+
+            if !servers.is_empty() {
+                ui.add_space(14.0);
+                ui.heading("Networks this computer runs");
+                ui.label("Add a device here, then send it the invite file that is made for it.");
+
+                for info in &servers {
+                    server(ui, model, info, &mut outcome);
+                }
+            }
 
             ui.add_space(14.0);
             ui.weak("Closing this window does not disconnect.");

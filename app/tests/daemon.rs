@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use quantunnel::crypto::identity::PrivateIdentity;
 use quantunnel::daemon::{ControlSocket, Launcher, Manager, NetworkState};
 use quantunnel::invite::Invite;
+use quantunnel::setup::{ServerSetup, create_server};
 use quantunnel_app::model::{Action, Daemon, Model, Tone};
 use quantunnel_app::worker::{Socket, Worker};
 
@@ -198,5 +199,98 @@ fn the_application_follows_a_network_from_invite_to_removal() {
     drop(daemon);
     settle(&mut model, &worker, "the daemon is missed again", |model| {
         model.daemon() == &Daemon::NotRunning
+    });
+}
+
+#[test]
+fn the_application_adds_a_device_to_a_server_and_removes_it() {
+    let directory = TempDir::new("server");
+    let socket = directory.0.join("control.sock");
+
+    create_server(&ServerSetup {
+        directory: directory.0.join("networks"),
+        name: "hub".to_owned(),
+        address: "10.210.0.1/24".parse().unwrap(),
+        address6: Some("fd00:210::1/64".parse().unwrap()),
+        port: 51820,
+        endpoint: "203.0.113.10:51820".parse().unwrap(),
+        nat: true,
+        status_socket: Some(directory.0.join("hub.sock")),
+    })
+    .unwrap();
+
+    let _daemon = start_daemon(&directory.0, &socket);
+    let mut model = Model::new();
+    let worker = Worker::start(Socket::new(&socket), || {});
+
+    settle(&mut model, &worker, "the server is listed", |model| {
+        model.servers().len() == 1
+    });
+
+    let hub = model.servers()[0].clone();
+
+    assert_eq!(hub.name, "hub");
+    assert!(!hub.running, "nothing answers on its status socket");
+    assert!(hub.nat);
+    assert!(hub.devices.is_empty());
+    assert!(
+        model.networks().is_empty(),
+        "a server is not a network to connect"
+    );
+
+    model.name_device("hub");
+    model.adding.as_mut().unwrap().name = "phone".to_owned();
+    model.adding.as_mut().unwrap().full_tunnel = true;
+
+    let add = model.add_device();
+
+    perform(&mut model, &worker, add);
+    assert_eq!(model.message(), None);
+    settle(&mut model, &worker, "the device is listed", |model| {
+        model.servers()[0].devices.len() == 1
+    });
+
+    let phone = model.servers()[0].devices[0].clone();
+
+    assert_eq!(phone.name, "phone");
+    assert_eq!(phone.addresses, ["10.210.0.2", "fd00:210::2"]);
+    assert!(!phone.connected);
+
+    // The invite exists only in the window until it is saved.
+    let file = directory.0.join(model.start_saving().unwrap());
+
+    model.save_invite(Some(&file));
+    assert_eq!(model.message().unwrap().tone, Tone::Good);
+    assert_eq!(model.unsaved(), None);
+
+    let invite = Invite::load(&file).unwrap();
+
+    assert_eq!(invite.network, "hub");
+    assert_eq!(invite.name, "phone");
+    assert!(invite.full_tunnel);
+    assert_eq!(invite.endpoint.to_string(), "203.0.113.10:51820");
+
+    // The same name again is refused in the daemon's own words, and the
+    // form stays for another.
+    model.name_device("hub");
+    model.adding.as_mut().unwrap().name = "phone".to_owned();
+
+    let again = model.add_device();
+
+    perform(&mut model, &worker, again);
+    assert_eq!(model.message().unwrap().tone, Tone::Bad);
+    assert!(model.message().unwrap().text.contains("already"));
+    assert!(model.adding.is_some());
+    assert_eq!(model.unsaved(), None);
+
+    let remove = model.start(Action::Revoke {
+        server: "hub".to_owned(),
+        device: "phone".to_owned(),
+    });
+
+    perform(&mut model, &worker, remove);
+    assert_eq!(model.message(), None);
+    settle(&mut model, &worker, "the device is gone", |model| {
+        model.servers()[0].devices.is_empty()
     });
 }

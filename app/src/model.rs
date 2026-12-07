@@ -3,7 +3,7 @@
 use std::io;
 use std::path::Path;
 
-use quantunnel::daemon::{NetworkInfo, NetworkState, Response};
+use quantunnel::daemon::{DeviceInfo, InviteText, NetworkInfo, NetworkState, Response, ServerInfo};
 use quantunnel::invite::Invite;
 use quantunnel::runtime::StatusReport;
 
@@ -47,6 +47,22 @@ pub enum Action {
     Join(String),
     /// Forget this network.
     Leave(String),
+    /// Add a device to a server this computer runs.
+    Invite {
+        /// The server's name.
+        server: String,
+        /// A name for the device.
+        device: String,
+        /// Send all of the device's traffic through the server.
+        full_tunnel: bool,
+    },
+    /// Remove a device from a server this computer runs.
+    Revoke {
+        /// The server's name.
+        server: String,
+        /// The device's name.
+        device: String,
+    },
 }
 
 impl std::fmt::Debug for Action {
@@ -57,6 +73,12 @@ impl std::fmt::Debug for Action {
             Self::Disconnect => formatter.write_str("Disconnect"),
             Self::Join(_) => formatter.write_str("Join(<hidden>)"),
             Self::Leave(network) => write!(formatter, "Leave({network:?})"),
+            Self::Invite { server, device, .. } => {
+                write!(formatter, "Invite({server:?}, {device:?})")
+            }
+            Self::Revoke { server, device } => {
+                write!(formatter, "Revoke({server:?}, {device:?})")
+            }
         }
     }
 }
@@ -69,6 +91,8 @@ impl Action {
             Self::Disconnect => "Disconnecting…".to_owned(),
             Self::Join(_) => "Joining…".to_owned(),
             Self::Leave(network) => format!("Removing {network}…"),
+            Self::Invite { server, device, .. } => format!("Adding {device} to {server}…"),
+            Self::Revoke { server, device } => format!("Removing {device} from {server}…"),
         }
     }
 }
@@ -78,8 +102,39 @@ impl Action {
 pub struct Snapshot {
     /// Every network this device has joined.
     pub networks: Vec<NetworkInfo>,
+    /// Every server this computer runs, with its devices.
+    pub servers: Vec<ServerInfo>,
     /// The connected tunnel's own report, when one is connected.
     pub report: Option<StatusReport>,
+}
+
+/// A device being named, before it is added to a server.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewDevice {
+    /// The server it is for.
+    pub server: String,
+    /// The name typed so far.
+    pub name: String,
+    /// Send all of the device's traffic through the server.
+    pub full_tunnel: bool,
+}
+
+/// The invite of a device that was just added. Nothing else has a copy, so
+/// it stays here until it is in a file or the device is removed again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsaved {
+    /// The server the device was added to.
+    pub server: String,
+    /// The device's name.
+    pub device: String,
+    text: InviteText,
+}
+
+impl Unsaved {
+    /// The name to offer for the invite's file.
+    pub fn file_name(&self) -> String {
+        format!("{}.invite", self.device)
+    }
 }
 
 /// News from the worker.
@@ -140,6 +195,14 @@ pub struct Model {
     pub user: Option<String>,
     /// Whether the desktop is asking for an administrator's password.
     allowing: bool,
+    /// The device being named for one of this computer's servers.
+    pub adding: Option<NewDevice>,
+    /// The server and device whose removal is waiting for a second click.
+    pub confirming_revoke: Option<(String, String)>,
+    /// The invite of the device that was added last, until it is saved.
+    unsaved: Option<Unsaved>,
+    /// Whether the desktop is asking where to save that invite.
+    saving: bool,
 }
 
 /// Whether a network has a tunnel running.
@@ -195,6 +258,124 @@ impl Model {
     /// The networks, sorted by name.
     pub fn networks(&self) -> &[NetworkInfo] {
         &self.snapshot.networks
+    }
+
+    /// The servers this computer runs, sorted by name.
+    pub fn servers(&self) -> &[ServerInfo] {
+        &self.snapshot.servers
+    }
+
+    /// The invite that still has to be saved, if there is one.
+    pub fn unsaved(&self) -> Option<&Unsaved> {
+        self.unsaved.as_ref()
+    }
+
+    /// Whether the desktop is asking where to save an invite.
+    pub fn saving(&self) -> bool {
+        self.saving
+    }
+
+    /// Whether a device can be added now: nothing is under way, and the
+    /// last invite is not still waiting for a file.
+    pub fn can_add_device(&self) -> bool {
+        self.busy.is_none() && self.unsaved.is_none()
+    }
+
+    /// Opens the form that names a new device for `server`.
+    pub fn name_device(&mut self, server: &str) {
+        self.adding = Some(NewDevice {
+            server: server.to_owned(),
+            ..NewDevice::default()
+        });
+    }
+
+    /// Starts adding the device that has been named. The form stays until
+    /// the service has taken the device, so a refused name can be changed.
+    pub fn add_device(&mut self) -> Option<Action> {
+        if !self.can_add_device() {
+            return None;
+        }
+
+        let form = self.adding.clone()?;
+        let device = form.name.trim();
+
+        if device.is_empty() {
+            return None;
+        }
+
+        self.start(Action::Invite {
+            server: form.server.clone(),
+            device: device.to_owned(),
+            full_tunnel: form.full_tunnel,
+        })
+    }
+
+    /// Records that the person asked to save the invite and returns the
+    /// file name to offer, or `None` if there is nothing to save or the
+    /// desktop is already asking.
+    pub fn start_saving(&mut self) -> Option<String> {
+        if self.saving {
+            return None;
+        }
+
+        let name = self.unsaved.as_ref()?.file_name();
+
+        self.saving = true;
+        self.message = None;
+
+        Some(name)
+    }
+
+    /// Takes in where the person chose to save the invite, or `None` if
+    /// they chose nowhere, and writes it there for their eyes only.
+    pub fn save_invite(&mut self, path: Option<&Path>) {
+        self.saving = false;
+
+        let (Some(path), Some(unsaved)) = (path, &self.unsaved) else {
+            return;
+        };
+        // The desktop has already asked whether to replace a file.
+        let cleared = match std::fs::remove_file(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.to_string()),
+            _ => Ok(()),
+        };
+        let saved = cleared.and_then(|()| {
+            Invite::from_text(unsaved.text.as_str())
+                .and_then(|invite| invite.save(path))
+                .map_err(|error| error.to_string())
+        });
+
+        match saved {
+            Ok(()) => {
+                self.message = Some(Notice::new(
+                    Tone::Good,
+                    format!(
+                        "Saved {}. Send it to {} over a channel you trust, then delete it: it \
+                         contains that device's private key.",
+                        path.display(),
+                        unsaved.device
+                    ),
+                ));
+                self.unsaved = None;
+            }
+            Err(error) => {
+                self.message = Some(Notice::new(
+                    Tone::Bad,
+                    format!("Could not save {}: {error}.", path.display()),
+                ));
+            }
+        }
+    }
+
+    /// Starts removing the device whose invite was never saved.
+    pub fn discard_invite(&mut self) -> Option<Action> {
+        let unsaved = self.unsaved.as_ref()?;
+        let action = Action::Revoke {
+            server: unsaved.server.clone(),
+            device: unsaved.device.clone(),
+        };
+
+        self.start(action)
     }
 
     /// The network that has a tunnel running, if any.
@@ -265,6 +446,42 @@ impl Model {
                 {
                     self.confirming_leave = None;
                 }
+
+                let has = |server: &str, device: &str| {
+                    self.snapshot.servers.iter().any(|known| {
+                        known.name == server && known.devices.iter().any(|it| it.name == device)
+                    })
+                };
+
+                if let Some((server, device)) = &self.confirming_revoke
+                    && !has(server, device)
+                {
+                    self.confirming_revoke = None;
+                }
+
+                // An invite for a device its server no longer has opens
+                // nothing. A server that is not listed says nothing either
+                // way.
+                if let Some(unsaved) = &self.unsaved
+                    && self
+                        .snapshot
+                        .servers
+                        .iter()
+                        .any(|known| known.name == unsaved.server)
+                    && !has(&unsaved.server, &unsaved.device)
+                {
+                    self.unsaved = None;
+                }
+
+                if let Some(form) = &self.adding
+                    && !self
+                        .snapshot
+                        .servers
+                        .iter()
+                        .any(|known| known.name == form.server)
+                {
+                    self.adding = None;
+                }
             }
             Update::Polled(Err(daemon)) => {
                 self.daemon = Some(daemon);
@@ -277,13 +494,39 @@ impl Model {
 
                 self.message = match result {
                     Ok(Response::Error { message }) => Some(Notice::new(Tone::Bad, message)),
+                    Ok(Response::Invited {
+                        server,
+                        device,
+                        invite,
+                    }) => {
+                        self.adding = None;
+                        self.unsaved = Some(Unsaved {
+                            server,
+                            device: device.name,
+                            text: invite,
+                        });
+
+                        None
+                    }
                     Ok(_) => match action {
                         Action::Join(_) => Some(Notice::new(
                             Tone::Good,
                             "Joined. You can delete the invite file now: it contains this \
                              device's private key.",
                         )),
-                        Action::Connect(_) | Action::Disconnect | Action::Leave(_) => None,
+                        Action::Revoke { server, device } => {
+                            if self.unsaved.as_ref().is_some_and(|unsaved| {
+                                unsaved.server == server && unsaved.device == device
+                            }) {
+                                self.unsaved = None;
+                            }
+
+                            None
+                        }
+                        Action::Connect(_)
+                        | Action::Disconnect
+                        | Action::Leave(_)
+                        | Action::Invite { .. } => None,
                     },
                     Err(daemon) => {
                         self.daemon = Some(daemon);
@@ -303,6 +546,7 @@ impl Model {
 
         self.message = None;
         self.confirming_leave = None;
+        self.confirming_revoke = None;
         self.busy = Some(action.clone());
 
         Some(action)
@@ -492,6 +736,38 @@ pub fn state_line(network: &NetworkInfo) -> Notice {
                 network.error.as_deref().unwrap_or("no reason was given")
             ),
         ),
+    }
+}
+
+/// One line under a server's name: whether it runs, and who is there.
+pub fn server_line(server: &ServerInfo) -> Notice {
+    if !server.running {
+        return Notice::new(Tone::Idle, "Not running");
+    }
+
+    let connected = server
+        .devices
+        .iter()
+        .filter(|device| device.connected)
+        .count();
+
+    match server.devices.len() {
+        0 => Notice::new(Tone::Good, "Running"),
+        1 if connected == 1 => Notice::new(Tone::Good, "Running · its device is connected"),
+        1 => Notice::new(Tone::Good, "Running · its device is not connected"),
+        total => Notice::new(
+            Tone::Good,
+            format!("Running · {connected} of {total} devices connected"),
+        ),
+    }
+}
+
+/// A device's state in words.
+pub fn device_line(device: &DeviceInfo) -> Notice {
+    match (device.connected, device.seconds_since_received) {
+        (true, _) => Notice::new(Tone::Good, "Connected"),
+        (false, Some(seconds)) => Notice::new(Tone::Idle, format!("Last heard {}", ago(seconds))),
+        (false, None) => Notice::new(Tone::Idle, "Not connected"),
     }
 }
 

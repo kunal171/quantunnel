@@ -256,6 +256,13 @@ the privileges live in a small service, and everything else talks to it.
 The interface is exercised by headless click tests. It has no privileges and stores nothing:
 closing the window changes nothing, because the daemon holds the connection.
 
+On a computer that runs a server the same window lists its devices and adds and removes them,
+through the daemon's `servers`, `invite` and `revoke`. The one thing the window holds is the
+invite of a device it has just added, which nothing else has a copy of: it stays in the model,
+unprinted, until the person has saved it to a file that only they can read or has removed the
+device again. A daemon older than the window answers `servers` with an error, and the window
+then simply shows no servers.
+
 **The icon in the panel is a process of its own**, `quantunnel-app --tray`, started at login
 from `/etc/xdg/autostart` and by the window when it opens. It is the same model and worker
 with a different face: `tray::view` is a function from the model to a colour, a line of text

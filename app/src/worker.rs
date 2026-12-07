@@ -100,6 +100,21 @@ fn as_request(action: &Action) -> Request {
         Action::Leave(network) => Request::Leave {
             network: network.clone(),
         },
+        Action::Invite {
+            server,
+            device,
+            full_tunnel,
+        } => Request::Invite {
+            server: server.clone(),
+            device: device.clone(),
+            full_tunnel: *full_tunnel,
+            dns: Vec::new(),
+            kill_switch: false,
+        },
+        Action::Revoke { server, device } => Request::Revoke {
+            server: server.clone(),
+            device: device.clone(),
+        },
     }
 }
 
@@ -113,7 +128,13 @@ pub fn poll(transport: &impl Transport) -> Result<Snapshot, Daemon> {
         other => return Err(unexpected(other)),
     };
 
-    // The report is only worth a second round trip while something runs.
+    let servers = match ask(transport, &Request::Servers)? {
+        Response::Servers { servers } => servers,
+        // A service older than this window does not know the question.
+        _ => Vec::new(),
+    };
+
+    // The report is only worth another round trip while something runs.
     let report = if networks.iter().any(|network| is_running(network.state)) {
         match ask(transport, &Request::Status)? {
             Response::Status { report, .. } => report.map(|report| *report),
@@ -123,7 +144,11 @@ pub fn poll(transport: &impl Transport) -> Result<Snapshot, Daemon> {
         None
     };
 
-    Ok(Snapshot { networks, report })
+    Ok(Snapshot {
+        networks,
+        servers,
+        report,
+    })
 }
 
 fn run(
