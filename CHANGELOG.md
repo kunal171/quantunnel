@@ -4,6 +4,24 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.28.0
+
+### Added
+
+- The desktop application manages the networks this computer runs. Below the networks it has
+  joined, the window lists each server with its devices and which of them are connected.
+  **Add a device…** names one and, if the server passes traffic on, can send all of the
+  device's traffic through it; **Save the invite file…** then writes the one file the device
+  needs, readable by its owner alone. **Remove…** beside a device cuts it off. The running
+  server takes each change on by itself.
+- The invite of a device that was just added is kept in the window until it has been saved,
+  and **Remove the device again** takes back a device whose invite is not wanted.
+
+### Changed
+
+- The application asks the daemon for its servers each time it looks. With a daemon older
+  than 0.27.0 the list is simply empty.
+
 ## 0.27.0
 
 ### Added
