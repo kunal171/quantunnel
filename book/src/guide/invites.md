@@ -36,9 +36,9 @@ What it does on the server:
 - appends a `[[peer]]` block to the configuration file, leaving the rest of the file, comments
   included, as it was.
 
-A server that runs as the service `quantunnel@office` is reloaded for you, and knows the
-device at once. One started by hand takes the device on when you reload it:
-`sudo kill -HUP "$(pidof quantunnel)"`. Devices already connected are not disturbed.
+A running server knows the device within a couple of seconds, with nothing more to run: it
+sees that its file has changed. One that runs as the service `quantunnel@office` is also
+reloaded for you, and knows the device at once. Devices already connected are not disturbed.
 
 | Option | Meaning |
 |---|---|
@@ -80,7 +80,7 @@ sudo quantunnel revoke office laptop
 
 The device's block and its key are removed from the server. A server that runs as a service is
 reloaded for you; the device is cut off at once and its address is free for the next invite.
-Reload a server started by hand yourself.
+A server started by hand cuts it off by itself within a couple of seconds.
 
 ## How secret is an invite?
 

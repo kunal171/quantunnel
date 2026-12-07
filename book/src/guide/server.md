@@ -226,13 +226,17 @@ A firewall on the machine that drops forwarded packets still does so; see
 
 ## Adding and removing peers
 
-A running server applies changes to its `[[peer]]` blocks, whether you edited them or
-`quantunnel invite` and `quantunnel revoke` did, when it receives `SIGHUP`:
+A running server applies changes to its `[[peer]]` blocks by itself, whether you edited them
+or `quantunnel invite` and `quantunnel revoke` did. It looks at its configuration file every
+two seconds and reads it again when it has changed, however the server was started:
 
 ```bash
 quantunnel check server.toml       # a file with a mistake would be refused anyway
-sudo kill -HUP "$(pidof quantunnel)"          # or: sudo systemctl reload quantunnel@office
 ```
+
+`SIGHUP` makes it read the file at once, which is what `systemctl reload quantunnel@office`
+sends. That is also the way after changing only a key file the configuration names: the
+server watches the configuration file, not the keys.
 
 | In the new file | What happens |
 |---|---|
@@ -245,17 +249,18 @@ sudo kill -HUP "$(pidof quantunnel)"          # or: sudo systemctl reload quantu
 The log says what was done:
 
 ```text
-info  received SIGHUP; reading server.toml again
+info  server.toml has changed; reading it again
 info  reloaded: 1 added, 0 removed, 0 replaced, 0 renamed, 3 unchanged
 ```
 
 A file that is not valid, or that names a key file that cannot be read, changes nothing: the
 server logs `reload failed; nothing was changed: …` with the offending key and keeps running as
-it was.
+it was. That includes a file caught half written; the server reads it again when it changes
+again.
 
 Only peers are reloaded. A change to `[interface]`, including the private key, is noted in the
-log and takes effect at the next start. A client ignores `SIGHUP`; restart it to change its
-configuration.
+log and takes effect at the next start. A client has nothing that can change while it runs and says so in its log; restart it to
+change its configuration.
 
 A removed client notices on its own after its keepalives go unanswered, about 30 seconds, and
 then keeps trying to reconnect until it is stopped.

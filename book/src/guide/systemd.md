@@ -83,7 +83,8 @@ host stays closed.
 
 ## Changing peers without a restart
 
-Edit the server's configuration file, check it, and reload:
+Edit the server's configuration file and check it. The running server reads the file again
+within two seconds of the change; a reload makes that at once:
 
 ```bash
 quantunnel check /etc/quantunnel/office.toml

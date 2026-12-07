@@ -628,8 +628,14 @@ fn invite_and_join_produce_two_configurations_that_match() {
 
     assert!(invited.contains("address    10.210.0.2/24"), "{invited}");
     assert!(invited.contains("quantunnel net join"), "{invited}");
+    // Nothing to run on the server: it sees that its file has changed.
     assert!(
-        invited.contains("systemctl reload quantunnel@office"),
+        invited.contains("A running server takes the device on by itself"),
+        "{invited}"
+    );
+    assert!(!invited.contains("reload"), "{invited}");
+    assert!(
+        invited.contains("3. Delete the invite file on both sides."),
         "{invited}"
     );
 

@@ -123,8 +123,10 @@ routes:   inner address ─▶ the peer whose allowed addresses contain it
 A peer has no configured address. The server learns where a peer is from the datagrams it
 sends, and moves the endpoint only on the newest authenticated frame of the current session.
 An inner packet from a peer must come from that peer's allowed addresses. Peers are added and
-removed while the server runs: `SIGHUP` reads the configuration again and applies the
-difference without disturbing the others.
+removed while the server runs: the server reads its configuration again when the file changes
+(it compares the file's number, time and length every two seconds) or on `SIGHUP`, and applies
+the difference without disturbing the others. Nothing has to reach the running process to add
+a device, which is what lets `invite::create` be all there is to it.
 
 Public-key work is done only for clients that have earned it: a bounded table of pending
 handshakes, a cookie that proves a client receives at the address it sends from once the table

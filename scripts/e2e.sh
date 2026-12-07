@@ -460,9 +460,9 @@ stop_client TERM
 [ "$(stat -c %a "$WORK/phone.invite")" = 600 ] || fail "the invite file is not private"
 pass "quantunnel invite adds a device and writes a private invite file"
 
-kill -HUP "$SERVER_PID"
+# Nobody tells the server: it sees that its file has changed.
 wait_for_log server.log "reloaded: 1 added, 0 removed, 0 replaced, 0 renamed, 2 unchanged" \
-    "the running server takes the invited device on when reloaded"
+    "the running server takes the invited device on by itself"
 
 "$BINARY" join "$WORK/phone.invite" --dir "$WORK/phone" >/dev/null
 "$BINARY" check "$WORK/phone/office.toml" >/dev/null
@@ -475,9 +475,8 @@ status_says server.toml "^peer       phone .*, established at $CLIENT_OUTER:" \
     "the server knows the invited device by name"
 
 "$BINARY" revoke "$WORK/server.toml" phone >/dev/null
-kill -HUP "$SERVER_PID"
 wait_for_log server.log "reloaded: 0 added, 1 removed, 0 replaced, 0 renamed, 2 unchanged" \
-    "quantunnel revoke and a reload remove the device"
+    "quantunnel revoke removes the device from the running server"
 blocked "a revoked device is cut off" "$SERVER_INNER"
 stop_client TERM
 CLIENT_CONFIG="$WORK/client.toml"

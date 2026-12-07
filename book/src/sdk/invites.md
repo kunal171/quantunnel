@@ -27,7 +27,8 @@ IPv6 is still written as version 1 (`IPV4_INVITE_VERSION`), which older programs
 `Invite::version()` says which.
 
 `create` and `revoke` change the server's *files*. A running server picks the change up when it
-is reloaded: send the new `Config` to `run_with_reloads`, or signal the program with `SIGHUP`.
+is reloaded: `shutdown::reload_requested` does that by itself when the file changes, or send
+the new `Config` to `run_with_reloads` yourself.
 See [Managing peers on a server](peers.md).
 
 ## Without files on the device

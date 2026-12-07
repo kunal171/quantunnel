@@ -410,7 +410,8 @@ fn up(path: &Path) -> Result<(), RunError> {
         .enable_all()
         .build()?
         .block_on(async {
-            // SIGHUP, which `systemctl reload` sends, reads the file again.
+            // The file is read again when it changes, and on SIGHUP, which
+            // `systemctl reload` sends.
             let reloads = shutdown::reload_requested(path)?;
 
             runtime::run_with_reloads(&config, shutdown::signal_received()?, reloads).await
@@ -489,35 +490,29 @@ fn invite(
     );
     println!();
 
-    let mut step = 1;
-
     match reload_service(config) {
         Reload::Done(unit) => println!("The running server ({unit}) knows the device now."),
         Reload::Failed(unit, error) => {
-            println!("{step}. Reloading {unit} failed ({error}). Reload it yourself:");
-            println!("   sudo systemctl reload {unit}");
-            step += 1;
-        }
-        Reload::NotAService => {
             println!(
-                "{step}. If the server is running, reload it:  sudo systemctl reload quantunnel@{}",
-                invite.network
+                "Reloading {unit} failed ({error}); the server takes the device on by itself \
+                 within a few seconds."
             );
-            println!("   or:  sudo kill -HUP <pid of quantunnel>");
-            step += 1;
+        }
+        // A server started by hand sees that its file has changed.
+        Reload::NotAService => {
+            println!("A running server takes the device on by itself within a few seconds.");
         }
     }
 
     println!(
-        "{step}. Send {} to the device over a channel you trust.",
+        "1. Send {} to the device over a channel you trust.",
         output.display()
     );
     println!(
-        "{}. On the device: open Quantunnel and choose the file, or run\n   quantunnel net join {}",
-        step + 1,
+        "2. On the device: open Quantunnel and choose the file, or run\n   quantunnel net join {}",
         output.display()
     );
-    println!("{}. Delete the invite file on both sides.", step + 2);
+    println!("3. Delete the invite file on both sides.");
 
     Ok(())
 }
@@ -1221,14 +1216,13 @@ fn revoke(config: &Path, name: &str) -> Result<(), RunError> {
     match reload_service(config) {
         Reload::Done(unit) => println!("The running server ({unit}) has cut it off."),
         Reload::Failed(unit, error) => {
-            println!("Reloading {unit} failed ({error}); it is served until you reload it:");
-            println!("  sudo systemctl reload {unit}");
+            println!(
+                "Reloading {unit} failed ({error}); the server cuts it off by itself within a \
+                 few seconds."
+            );
         }
         Reload::NotAService => {
-            println!("A running server keeps serving it until it is reloaded:");
-            println!(
-                "  sudo systemctl reload quantunnel@<name>   or   sudo kill -HUP <pid of quantunnel>"
-            );
+            println!("A running server cuts it off by itself within a few seconds.");
         }
     }
 
