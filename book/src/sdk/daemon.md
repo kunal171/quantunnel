@@ -85,10 +85,14 @@ and a device is:
 | `connected` | boolean | Whether it has a session with the server now; `false` when the server is not running |
 | `endpoint` | string | Where the server last heard it from; absent if it has not |
 | `seconds_since_received` | number | Absent if nothing has arrived since the server started |
+| `expires` | string | When the server stops serving the device, as `2026-12-08T14:00:00Z`; absent for a device that stays |
+| `expired` | boolean | Whether that moment had come when the daemon answered. Such a device is still listed and is not served. |
 
-`invite` takes three optional members: `"full_tunnel": true` sends all of the device's traffic
+`invite` takes four optional members: `"full_tunnel": true` sends all of the device's traffic
 through the server, and with it `"dns": ["10.210.0.1"]` names resolvers for the device and
-`"kill_switch": true` turns its kill switch on. The answer's `invite` is the text of an
+`"kill_switch": true` turns its kill switch on. `"expires_in": 86400` has the server serve the
+device for that many seconds from now, by the daemon's clock, and
+[no longer](../guide/invites.md#a-device-for-a-limited-time). The answer's `invite` is the text of an
 [invite file](../guide/invites.md), exactly what `join` takes on the device. It holds the
 device's private key and the daemon keeps no copy: write it to a file only its owner can read,
 hand it over, and delete it. If you cannot keep it, `revoke` the device, because nothing can

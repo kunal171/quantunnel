@@ -50,6 +50,7 @@ reloaded for you, and knows the device at once. Devices already connected are no
 | `--full-tunnel` | Send all of the device's IPv4 traffic through the tunnel. Without it, only traffic for the tunnel network. |
 | `--dns ADDRESS` | A resolver for the device to use through the tunnel; repeatable. Needs `--full-tunnel`. |
 | `--kill-switch` | Turn the device's [kill switch](full-tunnel.md#kill_switch) on. Needs `--full-tunnel`. |
+| `--expires TIME` | Serve the device for this long and no longer: `30m`, `24h`, `7d`, `2w`. See [a device for a limited time](#a-device-for-a-limited-time). |
 | `--network NAME` | What the device calls this network, and the name of its files. Defaults to the configuration file's name. |
 | `--output FILE` | Where to write the invite. Defaults to `<name>.invite`. |
 
@@ -86,6 +87,43 @@ The device's block and its key are removed from the server. A server that runs a
 reloaded for you; the device is cut off at once and its address is free for the next invite.
 A server started by hand cuts it off by itself within a couple of seconds.
 
+## A device for a limited time
+
+For a guest, or for anything that should not be let in for good:
+
+```bash
+sudo quantunnel invite office guest --expires 24h
+```
+
+```text
+added      guest to /etc/quantunnel/office.toml
+address    10.210.0.5/24
+expires    2026-12-08T14:00:00Z; the server stops serving it then
+```
+
+The device joins and connects like any other. When the time is up the server cuts it off by
+itself, in the middle of a connection if there is one, and refuses it from then on, also after
+a restart. Nothing has to be running or remembered for that to happen: the moment is written
+in the device's block of the server's file,
+
+```toml
+[[peer]]
+name        = "guest"
+public_key  = "peers/guest.pub"
+allowed_ips = ["10.210.0.5/32"]
+expires     = 2026-12-08T14:00:00Z
+```
+
+and the server reads its own clock. So:
+
+- To give the device more time, or less, change the line; to let it stay, delete the line. A
+  running server takes the change on within a couple of seconds.
+- A device whose time is up stays in the file, and keeps its name and address, until you
+  [remove it](#remove-a-device). `quantunnel check office.toml` and `quantunnel net servers`
+  say which devices those are.
+- The limit is the server's. The device is not told, and its invite file does not carry it.
+- It depends on the server's clock being right, as certificates do.
+
 ## How secret is an invite?
 
 **Whoever holds the invite file can connect as that device**, until the device is revoked. The
@@ -94,6 +132,8 @@ file is created readable by its owner only.
 - Send it over a channel you already trust: `scp`, a password manager, an encrypted message.
 - Delete it on both sides after the device has joined.
 - If an invite may have been seen by someone else, revoke the device and invite it again.
+- An invite does not stop working by itself. A device added with
+  [`--expires`](#a-device-for-a-limited-time) does, and its invite with it.
 
 An invite also means the person who created it has seen the device's private key. That is the
 same trust a device already places in the server, which carries its traffic. Where that is not

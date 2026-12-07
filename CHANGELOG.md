@@ -4,6 +4,34 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.29.0
+
+### Added
+
+- A device for a limited time. `quantunnel invite <network> <name> --expires 24h` (also `30m`,
+  `7d`, `2w`) adds a device that the server serves until then and no longer: when the time is
+  up a running server cuts it off by itself, and it is refused from then on, also after a
+  restart. `quantunnel net invite` takes the same option, and in the desktop application a new
+  device can be let in **until I remove it**, **for a day** or **for a week**.
+- In a server's configuration: `expires` in a `[[peer]]` block, a date and time with its offset
+  from UTC such as `expires = 2026-12-08T14:00:00Z`. Changing or deleting the line changes or
+  lifts the limit on a running server.
+- `quantunnel check` says until when a peer is served, or that its time is up;
+  `quantunnel net servers` and the application's list of devices do the same.
+- In the daemon's protocol: `expires_in`, in seconds, in an `invite` request, and `expires` and
+  `expired` in a device.
+- For programs that use the library: `config::Expiry`, `PeerConfig::expires`,
+  `InviteOptions::expires`, `runtime::LoadedPeer::expires`, and `daemon::DeviceInfo::expires`
+  and `expired`.
+
+### Changed
+
+- `PeerConfig`, `InviteOptions`, `LoadedPeer`, `daemon::DeviceInfo` and
+  `daemon::Request::Invite` have a new field each; code that builds one by naming every field
+  needs it, and `..Default::default()` covers `InviteOptions`.
+- A configuration with `expires` is refused by earlier versions as an unknown key. Upgrade a
+  server before giving one of its devices a limit.
+
 ## 0.28.0
 
 ### Added

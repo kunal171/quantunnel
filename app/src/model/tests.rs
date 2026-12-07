@@ -7,7 +7,8 @@ use quantunnel::runtime::StatusReport;
 use quantunnel::runtime::status::{PeerReport, TrafficReport};
 
 use super::{
-    Action, Daemon, Model, Snapshot, Tone, Update, ago, bytes, device_line, server_line, state_line,
+    Action, Daemon, LIFETIMES, Model, Snapshot, Tone, Update, ago, bytes, device_facts,
+    device_line, moment, server_line, state_line,
 };
 
 pub(crate) fn network(name: &str, state: NetworkState) -> NetworkInfo {
@@ -79,6 +80,8 @@ pub(crate) fn device(name: &str, connected: bool) -> DeviceInfo {
         connected,
         endpoint: connected.then(|| "198.51.100.7:40112".parse().unwrap()),
         seconds_since_received: connected.then_some(3),
+        expires: None,
+        expired: false,
     }
 }
 
@@ -118,6 +121,7 @@ pub(crate) fn invite_action(server: &str, device: &str) -> Action {
         server: server.to_owned(),
         device: device.to_owned(),
         full_tunnel: false,
+        expires_in: None,
     }
 }
 
@@ -568,6 +572,7 @@ fn a_device_is_named_then_added_and_its_invite_is_held() {
             server: "office".to_owned(),
             device: "phone".to_owned(),
             full_tunnel: true,
+            expires_in: None,
         }
     );
     assert_eq!(model.headline().text, "Adding phone to office…");
@@ -805,4 +810,51 @@ fn servers_and_devices_are_described_in_words() {
 
     seen.seconds_since_received = Some(600);
     assert_eq!(device_line(&seen).text, "Last heard 10 minutes ago");
+}
+
+#[test]
+fn a_device_s_limit_is_shown_until_its_time_is_up() {
+    let mut guest = device("guest", true);
+
+    guest.expires = Some("2026-12-08T14:00:00Z".parse().unwrap());
+    assert_eq!(moment(guest.expires.unwrap()), "2026-12-08 14:00 UTC");
+    assert_eq!(
+        device_facts(&guest),
+        "10.210.0.2, fd4c:91e2:7a10::2 · until 2026-12-08 14:00 UTC"
+    );
+    assert_eq!(device_line(&guest).text, "Connected");
+
+    guest.expired = true;
+    guest.connected = false;
+    assert_eq!(device_facts(&guest), "10.210.0.2, fd4c:91e2:7a10::2");
+    assert_eq!(device_line(&guest).text, "Its time is up");
+
+    assert_eq!(
+        device_facts(&device("laptop", true)),
+        "10.210.0.2, fd4c:91e2:7a10::2"
+    );
+}
+
+#[test]
+fn a_new_device_can_be_given_a_limited_time() {
+    let mut model = Model::new();
+
+    model.apply(serving(vec![server("office", true, Vec::new())]));
+    model.name_device("office");
+
+    let form = model.adding.as_mut().unwrap();
+
+    assert_eq!(form.lifetime, None, "it stays unless the person says so");
+    form.name = "guest".to_owned();
+    form.lifetime = LIFETIMES[1].0;
+
+    assert_eq!(
+        model.add_device(),
+        Some(Action::Invite {
+            server: "office".to_owned(),
+            device: "guest".to_owned(),
+            full_tunnel: false,
+            expires_in: Some(86_400),
+        })
+    );
 }

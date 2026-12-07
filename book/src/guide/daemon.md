@@ -82,7 +82,7 @@ office           running, UDP port 51820, reached at 203.0.113.10:51820, passes 
   phone          10.210.0.3, fd4c:91e2:7a10::3    not connected
 ```
 
-`invite` takes `--full-tunnel`, `--dns`, `--kill-switch` and `--output`, as
+`invite` takes `--full-tunnel`, `--dns`, `--kill-switch`, `--expires` and `--output`, as
 [`quantunnel invite`](invites.md) does, and the file it writes is the same. `servers` takes
 `--json`.
 

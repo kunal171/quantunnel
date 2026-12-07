@@ -128,6 +128,15 @@ removed while the server runs: the server reads its configuration again when the
 the difference without disturbing the others. Nothing has to reach the running process to add
 a device, which is what lets `invite::create` be all there is to it.
 
+A peer may carry `expires`, the moment the server stops serving it. The limit is state the
+server does not have to keep: it stands in the configuration, as a date and time with its
+offset, and the server compares it with its own clock. A peer whose time is up is not enrolled,
+at start and at every reload, as if its block were not there; and a running server looks once
+a second, never longer, whether an enrolled peer's time has come, and then removes it from the
+tunnel, which ends its session. The check is that short so that a clock set while the server
+runs is noticed. `config::Expiry` holds the moment and never reads a clock; whoever asks
+whether it has passed says what time it is, which keeps `config` and the tests free of one.
+
 Public-key work is done only for clients that have earned it: a bounded table of pending
 handshakes, a cookie that proves a client receives at the address it sends from once the table
 is half full, and a rate limit per source address.

@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use crate::net::server_address::ServerAddress;
 
 use super::{
-    ClientConfig, Config, ConfigError, DEFAULT_MTU, InterfaceConfig, MAX_MTU, MIN_MTU, PeerConfig,
-    RemoteServer, RoleConfig, ServerConfig,
+    ClientConfig, Config, ConfigError, DEFAULT_MTU, Expiry, InterfaceConfig, MAX_MTU, MIN_MTU,
+    PeerConfig, RemoteServer, RoleConfig, ServerConfig,
 };
 
 const CLIENT_EXAMPLE: &str = include_str!("../../examples/config/client.toml");
@@ -665,6 +665,7 @@ fn a_configuration_built_in_code_is_validated_the_same_way() {
                 name: "laptop".to_owned(),
                 public_key: PathBuf::from("laptop.pub"),
                 allowed_ips: vec!["10.210.0.2/32".parse().unwrap()],
+                expires: None,
             }],
             endpoint: None,
             nat: false,
@@ -899,4 +900,52 @@ fn peers_may_not_share_an_ipv6_address_either() {
         reason.contains("fd00:210::/112 overlaps fd00:210::2/128"),
         "{reason}"
     );
+}
+
+#[test]
+fn a_server_s_peer_may_have_a_time_at_which_it_is_no_longer_served() {
+    let config = parse(SERVER).unwrap();
+
+    assert_eq!(server(&config).peers[0].expires, None);
+
+    let limited = format!("{SERVER}expires = 2026-12-08T14:00:00Z\n");
+    let config = parse(&limited).unwrap();
+
+    assert_eq!(
+        server(&config).peers[0].expires,
+        Some(Expiry::from_unix(1_796_738_400))
+    );
+    config.validate().unwrap();
+
+    // Another offset names the same moment.
+    let elsewhere = format!("{SERVER}expires = 2026-12-08T19:30:00+05:30\n");
+
+    assert_eq!(parse(&elsewhere).unwrap(), config);
+}
+
+#[test]
+fn a_time_that_could_be_misread_is_refused_by_its_key() {
+    for (value, reason) in [
+        ("2026-12-08T14:00:00", "does not say which time zone"),
+        ("2026-12-08", "is not a date with a time"),
+        ("1969-07-20T20:17:00Z", "is before 1970"),
+    ] {
+        let (key, message) = invalid(&format!("{SERVER}expires = {value}\n"));
+
+        assert_eq!(key, "peer[0].expires");
+        assert!(message.contains(reason), "{value}: {message}");
+        assert!(message.contains("2026-12-08T14:00:00Z"), "{message}");
+    }
+
+    // Text in quotes is not a date and time.
+    assert!(parse(&format!("{SERVER}expires = \"2026-12-08T14:00:00Z\"\n")).is_err());
+    assert!(parse(&format!("{SERVER}expires = 1796738400\n")).is_err());
+}
+
+#[test]
+fn a_device_cannot_end_its_server_s_time() {
+    let (key, message) = invalid(&format!("{CLIENT}expires = 2026-12-08T14:00:00Z\n"));
+
+    assert_eq!(key, "peer.expires");
+    assert!(message.contains("for a server to set"), "{message}");
 }

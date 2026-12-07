@@ -26,6 +26,13 @@ an IPv6 address. Such an invite is written as format version 2 (`INVITE_VERSION`
 IPv6 is still written as version 1 (`IPV4_INVITE_VERSION`), which older programs read.
 `Invite::version()` says which.
 
+`InviteOptions::expires` takes a `config::Expiry`, the moment the server stops serving the
+device: `Expiry::after(SystemTime::now(), Duration::from_secs(86_400))` for a day from now.
+`Expiry` is a point in time that never reads a clock itself; it prints and parses as
+`2026-12-08T14:00:00Z`, which is also how it stands in the configuration, as
+[`expires`](../guide/configuration.md#peer-on-a-client-peer-on-a-server) in the device's block.
+`PeerConfig::expires` is the same value read back.
+
 `create` and `revoke` change the server's *files*. A running server picks the change up when it
 is reloaded: `shutdown::reload_requested` does that by itself when the file changes, or send
 the new `Config` to `run_with_reloads` yourself.
@@ -55,7 +62,8 @@ value for [level 1](run.md), or you can pass the pieces to a `ClientTunnel` dire
 An invite's text contains the device's private identity. `to_text` returns a string that erases
 itself when dropped, but whatever you write it to does not. Whoever can read an invite can
 connect as that device until it is revoked, so carry it over a channel that is at least as
-trusted as the network it gives access to, and let it expire in your own system.
+trusted as the network it gives access to. An invite does not stop working by itself; give the
+device a time limit with `InviteOptions::expires` where it should.
 
 ## Creating the server itself
 
