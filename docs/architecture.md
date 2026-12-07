@@ -338,9 +338,8 @@ families, with formatting, lints with warnings denied, and the documentation bui
 ## Not done
 
 - A test between two real machines over the internet.
-- IPv6 addresses from invites and `server setup`: they hand out IPv4 addresses only, so a
-  tunnel gets IPv6 (`interface.address6`, and `::/0` for a full tunnel) by hand. The doctor
-  judges IPv4 forwarding and translation only.
+- `server open-firewall` with saved `iptables` rules opens IPv4 only; `ip6tables` rules that
+  reject forwarded packets are the administrator's to open.
 - More than one server per client, more than one network connected at a time.
 - Platforms other than Linux; a package repository with updates; the desktop application as
   an `.rpm`.

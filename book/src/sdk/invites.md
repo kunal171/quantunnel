@@ -19,6 +19,12 @@ script, an installer that takes an invite.
 | `Invite::client_config(directory)` | The device's `Config` as a value, without writing anything |
 | `invite::revoke(config_path, name)` | Removes a device from a server's configuration |
 | `invite::next_free_address(interface, &taken)` | The address allocation on its own |
+| `invite::next_free_address6(interface6, &taken6, host)` | The same for IPv6: the address with the device's host number, or the next free one |
+
+An `Invite` carries `address6` and IPv6 networks in `allowed_ips` when the server's tunnel has
+an IPv6 address. Such an invite is written as format version 2 (`INVITE_VERSION`); one without
+IPv6 is still written as version 1 (`IPV4_INVITE_VERSION`), which older programs read.
+`Invite::version()` says which.
 
 `create` and `revoke` change the server's *files*. A running server picks the change up when it
 is reloaded: send the new `Config` to `run_with_reloads`, or signal the program with `SIGHUP`.
@@ -57,7 +63,9 @@ one machine:
 
 - `setup::create_server(&ServerSetup)` writes a new server's key pair and configuration file,
   and refuses to touch a network that exists. A `ServerSetup` is a plain value: directory,
-  name, tunnel address, port, public endpoint, and whether to pass traffic on.
+  name, tunnel address, IPv6 tunnel address if any, port, public endpoint, and whether to pass
+  traffic on. `setup::private_ipv6_address()` makes up a private IPv6 network, and
+  `setup::has_public_ipv6()` says whether the machine could pass IPv6 on.
 - `setup::reachable_address()` is the machine's own address if devices elsewhere could reach
   it, found without sending anything; `setup::is_public` is the test it applies.
 - `setup::HostFirewall::commands` are the commands that open a firewall for a server, as a
