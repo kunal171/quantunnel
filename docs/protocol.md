@@ -7,8 +7,9 @@ shorter account is in the book under
 [How the protocol works](https://kunal171.github.io/quantunnel/reference/protocol.html), and how
 the code around it is organised is in [architecture.md](architecture.md).
 
-> This remains an unaudited educational protocol. Using standard post-quantum primitives does not
-> make a custom handshake safe. Do not carry sensitive traffic over it.
+> This protocol has not been audited. Standard post-quantum primitives do not by themselves make
+> a custom handshake safe, so use it with caution, and weigh that before carrying sensitive
+> traffic over it.
 
 ## Goals
 

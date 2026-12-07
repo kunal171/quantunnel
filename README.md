@@ -11,8 +11,8 @@ guide, or go straight to the
 [API documentation](https://kunal171.github.io/quantunnel/api/quantunnel/).
 
 > [!WARNING]
-> Quantunnel has not had an independent security audit. Do not use it for production or
-> sensitive traffic yet.
+> Quantunnel has not had an independent security audit. Use it with caution, and weigh that
+> before relying on it for production or sensitive traffic.
 
 ## Features
 

@@ -5,8 +5,8 @@ How Quantunnel is put together, and why. The wire protocol has its own document,
 [the book](https://kunal171.github.io/quantunnel/); what changed in each release is in
 [CHANGELOG.md](../CHANGELOG.md).
 
-> This is an unaudited protocol and implementation. Do not rely on it to protect traffic that
-> matters.
+> This is an unaudited protocol and implementation. Use it with caution, and weigh that before
+> relying on it to protect traffic that matters.
 
 ## The pieces
 
