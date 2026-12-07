@@ -1,12 +1,14 @@
 use std::io;
 
 use quantunnel::crypto::identity::PrivateIdentity;
-use quantunnel::daemon::{NetworkInfo, NetworkState, Response};
+use quantunnel::daemon::{DeviceInfo, InviteText, NetworkInfo, NetworkState, Response, ServerInfo};
 use quantunnel::invite::Invite;
 use quantunnel::runtime::StatusReport;
 use quantunnel::runtime::status::{PeerReport, TrafficReport};
 
-use super::{Action, Daemon, Model, Snapshot, Tone, Update, ago, bytes, state_line};
+use super::{
+    Action, Daemon, Model, Snapshot, Tone, Update, ago, bytes, device_line, server_line, state_line,
+};
 
 pub(crate) fn network(name: &str, state: NetworkState) -> NetworkInfo {
     NetworkInfo {
@@ -45,7 +47,11 @@ pub(crate) fn report(sent: u64, received: u64, heard: Option<u64>) -> StatusRepo
 }
 
 pub(crate) fn polled(networks: Vec<NetworkInfo>, report: Option<StatusReport>) -> Update {
-    Update::Polled(Ok(Snapshot { networks, report }))
+    Update::Polled(Ok(Snapshot {
+        networks,
+        report,
+        ..Snapshot::default()
+    }))
 }
 
 pub(crate) fn invite_text() -> String {
@@ -64,6 +70,87 @@ pub(crate) fn invite_text() -> String {
     };
 
     invite.to_text().to_string()
+}
+
+pub(crate) fn device(name: &str, connected: bool) -> DeviceInfo {
+    DeviceInfo {
+        name: name.to_owned(),
+        addresses: vec!["10.210.0.2".to_owned(), "fd4c:91e2:7a10::2".to_owned()],
+        connected,
+        endpoint: connected.then(|| "198.51.100.7:40112".parse().unwrap()),
+        seconds_since_received: connected.then_some(3),
+    }
+}
+
+pub(crate) fn server(name: &str, running: bool, devices: Vec<DeviceInfo>) -> ServerInfo {
+    ServerInfo {
+        name: name.to_owned(),
+        address: "10.210.0.1/24".to_owned(),
+        address6: Some("fd4c:91e2:7a10::1/64".to_owned()),
+        port: 51820,
+        endpoint: Some("203.0.113.10:51820".parse().unwrap()),
+        nat: true,
+        running,
+        devices,
+    }
+}
+
+/// A look at a daemon on a computer that runs `servers` and has joined
+/// nothing.
+pub(crate) fn serving(servers: Vec<ServerInfo>) -> Update {
+    Update::Polled(Ok(Snapshot {
+        servers,
+        ..Snapshot::default()
+    }))
+}
+
+/// The daemon's answer to adding `device` to `server`.
+pub(crate) fn invited(server: &str, device: &str) -> Result<Response, Daemon> {
+    Ok(Response::Invited {
+        server: server.to_owned(),
+        device: self::device(device, false),
+        invite: InviteText::new(invite_text()),
+    })
+}
+
+pub(crate) fn invite_action(server: &str, device: &str) -> Action {
+    Action::Invite {
+        server: server.to_owned(),
+        device: device.to_owned(),
+        full_tunnel: false,
+    }
+}
+
+/// A model that has just added `phone` to `office` and holds its invite.
+pub(crate) fn holding_an_invite() -> Model {
+    let mut model = Model::new();
+
+    model.apply(serving(vec![server("office", true, Vec::new())]));
+    model.name_device("office");
+    model.adding.as_mut().unwrap().name = "phone".to_owned();
+
+    let action = model.add_device().unwrap();
+
+    model.apply(Update::Finished(action, invited("office", "phone")));
+    model.apply(serving(vec![server(
+        "office",
+        true,
+        vec![device("phone", false)],
+    )]));
+
+    model
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "quantunnel-app-model-{name}-{}",
+        std::process::id()
+    ));
+
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+
+    path
 }
 
 fn done() -> Result<Response, Daemon> {
@@ -456,4 +543,266 @@ fn figures_are_written_for_people() {
     assert_eq!(ago(45), "45 seconds ago");
     assert_eq!(ago(600), "10 minutes ago");
     assert_eq!(ago(3 * 3600), "3 hours ago");
+}
+
+#[test]
+fn a_device_is_named_then_added_and_its_invite_is_held() {
+    let mut model = Model::new();
+
+    model.apply(serving(vec![server("office", true, Vec::new())]));
+    assert_eq!(model.add_device(), None, "nothing has been named");
+
+    model.name_device("office");
+    assert_eq!(model.add_device(), None, "a name is needed");
+
+    let form = model.adding.as_mut().unwrap();
+
+    form.name = "  phone ".to_owned();
+    form.full_tunnel = true;
+
+    let action = model.add_device().unwrap();
+
+    assert_eq!(
+        action,
+        Action::Invite {
+            server: "office".to_owned(),
+            device: "phone".to_owned(),
+            full_tunnel: true,
+        }
+    );
+    assert_eq!(model.headline().text, "Adding phone to office…");
+    assert!(model.adding.is_some(), "the form stays until the answer");
+
+    model.apply(Update::Finished(action, invited("office", "phone")));
+
+    let unsaved = model.unsaved().unwrap();
+
+    assert_eq!(
+        (unsaved.server.as_str(), unsaved.device.as_str()),
+        ("office", "phone")
+    );
+    assert_eq!(unsaved.file_name(), "phone.invite");
+    assert_eq!(model.adding, None);
+    assert_eq!(model.message(), None);
+    assert!(
+        !model.can_add_device(),
+        "one invite at a time: the last one is not in a file yet"
+    );
+}
+
+#[test]
+fn a_refused_name_keeps_the_form_open() {
+    let mut model = Model::new();
+
+    model.apply(serving(vec![server(
+        "office",
+        true,
+        vec![device("phone", true)],
+    )]));
+    model.name_device("office");
+    model.adding.as_mut().unwrap().name = "phone".to_owned();
+
+    let action = model.add_device().unwrap();
+
+    model.apply(Update::Finished(
+        action,
+        Ok(Response::Error {
+            message: "the server already has a peer called \"phone\"".to_owned(),
+        }),
+    ));
+
+    assert_eq!(model.message().unwrap().tone, Tone::Bad);
+    assert_eq!(model.adding.as_ref().unwrap().name, "phone");
+    assert_eq!(model.unsaved(), None);
+    assert!(model.can_add_device());
+}
+
+#[test]
+fn an_invite_is_saved_for_its_owner_alone_and_then_let_go() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = scratch("save");
+    let path = directory.join("phone.invite");
+    let mut model = holding_an_invite();
+
+    assert_eq!(model.start_saving().as_deref(), Some("phone.invite"));
+    assert!(model.saving());
+    assert_eq!(model.start_saving(), None, "the desktop is already asking");
+
+    // The person closed the file window: nothing is lost.
+    model.save_invite(None);
+    assert!(!model.saving());
+    assert!(model.unsaved().is_some());
+
+    // A file of that name is replaced; the desktop asked about it.
+    std::fs::write(&path, "something else").unwrap();
+    model.start_saving().unwrap();
+    model.save_invite(Some(&path));
+
+    let saved = std::fs::read_to_string(&path).unwrap();
+
+    assert_eq!(Invite::from_text(&saved).unwrap().name, "laptop");
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(model.unsaved(), None);
+    assert!(!model.saving());
+
+    let message = model.message().unwrap();
+
+    assert_eq!(message.tone, Tone::Good);
+    assert!(message.text.contains("phone.invite"), "{}", message.text);
+    assert!(message.text.contains("private key"), "{}", message.text);
+    assert!(model.can_add_device());
+
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn an_invite_that_could_not_be_saved_is_kept() {
+    let directory = scratch("unsaved");
+    let mut model = holding_an_invite();
+
+    model.start_saving().unwrap();
+    model.save_invite(Some(&directory.join("absent").join("phone.invite")));
+
+    assert_eq!(model.message().unwrap().tone, Tone::Bad);
+    assert!(model.unsaved().is_some());
+    assert!(!model.saving());
+
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn an_invite_nobody_wants_takes_its_device_with_it() {
+    let mut model = holding_an_invite();
+    let action = model.discard_invite().unwrap();
+
+    assert_eq!(
+        action,
+        Action::Revoke {
+            server: "office".to_owned(),
+            device: "phone".to_owned(),
+        }
+    );
+    assert_eq!(model.headline().text, "Removing phone from office…");
+    assert!(model.unsaved().is_some(), "until the device is really gone");
+
+    model.apply(Update::Finished(action, done()));
+    assert_eq!(model.unsaved(), None);
+    assert_eq!(model.message(), None);
+}
+
+#[test]
+fn what_is_waiting_follows_what_the_servers_have() {
+    // Someone else removed the device: its invite opens nothing now.
+    let mut model = holding_an_invite();
+
+    model.confirming_revoke = Some(("office".to_owned(), "phone".to_owned()));
+    model.apply(serving(vec![server("office", true, Vec::new())]));
+    assert_eq!(model.unsaved(), None);
+    assert_eq!(model.confirming_revoke, None);
+
+    // A daemon that lists no servers for a moment says nothing about them.
+    let mut model = holding_an_invite();
+
+    model.apply(serving(Vec::new()));
+    assert!(model.unsaved().is_some());
+
+    // A form for a server that is gone has nothing to add to.
+    let mut model = Model::new();
+
+    model.apply(serving(vec![server("office", true, Vec::new())]));
+    model.name_device("office");
+    model.apply(serving(Vec::new()));
+    assert_eq!(model.adding, None);
+}
+
+#[test]
+fn a_removal_of_a_device_waits_for_a_second_click_and_any_request_ends_the_wait() {
+    let mut model = Model::new();
+
+    model.apply(serving(vec![server(
+        "office",
+        true,
+        vec![device("phone", true)],
+    )]));
+    model.confirming_revoke = Some(("office".to_owned(), "phone".to_owned()));
+
+    let action = model
+        .start(Action::Revoke {
+            server: "office".to_owned(),
+            device: "phone".to_owned(),
+        })
+        .unwrap();
+
+    assert_eq!(model.confirming_revoke, None);
+
+    model.apply(Update::Finished(action, done()));
+    assert_eq!(model.message(), None, "the list shows that it is gone");
+}
+
+#[test]
+fn nothing_printed_holds_an_invite() {
+    let text = invite_text();
+    let secret = text.lines().find(|line| line.len() > 40).unwrap();
+    let update = Update::Finished(
+        invite_action("office", "phone"),
+        Ok(Response::Invited {
+            server: "office".to_owned(),
+            device: device("phone", false),
+            invite: InviteText::new(text.clone()),
+        }),
+    );
+
+    assert!(!format!("{update:?}").contains(secret));
+
+    let mut model = Model::new();
+
+    model.apply(update);
+    assert!(model.unsaved().is_some());
+    assert!(!format!("{model:?}").contains(secret));
+}
+
+#[test]
+fn servers_and_devices_are_described_in_words() {
+    assert_eq!(
+        server_line(&server("office", false, Vec::new())).text,
+        "Not running"
+    );
+    assert_eq!(
+        server_line(&server("office", true, Vec::new())).text,
+        "Running"
+    );
+    assert_eq!(
+        server_line(&server("office", true, vec![device("a", true)])).text,
+        "Running · its device is connected"
+    );
+    assert_eq!(
+        server_line(&server("office", true, vec![device("a", false)])).text,
+        "Running · its device is not connected"
+    );
+    assert_eq!(
+        server_line(&server(
+            "office",
+            true,
+            vec![device("a", true), device("b", false), device("c", true)]
+        ))
+        .text,
+        "Running · 2 of 3 devices connected"
+    );
+
+    let connected = device_line(&device("a", true));
+
+    assert_eq!(
+        (connected.tone, connected.text.as_str()),
+        (Tone::Good, "Connected")
+    );
+    assert_eq!(device_line(&device("a", false)).text, "Not connected");
+
+    let mut seen = device("a", false);
+
+    seen.seconds_since_received = Some(600);
+    assert_eq!(device_line(&seen).text, "Last heard 10 minutes ago");
 }

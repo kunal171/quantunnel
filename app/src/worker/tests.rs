@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use quantunnel::daemon::{NetworkState, Request, Response};
 
 use super::{Transport, Worker, poll};
-use crate::model::tests::{network, report};
+use crate::model::tests::{device, network, report, server};
 use crate::model::{Action, Daemon, Update};
 
 /// A daemon that answers from a script and remembers what it was asked.
@@ -14,6 +14,8 @@ struct Scripted {
     asked: Arc<Mutex<Vec<String>>>,
     state: Arc<Mutex<Option<NetworkState>>>,
     down: Arc<Mutex<Option<io::ErrorKind>>>,
+    /// Whether this daemon knows about servers; one from before does not.
+    serves: Arc<Mutex<bool>>,
 }
 
 impl Scripted {
@@ -39,6 +41,12 @@ impl Transport for Scripted {
                     .into_iter()
                     .collect(),
             },
+            Request::Servers if *self.serves.lock().unwrap() => Response::Servers {
+                servers: vec![server("office", true, vec![device("phone", true)])],
+            },
+            Request::Revoke { server, .. } if *self.serves.lock().unwrap() => Response::Done {
+                network: Some(server.clone()),
+            },
             Request::Status => Response::Status {
                 network: None,
                 report: Some(Box::new(report(10, 20, None))),
@@ -62,7 +70,7 @@ fn a_poll_asks_for_the_report_only_while_something_runs() {
     let daemon = Scripted::default();
 
     assert!(poll(&daemon).unwrap().networks.is_empty());
-    assert_eq!(daemon.asked(), ["Networks"]);
+    assert_eq!(daemon.asked(), ["Networks", "Servers"]);
 
     *daemon.state.lock().unwrap() = Some(NetworkState::Disconnected);
     assert_eq!(poll(&daemon).unwrap().report, None);
@@ -74,6 +82,57 @@ fn a_poll_asks_for_the_report_only_while_something_runs() {
     assert_eq!(snapshot.networks[0].state, NetworkState::Connected);
     assert_eq!(snapshot.report.unwrap().peers[0].traffic.bytes_sent, 10);
     assert_eq!(daemon.asked().last().unwrap(), "Status");
+}
+
+#[test]
+fn a_poll_brings_the_servers_and_a_daemon_from_before_them_has_none() {
+    let daemon = Scripted::default();
+
+    // An older daemon answers the question with an error; the window
+    // carries on without servers.
+    let snapshot = poll(&daemon).unwrap();
+
+    assert!(snapshot.servers.is_empty());
+
+    *daemon.serves.lock().unwrap() = true;
+
+    let snapshot = poll(&daemon).unwrap();
+
+    assert_eq!(snapshot.servers.len(), 1);
+    assert_eq!(snapshot.servers[0].devices[0].name, "phone");
+}
+
+#[test]
+fn devices_are_added_and_removed_in_the_daemon_s_words() {
+    let daemon = Scripted::default();
+    let worker = Worker::start(daemon.clone(), || {});
+
+    *daemon.serves.lock().unwrap() = true;
+    worker.send(Action::Invite {
+        server: "office".to_owned(),
+        device: "tablet".to_owned(),
+        full_tunnel: true,
+    });
+    wait_for(&worker, |update| matches!(update, Update::Finished(..)));
+    worker.send(Action::Revoke {
+        server: "office".to_owned(),
+        device: "phone".to_owned(),
+    });
+    assert!(matches!(
+        wait_for(&worker, |update| matches!(update, Update::Finished(..))),
+        Update::Finished(Action::Revoke { .. }, Ok(Response::Done { .. }))
+    ));
+
+    let asked = daemon.asked();
+
+    assert!(
+        asked.contains(&"Invite { server: \"office\", device: \"tablet\" }".to_owned()),
+        "{asked:?}"
+    );
+    assert!(
+        asked.contains(&"Revoke { server: \"office\", device: \"phone\" }".to_owned()),
+        "{asked:?}"
+    );
 }
 
 #[test]
