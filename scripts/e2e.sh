@@ -1026,4 +1026,96 @@ SERVER_PID=
     fail "a stopped server did not put accept_ra back: it is $(listens_to_routers)"
 pass "a stopped server puts IPv6 forwarding and its uplink back as they were"
 
+# --- a server's devices, managed through the daemon -------------------------
+
+# The daemon on the server's machine looks after the servers in its
+# directory: who may use its socket adds and removes devices, without
+# privileges and without telling the running server anything.
+nsenter --net="/run/netns/$SERVER_NS" "$BINARY" up "$WORK/setup6/e2e6.toml" \
+    >"$WORK/managed-server.log" 2>&1 &
+SERVER_PID=$!
+for _ in $(seq 1 40); do
+    [ -S "$WORK/setup6/e2e6.sock" ] && break
+    sleep 0.25
+done
+
+MANAGE_SOCK="$WORK/manage-run/control.sock"
+manage() { "$BINARY" net --socket "$MANAGE_SOCK" "$@"; }
+nsenter --net="/run/netns/$SERVER_NS" \
+    "$BINARY" daemon --dir "$WORK/setup6" --socket "$MANAGE_SOCK" \
+    --state "$WORK/manage-state/daemon.json" >"$WORK/manage-daemon.log" 2>&1 &
+DAEMON_PID=$!
+for _ in $(seq 1 40); do
+    [ -S "$MANAGE_SOCK" ] && break
+    sleep 0.05
+done
+[ -S "$MANAGE_SOCK" ] || fail "the daemon on the server's machine did not open its socket"
+
+printed="$(manage servers)" || fail "quantunnel net servers failed"
+[[ "$printed" == *"e2e6 "*"running, UDP port $NAT6_PORT, reached at $SERVER_OUTER:$NAT6_PORT, passes traffic on"* ]] ||
+    fail "the daemon did not describe the running server:
+$printed"
+[[ "$printed" == *"traveller "*"not connected"* ]] ||
+    fail "the daemon did not list the server's device:
+$printed"
+pass "the daemon lists the machine's server with its devices"
+[[ "$(manage list)" == *"no networks yet"* ]] ||
+    fail "the server was listed among the networks this machine joined"
+pass "and does not take it for a network the machine joined"
+
+printed="$(manage invite e2e6 visitor --full-tunnel --output "$WORK/visitor.invite")" ||
+    fail "quantunnel net invite failed"
+[[ "$printed" == *"added      visitor to e2e6"* ]] || fail "net invite printed:
+$printed"
+[ "$(stat -c %a "$WORK/visitor.invite")" = 600 ] || fail "the invite from the daemon is not private"
+pass "a device is added through the daemon, and its invite written privately"
+
+"$BINARY" join "$WORK/visitor.invite" --dir "$WORK/visitor" >/dev/null ||
+    fail "the invite from the daemon could not be joined with"
+CLIENT_CONFIG="$WORK/visitor/e2e6.toml"
+start_client
+wait_for_tunnel "the device connects to the running server, which nobody reloaded"
+reaches "and reaches the internet through it" "$INTERNET"
+
+printed="$(manage servers)"
+[[ "$printed" == *"visitor "*"connected from $CLIENT_OUTER:"* ]] ||
+    fail "the daemon does not see the device as connected:
+$printed"
+pass "the daemon says the device is connected, and from where"
+manage servers --json | grep -q '"connected": true' ||
+    fail "the daemon's answer as JSON does not say the device is connected"
+pass "and says so as JSON"
+
+if printed="$(manage invite e2e6 visitor --output "$WORK/again.invite" 2>&1)"; then
+    fail "the same device was added twice"
+fi
+[ ! -e "$WORK/again.invite" ] || fail "a refused invite left a file behind"
+pass "a second device of the same name is refused"
+
+manage revoke e2e6 visitor >/dev/null || fail "quantunnel net revoke failed"
+cut_off=
+for _ in $(seq 1 40); do
+    if ! client ping -c 1 -W 1 "$SERVER_INNER" >/dev/null 2>&1; then
+        cut_off=yes
+        break
+    fi
+    sleep 0.25
+done
+[ -n "$cut_off" ] || fail "a device removed through the daemon still reaches the server"
+[[ "$(manage servers)" != *"visitor"* ]] || fail "the removed device is still listed"
+pass "a device removed through the daemon is cut off by the running server"
+
+stop_client TERM
+kill -TERM "$DAEMON_PID"
+wait_for_exit "$DAEMON_PID"
+wait "$DAEMON_PID" || fail "the daemon on the server's machine did not stop cleanly"
+DAEMON_PID=
+server ip link show qtun0 >/dev/null 2>&1 ||
+    fail "stopping the daemon took the server it only looks after down with it"
+pass "stopping the daemon leaves the server running"
+kill -TERM "$SERVER_PID"
+wait_for_exit "$SERVER_PID"
+wait "$SERVER_PID" || fail "the managed server did not stop cleanly"
+SERVER_PID=
+
 echo "all $CHECKS checks passed"

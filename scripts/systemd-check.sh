@@ -251,6 +251,65 @@ is_connected() {
 is_connected || fail "unexpected list: $(as_member quantunnel net list)"
 pass "the member sees the network as connected"
 
+# The daemon also manages the devices of the servers this machine runs. The
+# server above is another service, with a status socket outside the daemon's
+# own directory, and the daemon reads it from behind its sandbox.
+seen=
+for _ in $(seq 1 40); do
+    servers="$(as_member quantunnel net servers)" || fail "the member could not list the servers"
+    if [[ "$servers" =~ $NAME\ +running ]] && [[ "$servers" =~ device\ +10\.213\.77\.[0-9]+\ +connected ]]; then
+        seen=yes
+        break
+    fi
+    sleep 0.25
+done
+[ -n "$seen" ] || {
+    journalctl -u "$DAEMON_UNIT" --no-pager -n 30 >&2 || true
+    fail "unexpected servers: $servers"
+}
+pass "the member sees the running server and the device connected to it"
+
+if as_stranger quantunnel net servers >/dev/null 2>&1 ||
+    as_stranger quantunnel net revoke "$NAME" device >/dev/null 2>&1; then
+    fail "a user outside the group could manage a server"
+fi
+pass "a user outside the group cannot manage a server"
+
+install -d -o qtmember -g qtmember -m 0700 "$SCRATCH/member"
+as_member quantunnel net invite "$NAME" guest --output "$SCRATCH/member/guest.invite" >/dev/null || {
+    journalctl -u "$DAEMON_UNIT" --no-pager -n 30 >&2 || true
+    fail "the member could not add a device to the server"
+}
+[ "$(stat -c '%a %U' "$SCRATCH/member/guest.invite")" = "600 qtmember" ] ||
+    fail "the invite is $(stat -c '%a %U' "$SCRATCH/member/guest.invite")"
+grep -q '^name *= *"guest"' "$CONFIG_DIR/$NAME.toml" || fail "the device is not in the server's file"
+
+# Nobody reloads the server: it sees that its file changed.
+taken=
+for _ in $(seq 1 40); do
+    if [[ "$(quantunnel status "$CONFIG_DIR/$NAME.toml")" == *"peer       guest "* ]]; then
+        taken=yes
+        break
+    fi
+    sleep 0.25
+done
+[ -n "$taken" ] || fail "the running server did not take on the device the daemon added"
+pass "the member adds a device to a running server through the daemon"
+
+as_member quantunnel net revoke "$NAME" guest >/dev/null ||
+    fail "the member could not remove the device"
+gone=
+for _ in $(seq 1 40); do
+    if [[ "$(quantunnel status "$CONFIG_DIR/$NAME.toml")" != *"peer       guest "* ]]; then
+        gone=yes
+        break
+    fi
+    sleep 0.25
+done
+[ -n "$gone" ] || fail "the running server kept the device the daemon removed"
+is_connected || fail "removing one device disturbed another"
+pass "the member removes it again, and the server drops it"
+
 # A tunnel that ends by itself is started again by the daemon, from behind
 # its sandbox, without anybody asking.
 ip link delete qtun0 || fail "could not delete the tunnel's interface"
