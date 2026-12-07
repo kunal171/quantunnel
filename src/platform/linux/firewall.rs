@@ -17,6 +17,8 @@
 //!   network as they leave by any other interface, so that replies find
 //!   their way back to the server, and fits the size of TCP segments to the
 //!   tunnel. It goes with IPv4 forwarding, which this module also turns on.
+//!   A tunnel with an IPv6 network gets the same for IPv6, in a table of
+//!   the `ip6` family, with IPv6 forwarding.
 //!
 //! Each ruleset is one `nft` script that replaces any table of the same name
 //! in a single transaction, so a table left by an earlier process is never
@@ -27,11 +29,11 @@
 
 use std::io::{self, Write};
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{error::Error, fmt};
 
-use crate::net::cidr::Ipv4Cidr;
+use crate::net::cidr::{Ipv4Cidr, Ipv6Cidr};
 
 /// Name of the kill switch table, in the `inet` family.
 pub const KILL_SWITCH_TABLE: &str = "quantunnel_killswitch";
@@ -39,8 +41,12 @@ pub const KILL_SWITCH_TABLE: &str = "quantunnel_killswitch";
 /// Name of the IPv6 block table, in the `inet` family.
 pub const IPV6_BLOCK_TABLE: &str = "quantunnel_ipv6";
 
-/// Name of a server's translation table, in the `ip` family.
+/// Name of a server's translation table, in the `ip` family, and in the
+/// `ip6` family when the tunnel has an IPv6 network.
 pub const NAT_TABLE: &str = "quantunnel_nat";
+
+/// Where the kernel keeps each interface's IPv6 settings.
+const IPV6_SETTINGS: &str = "/proc/sys/net/ipv6/conf";
 
 /// Where the kernel says whether it passes IPv4 packets between interfaces.
 const IPV4_FORWARDING: &str = "/proc/sys/net/ipv4/ip_forward";
@@ -329,6 +335,7 @@ impl InstalledKillSwitch {
 pub struct Nat {
     tunnel_interface: String,
     network: Ipv4Cidr,
+    network6: Option<Ipv6Cidr>,
 }
 
 impl Nat {
@@ -347,7 +354,22 @@ impl Nat {
         Ok(Self {
             tunnel_interface: tunnel_interface.to_owned(),
             network,
+            network6: None,
         })
+    }
+
+    /// Adds translation for packets from `network`, the tunnel's IPv6
+    /// network. Addresses in a private IPv6 range reach the internet only
+    /// this way.
+    #[must_use]
+    pub const fn with_ipv6(mut self, network: Ipv6Cidr) -> Self {
+        self.network6 = Some(network);
+        self
+    }
+
+    /// The tunnel's IPv6 network, if its packets are translated too.
+    pub const fn ipv6_network(&self) -> Option<Ipv6Cidr> {
+        self.network6
     }
 
     /// The `nft` script that installs the table, replacing one left by an
@@ -357,17 +379,31 @@ impl Nat {
     /// not translated. TCP connections through the tunnel are told the size
     /// that fits it when they open, so they do not depend on the far end
     /// hearing that a packet was too big.
+    ///
+    /// With an IPv6 network there are two tables, one for each kind of
+    /// address, and the one script puts both in place together.
     pub fn ruleset(&self) -> String {
+        let mut script = self.table("ip", "ip", &self.network.to_string());
+
+        if let Some(network) = self.network6 {
+            script.push_str(&self.table("ip6", "ip6", &network.to_string()));
+        }
+
+        script
+    }
+
+    /// One family's table: `family` names the table's family and `match_on`
+    /// the header its source address is read from.
+    fn table(&self, family: &str, match_on: &str, network: &str) -> String {
         let interface = &self.tunnel_interface;
-        let network = &self.network;
 
         format!(
-            "table ip {NAT_TABLE}\n\
-             delete table ip {NAT_TABLE}\n\
-             table ip {NAT_TABLE} {{\n\
+            "table {family} {NAT_TABLE}\n\
+             delete table {family} {NAT_TABLE}\n\
+             table {family} {NAT_TABLE} {{\n\
              \x20   chain postrouting {{\n\
              \x20       type nat hook postrouting priority srcnat; policy accept;\n\
-             \x20       ip saddr {network} oifname != \"{interface}\" masquerade\n\
+             \x20       {match_on} saddr {network} oifname != \"{interface}\" masquerade\n\
              \x20   }}\n\
              \x20   chain forward {{\n\
              \x20       type filter hook forward priority mangle; policy accept;\n\
@@ -379,8 +415,10 @@ impl Nat {
     }
 }
 
-fn nat_removal_script() -> String {
-    format!("table ip {NAT_TABLE}\ndelete table ip {NAT_TABLE}\n")
+/// The script that removes one family's translation table and succeeds if
+/// it is not there.
+fn nat_removal_script(family: &str) -> String {
+    format!("table {family} {NAT_TABLE}\ndelete table {family} {NAT_TABLE}\n")
 }
 
 /// Turns IPv4 forwarding on, and says whether it was off.
@@ -394,18 +432,98 @@ fn enable_forwarding(path: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// What turning IPv6 forwarding on changed, so that it can be put back.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Ipv6Forwarding {
+    /// Forwarding was off before.
+    enabled: bool,
+    /// The `accept_ra` settings that were raised from 1 to 2.
+    raised: Vec<PathBuf>,
+}
+
+/// Turns IPv6 forwarding on for every interface, under `settings`, the
+/// directory holding each interface's IPv6 settings.
+///
+/// A host that forwards IPv6 stops listening to router advertisements, and
+/// the kernel drops the default route it learned from them, unless the
+/// interface says to listen all the same. So every interface that listens
+/// (`accept_ra` of 1) is first told to keep listening (2). Nothing is
+/// changed when forwarding is already on: whoever turned it on has dealt
+/// with that.
+fn enable_ipv6_forwarding(settings: &Path) -> io::Result<Ipv6Forwarding> {
+    let forwarding = settings.join("all/forwarding");
+
+    if std::fs::read_to_string(&forwarding)?.trim() == "1" {
+        return Ok(Ipv6Forwarding::default());
+    }
+
+    let mut raised = Vec::new();
+
+    for entry in std::fs::read_dir(settings)? {
+        let entry = entry?;
+        let name = entry.file_name();
+
+        // `all` and `default` are not interfaces, and loopback has no
+        // router.
+        if name == "all" || name == "default" || name == "lo" {
+            continue;
+        }
+
+        let accept = entry.path().join("accept_ra");
+
+        // An interface can go between being listed and being read.
+        if std::fs::read_to_string(&accept).is_ok_and(|value| value.trim() == "1")
+            && std::fs::write(&accept, "2\n").is_ok()
+        {
+            raised.push(accept);
+        }
+    }
+
+    if let Err(error) = std::fs::write(&forwarding, "1\n") {
+        for accept in &raised {
+            let _ = std::fs::write(accept, "1\n");
+        }
+
+        return Err(error);
+    }
+
+    Ok(Ipv6Forwarding {
+        enabled: true,
+        raised,
+    })
+}
+
+/// Undoes [`enable_ipv6_forwarding`]. Does nothing the second time.
+fn restore_ipv6_forwarding(settings: &Path, changed: &mut Ipv6Forwarding) -> io::Result<()> {
+    if changed.enabled {
+        std::fs::write(settings.join("all/forwarding"), "0\n")?;
+        changed.enabled = false;
+    }
+
+    for accept in changed.raised.drain(..) {
+        // The interface may be gone by now.
+        let _ = std::fs::write(accept, "1\n");
+    }
+
+    Ok(())
+}
+
 /// A server's translation while it is installed. Dropping it removes the
-/// table, and turns forwarding off again if this is what turned it on.
+/// tables, and turns forwarding off again if this is what turned it on.
 #[derive(Debug)]
 pub struct InstalledNat {
     active: bool,
+    /// The IPv6 table is installed as well.
+    active6: bool,
     /// Forwarding was off before, so it is turned off again afterwards.
     /// When something else had it on, it is left alone.
     enabled_forwarding: bool,
+    ipv6_forwarding: Ipv6Forwarding,
 }
 
 impl InstalledNat {
-    /// Turns IPv4 forwarding on and installs the table.
+    /// Turns forwarding on and installs the tables: for IPv4, and for IPv6
+    /// when `nat` has an IPv6 network.
     pub fn install(nat: &Nat) -> Result<Self, FirewallError> {
         let enabled_forwarding =
             enable_forwarding(Path::new(IPV4_FORWARDING)).map_err(|error| {
@@ -413,34 +531,63 @@ impl InstalledNat {
                     "could not turn on IPv4 forwarding in {IPV4_FORWARDING}: {error}"
                 ))
             })?;
+        // From here on a failure drops this value, which puts back
+        // whatever was changed so far.
         let mut installed = Self {
             active: false,
+            active6: false,
             enabled_forwarding,
+            ipv6_forwarding: Ipv6Forwarding::default(),
         };
 
-        // Dropped on failure, which turns forwarding off again.
+        if nat.network6.is_some() {
+            installed.ipv6_forwarding =
+                enable_ipv6_forwarding(Path::new(IPV6_SETTINGS)).map_err(|error| {
+                    FirewallError::CommandFailed(format!(
+                        "could not turn on IPv6 forwarding in {IPV6_SETTINGS}: {error}"
+                    ))
+                })?;
+        } else {
+            // A table left by an earlier server that had an IPv6 network.
+            // A host without IPv6 has no such family, which is as good.
+            let _ = run_nft(&nat_removal_script("ip6"));
+        }
+
         run_nft(&nat.ruleset())?;
         installed.active = true;
+        installed.active6 = nat.network6.is_some();
 
         Ok(installed)
     }
 
-    /// Whether installing had to turn forwarding on.
+    /// Whether installing had to turn IPv4 forwarding on.
     pub const fn enabled_forwarding(&self) -> bool {
         self.enabled_forwarding
     }
 
-    /// Removes the table and restores forwarding. Safe to call twice.
+    /// Whether installing had to turn IPv6 forwarding on.
+    pub const fn enabled_ipv6_forwarding(&self) -> bool {
+        self.ipv6_forwarding.enabled
+    }
+
+    /// Removes the tables and restores forwarding. Safe to call twice.
     pub fn remove(&mut self) -> Result<(), FirewallError> {
         if self.active {
-            run_nft(&nat_removal_script())?;
+            run_nft(&nat_removal_script("ip"))?;
             self.active = false;
+        }
+
+        if self.active6 {
+            run_nft(&nat_removal_script("ip6"))?;
+            self.active6 = false;
         }
 
         if self.enabled_forwarding {
             std::fs::write(IPV4_FORWARDING, "0\n")?;
             self.enabled_forwarding = false;
         }
+
+        restore_ipv6_forwarding(Path::new(IPV6_SETTINGS), &mut self.ipv6_forwarding)?;
 
         Ok(())
     }
@@ -510,9 +657,12 @@ impl Drop for InstalledIpv6Block {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use super::{
-        FirewallError, InstalledKillSwitch, KILL_SWITCH_TABLE, KillSwitch, Nat, enable_forwarding,
-        ipv6_block_ruleset, nat_removal_script, removal_script,
+        FirewallError, InstalledKillSwitch, Ipv6Forwarding, KILL_SWITCH_TABLE, KillSwitch, Nat,
+        enable_forwarding, enable_ipv6_forwarding, ipv6_block_ruleset, nat_removal_script,
+        removal_script, restore_ipv6_forwarding,
     };
 
     fn kill_switch(allow_lan: bool) -> KillSwitch {
@@ -539,14 +689,144 @@ table ip quantunnel_nat {
 ";
 
         assert_eq!(nat.ruleset(), expected);
+        assert_eq!(nat.ipv6_network(), None);
         assert_eq!(
-            nat_removal_script(),
+            nat_removal_script("ip"),
             "table ip quantunnel_nat\ndelete table ip quantunnel_nat\n"
         );
         assert!(matches!(
             Nat::new("qtun0\" accept", "10.210.0.0/24".parse().unwrap()),
             Err(FirewallError::InvalidInterface(_))
         ));
+    }
+
+    #[test]
+    fn an_ipv6_network_gets_a_table_of_its_own_after_the_ipv4_one() {
+        let ipv4_only = Nat::new("qtun0", "10.210.0.0/24".parse().unwrap()).unwrap();
+        let nat = ipv4_only
+            .clone()
+            .with_ipv6("fd00:210::/64".parse().unwrap());
+        let expected = "\
+table ip6 quantunnel_nat
+delete table ip6 quantunnel_nat
+table ip6 quantunnel_nat {
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        ip6 saddr fd00:210::/64 oifname != \"qtun0\" masquerade
+    }
+    chain forward {
+        type filter hook forward priority mangle; policy accept;
+        iifname \"qtun0\" tcp flags syn tcp option maxseg size set rt mtu
+        oifname \"qtun0\" tcp flags syn tcp option maxseg size set rt mtu
+    }
+}
+";
+
+        assert_eq!(nat.ipv6_network(), Some("fd00:210::/64".parse().unwrap()));
+        assert_eq!(nat.ruleset(), format!("{}{expected}", ipv4_only.ruleset()));
+        assert_eq!(
+            nat_removal_script("ip6"),
+            "table ip6 quantunnel_nat\ndelete table ip6 quantunnel_nat\n"
+        );
+    }
+
+    /// A stand-in for `/proc/sys/net/ipv6/conf`, with each interface's
+    /// `accept_ra` as given.
+    fn ipv6_settings(name: &str, forwarding: &str, interfaces: &[(&str, &str)]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "quantunnel-ipv6-settings-{name}-{}",
+            std::process::id()
+        ));
+
+        let _ = std::fs::remove_dir_all(&root);
+
+        for (interface, accept_ra) in interfaces {
+            std::fs::create_dir_all(root.join(interface)).unwrap();
+            std::fs::write(root.join(interface).join("accept_ra"), accept_ra).unwrap();
+        }
+
+        std::fs::write(root.join("all/forwarding"), forwarding).unwrap();
+        root
+    }
+
+    fn accept_ra(root: &Path, interface: &str) -> String {
+        std::fs::read_to_string(root.join(interface).join("accept_ra")).unwrap()
+    }
+
+    #[test]
+    fn ipv6_forwarding_keeps_interfaces_listening_to_their_routers_and_is_put_back() {
+        let root = ipv6_settings(
+            "off",
+            "0\n",
+            &[
+                ("all", "1\n"),
+                ("default", "1\n"),
+                ("lo", "1\n"),
+                ("eth0", "1\n"),
+                ("wlan0", "0\n"),
+                ("eth1", "2\n"),
+            ],
+        );
+        let mut changed = enable_ipv6_forwarding(&root).unwrap();
+
+        assert!(changed.enabled);
+        assert_eq!(changed.raised, [root.join("eth0/accept_ra")]);
+        assert_eq!(
+            std::fs::read_to_string(root.join("all/forwarding")).unwrap(),
+            "1\n"
+        );
+        assert_eq!(accept_ra(&root, "eth0"), "2\n");
+
+        // Only an interface that listened is changed.
+        for (interface, unchanged) in [
+            ("all", "1\n"),
+            ("default", "1\n"),
+            ("lo", "1\n"),
+            ("wlan0", "0\n"),
+            ("eth1", "2\n"),
+        ] {
+            assert_eq!(accept_ra(&root, interface), unchanged, "{interface}");
+        }
+
+        restore_ipv6_forwarding(&root, &mut changed).unwrap();
+
+        assert_eq!(changed, Ipv6Forwarding::default());
+        assert_eq!(
+            std::fs::read_to_string(root.join("all/forwarding")).unwrap(),
+            "0\n"
+        );
+        assert_eq!(accept_ra(&root, "eth0"), "1\n");
+        assert_eq!(accept_ra(&root, "eth1"), "2\n");
+
+        // The second time changes nothing.
+        std::fs::write(root.join("all/forwarding"), "1\n").unwrap();
+        restore_ipv6_forwarding(&root, &mut changed).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("all/forwarding")).unwrap(),
+            "1\n"
+        );
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn ipv6_forwarding_that_is_already_on_is_left_exactly_as_it_is() {
+        let root = ipv6_settings("on", "1\n", &[("all", "1\n"), ("eth0", "1\n")]);
+        let mut changed = enable_ipv6_forwarding(&root).unwrap();
+
+        assert_eq!(changed, Ipv6Forwarding::default());
+        assert_eq!(accept_ra(&root, "eth0"), "1\n");
+
+        restore_ipv6_forwarding(&root, &mut changed).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(root.join("all/forwarding")).unwrap(),
+            "1\n"
+        );
+
+        std::fs::remove_dir_all(&root).unwrap();
+        // A host without IPv6 has no such settings.
+        assert!(enable_ipv6_forwarding(&root).is_err());
     }
 
     #[test]
