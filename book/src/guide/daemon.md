@@ -28,8 +28,9 @@ sudo usermod -aG quantunnel "$USER"                     # takes effect at once
 ```
 
 > **Members of the `quantunnel` group can choose where this device's traffic goes**: they can
-> join a network from any invite and send everything through it. Add only people you would
-> trust with that. Without `--group`, only root can use the daemon.
+> join a network from any invite and send everything through it. If this machine runs a
+> server, they can also add devices to it and remove them. Add only people you would trust
+> with that. Without `--group`, only root can use the daemon.
 
 The daemon looks membership up for every request, so someone you add can connect straight
 away, without logging in again, and someone you remove is shut out straight away.
@@ -62,6 +63,31 @@ somewhere other than `/run/quantunnel-daemon/control.sock`.
 | `reconnecting` | The session was lost and is being replaced, or the tunnel itself ended and the daemon is starting it again; then the reason is shown |
 | `failed` | A connection you asked for could not start; the error is shown |
 | `invalid` | The configuration file cannot be used, and why |
+
+## Servers this machine runs
+
+If this machine is also a [server](server.md), the daemon manages its devices, so that needs
+no `sudo` either:
+
+| Command | What it does |
+|---|---|
+| `quantunnel net servers` | Lists the servers, their devices, and which of them are connected |
+| `quantunnel net invite <server> <device>` | Adds a device and writes `<device>.invite`, the one file it needs to join |
+| `quantunnel net revoke <server> <device>` | Removes a device; it is cut off within a few seconds |
+
+```text
+$ quantunnel net servers
+office           running, UDP port 51820, reached at 203.0.113.10:51820, passes traffic on
+  laptop         10.210.0.2, fd4c:91e2:7a10::2    connected from 198.51.100.7:40112
+  phone          10.210.0.3, fd4c:91e2:7a10::3    not connected
+```
+
+`invite` takes `--full-tunnel`, `--dns`, `--kill-switch` and `--output`, as
+[`quantunnel invite`](invites.md) does, and the file it writes is the same. `servers` takes
+`--json`.
+
+The daemon does not start or stop a server; `quantunnel@<name>` does. A running server notices
+that its file changed, so nothing has to be reloaded.
 
 ## What to know
 

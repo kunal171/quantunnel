@@ -10,8 +10,8 @@ use tokio::sync::oneshot;
 
 use super::control::{group_id_in, is_member_in};
 use super::{
-    ControlSocket, Launcher, Manager, NetworkInfo, NetworkState, Request, Response, group_id,
-    request,
+    ControlSocket, InviteText, Launcher, Manager, NetworkInfo, NetworkState, Request, Response,
+    ServerInfo, group_id, request,
 };
 use crate::config::Config;
 use crate::crypto::identity::PrivateIdentity;
@@ -1253,4 +1253,326 @@ async fn what_a_failed_tunnel_left_is_undone_once_it_is_no_longer_wanted() {
     // Stopping the manager is not a disconnect.
     manager.shutdown().await;
     assert_eq!(released(), 3);
+}
+
+/// Sets up a server called `hub` in the manager's directory, with both
+/// kinds of address and a status socket in the test's runtime directory.
+fn hub(directory: &TempDir) -> PathBuf {
+    let socket = directory.runtime().join("hub.sock");
+
+    fs::create_dir_all(directory.runtime()).unwrap();
+    crate::setup::create_server(&crate::setup::ServerSetup {
+        directory: directory.networks(),
+        name: "hub".to_owned(),
+        address: "10.210.0.1/24".parse().unwrap(),
+        address6: Some("fd00:210::1/64".parse().unwrap()),
+        port: 51820,
+        endpoint: "203.0.113.10:51820".parse().unwrap(),
+        nat: true,
+        status_socket: Some(socket.clone()),
+    })
+    .unwrap();
+
+    socket
+}
+
+async fn servers(manager: &mut Manager) -> Vec<ServerInfo> {
+    match manager.handle(Request::Servers).await {
+        Response::Servers { servers } => servers,
+        other => panic!("expected the servers, got {other:?}"),
+    }
+}
+
+fn invite_to(server: &str, device: &str, full_tunnel: bool) -> Request {
+    Request::Invite {
+        server: server.to_owned(),
+        device: device.to_owned(),
+        full_tunnel,
+        dns: Vec::new(),
+        kill_switch: false,
+    }
+}
+
+fn revoke_from(server: &str, device: &str) -> Request {
+    Request::Revoke {
+        server: server.to_owned(),
+        device: device.to_owned(),
+    }
+}
+
+#[test]
+fn server_requests_have_the_documented_shape_and_hide_the_invite() {
+    let parsed: Request =
+        serde_json::from_str(r#"{"command":"invite","server":"hub","device":"laptop"}"#).unwrap();
+
+    // What is left out is off.
+    assert_eq!(parsed, invite_to("hub", "laptop", false));
+    assert_eq!(
+        serde_json::to_string(&Request::Servers).unwrap(),
+        r#"{"command":"servers"}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&revoke_from("hub", "laptop")).unwrap(),
+        r#"{"command":"revoke","server":"hub","device":"laptop"}"#
+    );
+    assert!(serde_json::from_str::<Request>(r#"{"command":"invite","server":"hub"}"#).is_err());
+
+    let invited = Response::Invited {
+        server: "hub".to_owned(),
+        device: super::DeviceInfo {
+            name: "laptop".to_owned(),
+            addresses: vec!["10.210.0.2".to_owned()],
+            connected: false,
+            endpoint: None,
+            seconds_since_received: None,
+        },
+        invite: InviteText::new("private_key = \"secret\""),
+    };
+    let text = serde_json::to_string(&invited).unwrap();
+
+    // The invite travels as plain text, and is never printed.
+    assert!(text.starts_with(r#"{"result":"invited","server":"hub","device":{"name":"laptop""#));
+    assert!(
+        text.ends_with(r#""invite":"private_key = \"secret\""}"#),
+        "{text}"
+    );
+    assert_eq!(serde_json::from_str::<Response>(&text).unwrap(), invited);
+
+    let printed = format!("{invited:?}");
+
+    assert!(!printed.contains("secret"), "{printed}");
+    assert!(printed.contains("<hidden>"), "{printed}");
+}
+
+#[tokio::test]
+async fn a_device_is_added_to_a_server_and_removed_through_the_daemon() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+
+    assert!(servers(&mut manager).await.is_empty());
+
+    hub(&directory);
+    join(&mut manager, "office").await;
+
+    // The server is listed as one, and the joined network is not.
+    let listed = servers(&mut manager).await;
+
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "hub");
+    assert_eq!(listed[0].address, "10.210.0.1/24");
+    assert_eq!(listed[0].address6.as_deref(), Some("fd00:210::1/64"));
+    assert_eq!(listed[0].port, 51820);
+    assert_eq!(
+        listed[0].endpoint,
+        Some("203.0.113.10:51820".parse().unwrap())
+    );
+    assert!(listed[0].nat);
+    assert!(!listed[0].running);
+    assert!(listed[0].devices.is_empty());
+    assert_eq!(
+        states(&mut manager).await,
+        [("office".to_owned(), NetworkState::Disconnected)]
+    );
+
+    let (device, invite) = match manager.handle(invite_to("hub", "laptop", true)).await {
+        Response::Invited {
+            server,
+            device,
+            invite,
+        } => {
+            assert_eq!(server, "hub");
+            (device, invite)
+        }
+        other => panic!("expected an invite, got {other:?}"),
+    };
+
+    assert_eq!(device.name, "laptop");
+    assert_eq!(device.addresses, ["10.210.0.2", "fd00:210::2"]);
+    assert!(!device.connected);
+
+    // The answer is an invite a device can join with.
+    let read = Invite::from_text(invite.as_str()).unwrap();
+
+    assert_eq!(read.network, "hub");
+    assert_eq!(read.name, "laptop");
+    assert_eq!(read.address.to_string(), "10.210.0.2/24");
+    assert_eq!(read.endpoint.to_string(), "203.0.113.10:51820");
+    assert!(read.full_tunnel);
+    assert_eq!(read.allowed_ips.len(), 2);
+
+    // And the server's file knows the device, which is all a running
+    // server needs.
+    let config = directory.networks().join("hub.toml");
+
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("name        = \"laptop\"")
+    );
+    assert!(directory.networks().join("peers/laptop.pub").exists());
+    assert_eq!(servers(&mut manager).await[0].devices, [device]);
+
+    assert_eq!(
+        manager.handle(revoke_from("hub", "laptop")).await,
+        done("hub")
+    );
+    assert!(servers(&mut manager).await[0].devices.is_empty());
+    assert!(!directory.networks().join("peers/laptop.pub").exists());
+    assert!(!fs::read_to_string(&config).unwrap().contains("laptop"));
+}
+
+#[tokio::test]
+async fn a_running_server_says_which_of_its_devices_are_connected() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+    let socket = hub(&directory);
+
+    for device in ["laptop", "phone"] {
+        assert!(matches!(
+            manager.handle(invite_to("hub", device, false)).await,
+            Response::Invited { .. }
+        ));
+    }
+
+    // The server as it would report itself: one device with a session,
+    // one that has not been heard from.
+    let peer = |name: &str, state: &str, endpoint: Option<&str>, received| PeerReport {
+        name: name.to_owned(),
+        identity: "01".repeat(32),
+        state: state.to_owned(),
+        endpoint: endpoint.map(|endpoint| endpoint.parse().unwrap()),
+        traffic: TrafficReport {
+            seconds_since_received: received,
+            ..TrafficReport::default()
+        },
+    };
+    let running = StatusReport {
+        role: "server".to_owned(),
+        peers: vec![
+            peer("laptop", "established", Some("198.51.100.7:40000"), Some(3)),
+            peer("phone", "handshaking", None, None),
+        ],
+        ..report("established")
+    };
+    // What a server's status socket does: one report per connection.
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let serving = tokio::spawn(async move {
+        use tokio::io::AsyncWriteExt;
+
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+
+            stream
+                .write_all(running.to_json().as_bytes())
+                .await
+                .unwrap();
+            stream.shutdown().await.unwrap();
+        }
+    });
+
+    let listed = servers(&mut manager).await;
+    let devices = &listed[0].devices;
+
+    assert!(listed[0].running);
+    assert_eq!(devices[0].name, "laptop");
+    assert!(devices[0].connected);
+    assert_eq!(
+        devices[0].endpoint,
+        Some("198.51.100.7:40000".parse().unwrap())
+    );
+    assert_eq!(devices[0].seconds_since_received, Some(3));
+    assert_eq!(devices[1].name, "phone");
+    assert!(!devices[1].connected);
+    assert_eq!(devices[1].endpoint, None);
+
+    // A server that has stopped is listed as before, with nobody connected.
+    serving.abort();
+    let _ = serving.await;
+    let _ = fs::remove_file(&socket);
+
+    let listed = servers(&mut manager).await;
+
+    assert!(!listed[0].running);
+    assert_eq!(listed[0].devices.len(), 2);
+    assert!(listed[0].devices.iter().all(|device| !device.connected));
+}
+
+#[tokio::test]
+async fn what_is_not_a_server_or_not_a_device_is_refused_and_changes_nothing() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+
+    hub(&directory);
+    join(&mut manager, "office").await;
+
+    let before = fs::read_to_string(directory.networks().join("hub.toml")).unwrap();
+    let office = fs::read_to_string(directory.networks().join("office.toml")).unwrap();
+
+    // A network this device joined is not a server to manage.
+    assert!(
+        refusal(manager.handle(invite_to("office", "laptop", false)).await)
+            .contains("not a server this machine runs")
+    );
+    assert!(
+        refusal(manager.handle(revoke_from("office", "server")).await)
+            .contains("not a server this machine runs")
+    );
+    assert!(
+        refusal(manager.handle(invite_to("nowhere", "laptop", false)).await)
+            .contains("runs no server called")
+    );
+
+    // Names are file names: nothing reaches outside the directory.
+    for (server, device) in [("../hub", "laptop"), ("hub", "../laptop"), ("hub", "")] {
+        let reason = refusal(manager.handle(invite_to(server, device, false)).await);
+
+        assert!(
+            reason.contains("may contain only") || reason.contains("must be 1 to"),
+            "{reason}"
+        );
+        refusal(manager.handle(revoke_from(server, device)).await);
+    }
+
+    assert!(
+        refusal(manager.handle(revoke_from("hub", "laptop")).await)
+            .contains("no peer called \"laptop\"")
+    );
+
+    // A kill switch needs a full tunnel, and the device is not half added.
+    let reason = refusal(
+        manager
+            .handle(Request::Invite {
+                server: "hub".to_owned(),
+                device: "laptop".to_owned(),
+                full_tunnel: false,
+                dns: Vec::new(),
+                kill_switch: true,
+            })
+            .await,
+    );
+
+    assert!(reason.contains("full_tunnel"), "{reason}");
+    assert_eq!(
+        fs::read_to_string(directory.networks().join("hub.toml")).unwrap(),
+        before
+    );
+    assert_eq!(
+        fs::read_to_string(directory.networks().join("office.toml")).unwrap(),
+        office
+    );
+    assert!(!directory.networks().join("peers/laptop.pub").exists());
+
+    // The same name twice is refused the second time.
+    assert!(matches!(
+        manager.handle(invite_to("hub", "laptop", false)).await,
+        Response::Invited { .. }
+    ));
+    assert!(
+        refusal(manager.handle(invite_to("hub", "laptop", false)).await)
+            .contains("already has a peer called")
+    );
+    assert_eq!(servers(&mut manager).await[0].devices.len(), 1);
 }

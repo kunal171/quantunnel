@@ -7,6 +7,12 @@
 //! networks this device has joined, runs at most one of them at a time, and
 //! does what it is asked on a Unix socket.
 //!
+//! The same directory holds the servers this machine runs, and the daemon
+//! manages their devices too: it lists the servers with who is connected,
+//! adds a device and hands back its invite, and removes one. It does not
+//! run the servers; `quantunnel@<name>` or `quantunnel up` does, and a
+//! running server sees the change to its file by itself.
+//!
 //! The pieces, from the inside out:
 //!
 //! - `Request` and `Response` are the protocol: one line of JSON each way
@@ -24,11 +30,13 @@
 //! program that drives a manager itself keeps that going.
 //!
 //! Whoever may connect to the socket may choose which of this device's
-//! networks carries its traffic, and may join new ones. By default that is
+//! networks carries its traffic, may join new ones, and may add devices to
+//! this machine's servers and remove them. By default that is
 //! the socket's owner only; `ControlSocket::bind` can open it to one group.
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -41,7 +49,8 @@ use tokio::time::Instant;
 use zeroize::Zeroize;
 
 use crate::config::{Config, RoleConfig};
-use crate::invite::{self, Invite, JoinedFiles, validate_name};
+use crate::invite::{self, Invite, InviteOptions, JoinedFiles, validate_name};
+use crate::net::cidr::IpCidr;
 use crate::net::server_address::ServerAddress;
 use crate::platform::linux::firewall::remove_kill_switch;
 use crate::runtime::{self, StatusReport};
@@ -110,6 +119,34 @@ pub enum Request {
         /// The network's name.
         network: String,
     },
+    /// List the servers this machine runs, with their devices.
+    Servers,
+    /// Add a device to one of this machine's servers. The answer carries
+    /// the invite, which is the only copy of the device's private key.
+    Invite {
+        /// The server's name: its configuration file's name without
+        /// `.toml`.
+        server: String,
+        /// A name for the device, unique on the server.
+        device: String,
+        /// Send all of the device's traffic through the server.
+        #[serde(default)]
+        full_tunnel: bool,
+        /// Resolvers for the device to use through the tunnel; needs
+        /// `full_tunnel`.
+        #[serde(default)]
+        dns: Vec<Ipv4Addr>,
+        /// Turn the device's kill switch on; needs `full_tunnel`.
+        #[serde(default)]
+        kill_switch: bool,
+    },
+    /// Remove a device from one of this machine's servers.
+    Revoke {
+        /// The server's name.
+        server: String,
+        /// The device's name on the server.
+        device: String,
+    },
 }
 
 impl fmt::Debug for Request {
@@ -122,6 +159,15 @@ impl fmt::Debug for Request {
             Self::Disconnect => formatter.write_str("Disconnect"),
             Self::Join { .. } => formatter.write_str("Join { invite: <hidden> }"),
             Self::Leave { network } => write!(formatter, "Leave {{ network: {network:?} }}"),
+            Self::Servers => formatter.write_str("Servers"),
+            Self::Invite { server, device, .. } => write!(
+                formatter,
+                "Invite {{ server: {server:?}, device: {device:?} }}"
+            ),
+            Self::Revoke { server, device } => write!(
+                formatter,
+                "Revoke {{ server: {server:?}, device: {device:?} }}"
+            ),
         }
     }
 }
@@ -153,6 +199,21 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         network: Option<String>,
     },
+    /// The answer to [`Request::Servers`], sorted by name.
+    Servers {
+        /// Every server found in the daemon's directory.
+        servers: Vec<ServerInfo>,
+    },
+    /// The answer to [`Request::Invite`]: the device is on the server.
+    Invited {
+        /// The server it was added to.
+        server: String,
+        /// The device as the server now knows it.
+        device: DeviceInfo,
+        /// The text of the device's invite file. It holds a private key,
+        /// and nothing else has a copy.
+        invite: InviteText,
+    },
     /// The request was refused or failed, and nothing else is implied.
     Error {
         /// Why, in words meant for the person who asked.
@@ -163,6 +224,85 @@ pub enum Response {
         /// Who may, and how to become one of them.
         message: String,
     },
+}
+
+/// The text of an invite on its way to whoever asked for it. It holds a
+/// private key: it is never printed by `Debug`, and is erased when dropped.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct InviteText(String);
+
+impl InviteText {
+    /// Wraps the text of an invite file.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    /// The text, to write to a file or hand to `Invite::from_text`.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for InviteText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("<hidden>")
+    }
+}
+
+impl Drop for InviteText {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+/// One server this machine runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerInfo {
+    /// The server's name: its configuration file's name without `.toml`.
+    pub name: String,
+    /// The server's address in its network, and the network's size.
+    pub address: String,
+    /// The same for IPv6, when the network has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address6: Option<String>,
+    /// The UDP port it listens on.
+    pub port: u16,
+    /// Where devices are told to find it, if its configuration says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<ServerAddress>,
+    /// Whether it passes its devices' traffic on to the internet.
+    #[serde(default)]
+    pub nat: bool,
+    /// Whether the server answered on its status socket just now. A server
+    /// whose configuration names no status socket reads as not running.
+    #[serde(default)]
+    pub running: bool,
+    /// Its devices, in the order of its configuration.
+    #[serde(default)]
+    pub devices: Vec<DeviceInfo>,
+}
+
+/// One device of a server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    /// The device's name on the server.
+    pub name: String,
+    /// The addresses the device may send from, as its configuration lists
+    /// them: usually its own IPv4 address, and its IPv6 one if it has one.
+    #[serde(default)]
+    pub addresses: Vec<String>,
+    /// Whether the device has a session with the server now. `false` when
+    /// the server is not running.
+    #[serde(default)]
+    pub connected: bool,
+    /// Where the server last heard the device from, if it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<SocketAddr>,
+    /// Seconds since the server last received anything from the device;
+    /// absent if it has not since it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds_since_received: Option<u64>,
 }
 
 /// Where a network is between idle and carrying traffic.
@@ -283,7 +423,7 @@ impl StartError {
 /// What a file in the daemon's directory turned out to be.
 enum Found {
     Client(Box<Config>),
-    Server,
+    Server(Box<Config>),
     Invalid(String),
 }
 
@@ -369,6 +509,62 @@ async fn read_report(path: &Path) -> Option<StatusReport> {
         .await
         .ok()
         .flatten()
+}
+
+/// A server as its configuration and, if it is running, its report
+/// describe it.
+fn describe_server(name: &str, config: &Config, report: Option<&StatusReport>) -> ServerInfo {
+    let RoleConfig::Server(server) = &config.role else {
+        unreachable!("only servers are described as servers");
+    };
+    let devices = server
+        .peers
+        .iter()
+        .map(|peer| {
+            // A report names its peers as the configuration does.
+            let seen = report.and_then(|report| {
+                report
+                    .peers
+                    .iter()
+                    .find(|reported| reported.name == peer.name)
+            });
+
+            DeviceInfo {
+                name: peer.name.clone(),
+                addresses: peer
+                    .allowed_ips
+                    .iter()
+                    .map(|network| match network {
+                        // One address is written as an address.
+                        IpCidr::V4(network) if network.prefix_length() == 32 => {
+                            network.network().to_string()
+                        }
+                        IpCidr::V6(network) if network.prefix_length() == 128 => {
+                            network.network().to_string()
+                        }
+                        network => network.to_string(),
+                    })
+                    .collect(),
+                connected: seen.is_some_and(|seen| seen.state == "established"),
+                endpoint: seen.and_then(|seen| seen.endpoint),
+                seconds_since_received: seen.and_then(|seen| seen.traffic.seconds_since_received),
+            }
+        })
+        .collect();
+
+    ServerInfo {
+        name: name.to_owned(),
+        address: config.interface.address.to_string(),
+        address6: config
+            .interface
+            .address6
+            .map(|address6| address6.to_string()),
+        port: config.interface.listen.port(),
+        endpoint: server.endpoint.clone(),
+        nat: server.nat,
+        running: report.is_some(),
+        devices,
+    }
 }
 
 impl Manager {
@@ -688,6 +884,26 @@ impl Manager {
                 result
             }
             Request::Leave { network } => self.leave(&network).await,
+            Request::Servers => Ok(Response::Servers {
+                servers: self.servers().await,
+            }),
+            Request::Invite {
+                server,
+                device,
+                full_tunnel,
+                dns,
+                kill_switch,
+            } => self.invite(
+                &server,
+                &device,
+                &InviteOptions {
+                    full_tunnel,
+                    dns,
+                    kill_switch,
+                    ..InviteOptions::default()
+                },
+            ),
+            Request::Revoke { server, device } => self.revoke(&server, &device),
         };
 
         result.unwrap_or_else(|message| Response::Error { message })
@@ -743,7 +959,7 @@ impl Manager {
         Some(match Config::load(&path) {
             Ok(config) => match config.role {
                 RoleConfig::Client(_) => Found::Client(Box::new(config)),
-                RoleConfig::Server(_) => Found::Server,
+                RoleConfig::Server(_) => Found::Server(Box::new(config)),
             },
             Err(error) => Found::Invalid(error.to_string()),
         })
@@ -768,7 +984,7 @@ impl Manager {
         };
 
         match found {
-            Found::Server => return None,
+            Found::Server(_) => return None,
             Found::Invalid(error) => {
                 info.state = NetworkState::Invalid;
                 info.error = Some(error.clone());
@@ -804,16 +1020,8 @@ impl Manager {
         read_report(self.active.as_ref()?.status_socket.as_deref()?).await
     }
 
-    async fn networks(&mut self) -> Vec<NetworkInfo> {
-        self.reap().await;
-
-        let running = match &self.active {
-            Some(active) => Some((
-                active.network.clone(),
-                running_state(self.report().await.as_ref()),
-            )),
-            None => None,
-        };
+    /// The names of the configuration files in the directory, sorted.
+    fn names(&self) -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(&self.directory) else {
             return Vec::new();
         };
@@ -829,8 +1037,95 @@ impl Manager {
             .collect();
 
         names.sort();
-
         names
+    }
+
+    /// The configuration of the server called `server`, or why there is
+    /// none to manage.
+    fn server_config(&self, server: &str) -> Result<Config, String> {
+        validate_name("server", server).map_err(|error| error.to_string())?;
+
+        match self.find(server) {
+            Some(Found::Server(config)) => Ok(*config),
+            Some(Found::Client(_)) => Err(format!(
+                "{server} is a network this device joined, not a server this machine runs"
+            )),
+            Some(Found::Invalid(error)) => Err(error),
+            None => Err(format!("this machine runs no server called {server:?}")),
+        }
+    }
+
+    async fn servers(&self) -> Vec<ServerInfo> {
+        let mut servers = Vec::new();
+
+        for name in self.names() {
+            let Some(Found::Server(config)) = self.find(&name) else {
+                continue;
+            };
+            let report = match &config.interface.status_socket {
+                Some(socket) => read_report(socket).await,
+                None => None,
+            };
+
+            servers.push(describe_server(&name, &config, report.as_ref()));
+        }
+
+        servers
+    }
+
+    fn invite(
+        &self,
+        server: &str,
+        device: &str,
+        options: &InviteOptions,
+    ) -> Result<Response, String> {
+        self.server_config(server)?;
+
+        let path = JoinedFiles::new(&self.directory, server).config;
+        let invite = invite::create(&path, device, options).map_err(|error| error.to_string())?;
+        // Read back, so that the answer is what the server will be told.
+        let config = self.server_config(server)?;
+        let device = describe_server(server, &config, None)
+            .devices
+            .into_iter()
+            .find(|known| known.name == device)
+            .ok_or_else(|| format!("{device} was added to {server} and is not in its file"))?;
+
+        log::info!("added {} to {server}", device.name);
+
+        Ok(Response::Invited {
+            server: server.to_owned(),
+            device,
+            invite: InviteText::new(invite.to_text().as_str()),
+        })
+    }
+
+    fn revoke(&self, server: &str, device: &str) -> Result<Response, String> {
+        self.server_config(server)?;
+        validate_name("device name", device).map_err(|error| error.to_string())?;
+
+        let path = JoinedFiles::new(&self.directory, server).config;
+
+        invite::revoke(&path, device).map_err(|error| error.to_string())?;
+        log::info!("removed {device} from {server}");
+
+        Ok(Response::Done {
+            network: Some(server.to_owned()),
+        })
+    }
+
+    async fn networks(&mut self) -> Vec<NetworkInfo> {
+        self.reap().await;
+
+        let running = match &self.active {
+            Some(active) => Some((
+                active.network.clone(),
+                running_state(self.report().await.as_ref()),
+            )),
+            None => None,
+        };
+
+        self.names()
             .iter()
             .filter_map(|name| {
                 let state = running
@@ -934,7 +1229,7 @@ impl Manager {
         let mut config = match self.find(network) {
             Some(Found::Client(config)) => *config,
             Some(Found::Invalid(error)) => return Err(StartError::Failed(error)),
-            Some(Found::Server) | None => {
+            Some(Found::Server(_)) | None => {
                 return Err(StartError::Gone(format!(
                     "this device has not joined a network called {network:?}"
                 )));

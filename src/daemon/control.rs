@@ -291,7 +291,10 @@ async fn answer(stream: &mut UnixStream, manager: &mut Manager) -> io::Result<()
         Ok(Err(error)) => return Err(error),
         Ok(Ok(line)) => match serde_json::from_slice::<Request>(&line) {
             Ok(request) => {
-                if !matches!(request, Request::Networks | Request::Status) {
+                if !matches!(
+                    request,
+                    Request::Networks | Request::Status | Request::Servers
+                ) {
                     let user = match stream.peer_cred() {
                         Ok(credentials) => credentials.uid().to_string(),
                         Err(_) => "unknown".to_owned(),

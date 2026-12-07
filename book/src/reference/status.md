@@ -31,8 +31,9 @@
 | IPv6 addresses from `server setup` and invites, and the doctor's view of IPv6 | Done |
 | The desktop application as an `.rpm`, for Fedora and RHEL 10 desktops | Done |
 | A running server that sees changes to its devices by itself, with no reload | Done |
+| A server's devices listed, added and removed through the daemon, without root | Done |
 | A test between real machines | Next |
-| Other platforms, a network management API | Later |
+| Other platforms, several networks connected at once | Later |
 
 How it is built, and the reasoning behind it, is in
 [architecture.md](https://github.com/kunal171/quantunnel/blob/master/docs/architecture.md).

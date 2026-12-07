@@ -4,6 +4,34 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.27.0
+
+### Added
+
+- The daemon manages the devices of the servers this machine runs, so the person who runs a
+  network needs no `sudo` to look after it:
+  - `quantunnel net servers` lists the servers, their devices, and which of them are
+    connected, from where;
+  - `quantunnel net invite <server> <device>` adds a device and writes its invite file, with
+    `--full-tunnel`, `--dns`, `--kill-switch` and `--output` as `quantunnel invite` has;
+  - `quantunnel net revoke <server> <device>` removes one.
+
+  A running server takes the change on by itself, so nothing is reloaded. The daemon does not
+  start or stop servers.
+- In the daemon's protocol: the requests `servers`, `invite` and `revoke`, and the answers
+  `servers` and `invited`. For programs that use the library: `daemon::Request::{Servers,
+  Invite, Revoke}`, `daemon::Response::{Servers, Invited}`, `daemon::ServerInfo`,
+  `daemon::DeviceInfo`, and `daemon::InviteText`, which holds an invite's text, is not printed
+  by `Debug`, and is erased when dropped.
+
+### Changed
+
+- Everyone the daemon admits can now add devices to this machine's servers and remove them.
+  On a machine that runs a server and has people in the `quantunnel` group who should not be
+  able to let a device into its network, take them out of the group.
+- `daemon::Request` and `daemon::Response` have new variants; a `match` over either needs an
+  arm for them.
+
 ## 0.26.0
 
 ### Added

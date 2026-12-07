@@ -13,7 +13,7 @@ use clap::{Parser, Subcommand};
 use log::{Level, LevelFilter, Log, Metadata, Record};
 use quantunnel::config::{Config, RoleConfig};
 use quantunnel::crypto::identity::PrivateIdentity;
-use quantunnel::daemon::{self, NetworkInfo, NetworkState, Request, Response};
+use quantunnel::daemon::{self, NetworkInfo, NetworkState, Request, Response, ServerInfo};
 use quantunnel::doctor::{self, EndpointFacts, FirewallFacts, Ipv6Facts, ServerFacts, Service};
 use quantunnel::invite::{self, Invite, InviteOptions};
 use quantunnel::net::server_address::ServerAddress;
@@ -252,6 +252,40 @@ enum NetAction {
     Leave {
         /// The network's name.
         network: String,
+    },
+    /// List the servers this machine runs, with their devices and which
+    /// of them are connected.
+    Servers {
+        /// Print the daemon's answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a device to one of this machine's servers and write the one
+    /// file it needs to join. Like `quantunnel invite`, without sudo.
+    Invite {
+        /// The server's name, as `quantunnel net servers` shows it.
+        server: String,
+        /// A name for the device, unique on the server.
+        device: String,
+        /// Send all of the device's traffic through the server.
+        #[arg(long)]
+        full_tunnel: bool,
+        /// A resolver for the device to use through the tunnel; repeatable.
+        #[arg(long, value_name = "ADDRESS")]
+        dns: Vec<Ipv4Addr>,
+        /// Turn the device's kill switch on.
+        #[arg(long)]
+        kill_switch: bool,
+        /// Where to write the invite. Defaults to `<device>.invite`.
+        #[arg(long, value_name = "FILE")]
+        output: Option<PathBuf>,
+    },
+    /// Remove a device from one of this machine's servers.
+    Revoke {
+        /// The server's name.
+        server: String,
+        /// The device's name on the server.
+        device: String,
     },
 }
 
@@ -1313,6 +1347,114 @@ fn print_network(network: &NetworkInfo) {
     }
 }
 
+fn print_server(server: &ServerInfo) {
+    let mut line = format!(
+        "{:<16} {}, UDP port {}",
+        server.name,
+        if server.running {
+            "running"
+        } else {
+            "not running"
+        },
+        server.port
+    );
+
+    if let Some(endpoint) = &server.endpoint {
+        line.push_str(&format!(", reached at {endpoint}"));
+    }
+
+    if server.nat {
+        line.push_str(", passes traffic on");
+    }
+
+    println!("{line}");
+
+    if server.devices.is_empty() {
+        println!(
+            "  no devices yet: quantunnel net invite {} <device>",
+            server.name
+        );
+    }
+
+    for device in &server.devices {
+        let state = match (&device.endpoint, device.connected) {
+            (Some(endpoint), true) => format!("connected from {endpoint}"),
+            (None, true) => "connected".to_owned(),
+            (_, false) => "not connected".to_owned(),
+        };
+
+        println!(
+            "  {:<14} {:<32} {state}",
+            device.name,
+            device.addresses.join(", ")
+        );
+    }
+}
+
+/// Adds a device to a server through the daemon and writes its invite.
+fn net_invite(
+    socket: &Path,
+    server: &str,
+    device: &str,
+    request: Request,
+    output: Option<&Path>,
+) -> Result<(), RunError> {
+    let output = match output {
+        Some(output) => output.to_owned(),
+        None => PathBuf::from(format!("{device}.invite")),
+    };
+
+    // Checked first, so a device is not added for an invite that cannot be
+    // written.
+    if output.exists() {
+        return Err(format!("{} already exists", output.display()).into());
+    }
+
+    let (added, text) = match ask(socket, &request)? {
+        Response::Invited { device, invite, .. } => (device, invite),
+        other => return Err(format!("the daemon answered something else: {other:?}").into()),
+    };
+    let saved = Invite::from_text(text.as_str())
+        .map_err(RunError::from)
+        .and_then(|invite| invite.save(&output).map_err(RunError::from));
+
+    if let Err(error) = saved {
+        // Without its invite the device could never connect.
+        let _ = ask(
+            socket,
+            &Request::Revoke {
+                server: server.to_owned(),
+                device: device.to_owned(),
+            },
+        );
+
+        return Err(error);
+    }
+
+    println!("added      {device} to {server}");
+    println!("address    {}", added.addresses.join(", "));
+    println!(
+        "invite     {} (contains a private key: treat it like a password)",
+        output.display()
+    );
+    println!();
+    println!("A running server takes the device on by itself within a few seconds.");
+    println!(
+        "1. Send {} to the device over a channel you trust.",
+        output.display()
+    );
+    println!(
+        "2. On the device: open Quantunnel and choose the file, or run\n   quantunnel net join {}",
+        output.file_name().map_or_else(
+            || output.display().to_string(),
+            |name| name.to_string_lossy().into_owned()
+        )
+    );
+    println!("3. Delete the invite file on both sides.");
+
+    Ok(())
+}
+
 fn networks(socket: &Path) -> Result<Vec<NetworkInfo>, RunError> {
     match ask(socket, &Request::Networks)? {
         Response::Networks { networks } => Ok(networks),
@@ -1446,6 +1588,60 @@ fn net(socket: &Path, action: &NetAction) -> Result<(), RunError> {
                 },
             )?;
             println!("left {network}; its configuration and keys are deleted");
+
+            Ok(())
+        }
+        NetAction::Servers { json: true } => print_json(&ask(socket, &Request::Servers)?),
+        NetAction::Servers { json: false } => {
+            let servers = match ask(socket, &Request::Servers)? {
+                Response::Servers { servers } => servers,
+                other => {
+                    return Err(format!("the daemon answered something else: {other:?}").into());
+                }
+            };
+
+            if servers.is_empty() {
+                println!(
+                    "this machine runs no servers; make one with:  sudo quantunnel server setup"
+                );
+            }
+
+            for server in &servers {
+                print_server(server);
+            }
+
+            Ok(())
+        }
+        NetAction::Invite {
+            server,
+            device,
+            full_tunnel,
+            dns,
+            kill_switch,
+            output,
+        } => net_invite(
+            socket,
+            server,
+            device,
+            Request::Invite {
+                server: server.clone(),
+                device: device.clone(),
+                full_tunnel: *full_tunnel,
+                dns: dns.clone(),
+                kill_switch: *kill_switch,
+            },
+            output.as_deref(),
+        ),
+        NetAction::Revoke { server, device } => {
+            ask(
+                socket,
+                &Request::Revoke {
+                    server: server.clone(),
+                    device: device.clone(),
+                },
+            )?;
+            println!("removed    {device} from {server}");
+            println!("A running server cuts it off by itself within a few seconds.");
 
             Ok(())
         }

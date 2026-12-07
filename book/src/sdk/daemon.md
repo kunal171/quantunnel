@@ -30,6 +30,9 @@ $ echo '{"command":"networks"}' | nc -U /run/quantunnel-daemon/control.sock
 | `{"command":"disconnect"}` | `{"result":"done","network":"office"}`, or `{"result":"done"}` if nothing was connected |
 | `{"command":"join","invite":"<text of an invite file>"}` | `{"result":"done","network":"office"}` |
 | `{"command":"leave","network":"office"}` | `{"result":"done","network":"office"}` |
+| `{"command":"servers"}` | `{"result":"servers","servers":[…]}` |
+| `{"command":"invite","server":"office","device":"laptop"}` | `{"result":"invited","server":"office","device":{…},"invite":"<text of an invite file>"}` |
+| `{"command":"revoke","server":"office","device":"laptop"}` | `{"result":"done","network":"office"}` |
 
 Anything that is refused or fails is `{"result":"error","message":"…"}`. The message is
 written for the person using your application and can be shown as it is.
@@ -54,6 +57,46 @@ A network is:
 [status report](../guide/status.md): the peer's state, its traffic counters, and how long ago
 it was heard from.
 
+### Servers and their devices
+
+The directory the daemon reads also holds the servers this machine runs, as
+[`server setup`](../guide/server.md) creates them. The daemon does not run them; it manages
+who may connect to them, which is what an application for the person who runs a network needs.
+
+A server is:
+
+| Member | Type | Notes |
+|---|---|---|
+| `name` | string | The configuration file's name without `.toml` |
+| `address` | string | The server's address in its network, with the network's size: `10.210.0.1/24` |
+| `address6` | string | The same for IPv6; absent when the network has none |
+| `port` | number | The UDP port it listens on |
+| `endpoint` | string | Where devices are told to find it; absent when the configuration does not say |
+| `nat` | boolean | Whether it passes its devices' traffic on to the internet |
+| `running` | boolean | Whether the server answered on its status socket just now |
+| `devices` | array | In the order of the configuration |
+
+and a device is:
+
+| Member | Type | Notes |
+|---|---|---|
+| `name` | string | Unique on the server |
+| `addresses` | array of strings | What the device may send from: its IPv4 address, and its IPv6 one if it has one |
+| `connected` | boolean | Whether it has a session with the server now; `false` when the server is not running |
+| `endpoint` | string | Where the server last heard it from; absent if it has not |
+| `seconds_since_received` | number | Absent if nothing has arrived since the server started |
+
+`invite` takes three optional members: `"full_tunnel": true` sends all of the device's traffic
+through the server, and with it `"dns": ["10.210.0.1"]` names resolvers for the device and
+`"kill_switch": true` turns its kill switch on. The answer's `invite` is the text of an
+[invite file](../guide/invites.md), exactly what `join` takes on the device. It holds the
+device's private key and the daemon keeps no copy: write it to a file only its owner can read,
+hand it over, and delete it. If you cannot keep it, `revoke` the device, because nothing can
+make the invite again.
+
+A running server reads its file again when it changes, so a device that was added can connect
+within a few seconds and one that was removed is cut off, with nothing else to ask for.
+
 Things to rely on:
 
 - `connect` answers as soon as the tunnel has started, not when it is connected. Poll
@@ -62,6 +105,8 @@ Things to rely on:
   the `connect` itself with the reason.
 - `connect` to the network that is already connected succeeds, and so does `disconnect` when
   nothing is connected, so a retry is always safe.
+- `invite` with a name the server already has is refused, and `revoke` of a name it does not
+  have is too, so neither can be repeated blindly; ask for `servers` to see what is there.
 - A client has two seconds to send its request, and a request line may be at most 64 KiB.
 - New members may be added to answers. Ignore members you do not know.
 
@@ -153,8 +198,9 @@ does removing one. Two consequences worth knowing:
 `ControlSocket::bind_checked(path, |user_id| …)` is the same with your own rule.
 
 There is no finer permission: a user who is admitted can do everything, including joining a
-network from an invite of their choosing and sending the device's traffic through it. Decide
-who is in the group accordingly.
+network from an invite of their choosing and sending the device's traffic through it, and
+adding a device of their own to any server this machine runs. Decide who is in the group
+accordingly.
 
 Names in requests are never paths. A network's name may contain letters, digits, `_`, `-` and
 `.`, and everything the daemon reads or deletes is one of four files derived from that name in
