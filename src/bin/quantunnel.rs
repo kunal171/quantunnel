@@ -14,7 +14,7 @@ use log::{Level, LevelFilter, Log, Metadata, Record};
 use quantunnel::config::{Config, RoleConfig};
 use quantunnel::crypto::identity::PrivateIdentity;
 use quantunnel::daemon::{self, NetworkInfo, NetworkState, Request, Response};
-use quantunnel::doctor::{self, EndpointFacts, FirewallFacts, ServerFacts, Service};
+use quantunnel::doctor::{self, EndpointFacts, FirewallFacts, Ipv6Facts, ServerFacts, Service};
 use quantunnel::invite::{self, Invite, InviteOptions};
 use quantunnel::net::server_address::ServerAddress;
 use quantunnel::platform::linux::firewall::{NAT_TABLE, remove_kill_switch};
@@ -59,6 +59,14 @@ enum ServerAction {
         /// The server's address inside the tunnel, and its network.
         #[arg(long, value_name = "ADDRESS/PREFIX", default_value = setup::DEFAULT_ADDRESS)]
         address: String,
+        /// The server's IPv6 address inside the tunnel, and its network,
+        /// such as fd00:210::1/64. Without this, a private network is made
+        /// up when this machine has IPv6 to the internet.
+        #[arg(long, value_name = "ADDRESS/PREFIX", conflicts_with = "no_ipv6")]
+        address6: Option<String>,
+        /// Carry IPv4 only, even when this machine has IPv6.
+        #[arg(long)]
+        no_ipv6: bool,
         /// Where to write the configuration and keys.
         #[arg(long, value_name = "DIRECTORY", default_value = daemon::DEFAULT_DIRECTORY)]
         dir: PathBuf,
@@ -469,6 +477,11 @@ fn invite(
 
     println!("added      {name} to {}", config.display());
     println!("address    {}", invite.address);
+
+    if let Some(address6) = invite.address6 {
+        println!("IPv6       {address6}");
+    }
+
     println!("identity   {}", invite.identity.public().id());
     println!(
         "invite     {} (contains a private key: treat it like a password)",
@@ -579,6 +592,8 @@ struct SetupRequest<'a> {
     endpoint: Option<&'a str>,
     port: u16,
     address: &'a str,
+    address6: Option<&'a str>,
+    ipv6: bool,
     directory: &'a Path,
     nat: bool,
     start: bool,
@@ -675,12 +690,25 @@ fn server_setup(request: &SetupRequest<'_>) -> Result<(), RunError> {
             setup::DEFAULT_ADDRESS
         )
     })?;
+    let address6 = match request.address6 {
+        Some(text) => Some(text.parse().map_err(|error| {
+            format!(
+                "--address6 {text:?} is not an IPv6 address with a prefix such as \
+                 fd00:210::1/64: {error}"
+            )
+        })?),
+        // Devices could do nothing with IPv6 that this machine cannot pass
+        // on, so the tunnel gets it only where the machine has it.
+        None if request.ipv6 && setup::has_public_ipv6() => Some(setup::private_ipv6_address()?),
+        None => None,
+    };
     let in_service_directory = request.directory == Path::new(daemon::DEFAULT_DIRECTORY);
     let name = request.name;
     let server = ServerSetup {
         directory: request.directory.to_owned(),
         name: name.to_owned(),
         address,
+        address6,
         port: request.port,
         endpoint,
         nat: request.nat,
@@ -696,6 +724,13 @@ fn server_setup(request: &SetupRequest<'_>) -> Result<(), RunError> {
     println!("identity   {}", files.identity);
     println!("listens    UDP port {} on every address", server.port);
     println!("reached at {}", server.endpoint);
+
+    if let Some(address6) = server.address6 {
+        println!(
+            "IPv6       devices get addresses from {}",
+            address6.network()
+        );
+    }
     println!(
         "traffic    {}",
         if server.nat {
@@ -1090,6 +1125,15 @@ fn server_doctor(given: &Path) -> Result<(), RunError> {
         translation: privileged
             .then(|| succeeds("nft", &["list", "table", "ip", NAT_TABLE]))
             .flatten(),
+        ipv6: config.interface.address6.map(|_| Ipv6Facts {
+            forwarding: std::fs::read_to_string("/proc/sys/net/ipv6/conf/all/forwarding")
+                .ok()
+                .map(|text| text.trim() == "1"),
+            translation: privileged
+                .then(|| succeeds("nft", &["list", "table", "ip6", NAT_TABLE]))
+                .flatten(),
+            public: setup::has_public_ipv6(),
+        }),
         firewalls: if privileged {
             host_firewalls()
                 .into_iter()
@@ -1144,6 +1188,11 @@ fn join(path: &Path, directory: &Path) -> Result<(), RunError> {
 
     println!("joined     {network} as {}", invite.name);
     println!("address    {}", invite.address);
+
+    if let Some(address6) = invite.address6 {
+        println!("IPv6       {address6}");
+    }
+
     println!("server     {} at {}", invite.server.id(), invite.endpoint);
     println!("config     {}", files.config.display());
     println!();
@@ -1452,6 +1501,8 @@ fn execute(cli: &Cli) -> Result<(), RunError> {
                     endpoint,
                     port,
                     address,
+                    address6,
+                    no_ipv6,
                     dir,
                     no_nat,
                     no_start,
@@ -1462,6 +1513,8 @@ fn execute(cli: &Cli) -> Result<(), RunError> {
             endpoint: endpoint.as_deref(),
             port: *port,
             address,
+            address6: address6.as_deref(),
+            ipv6: !no_ipv6,
             directory: dir,
             nat: !no_nat,
             start: !no_start,
