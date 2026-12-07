@@ -4,7 +4,7 @@ use quantunnel::daemon::{NetworkState, Response};
 
 use super::draw;
 use crate::model::tests::{
-    device, holding_an_invite, invite_text, network, polled, report, server, serving,
+    device, holding_an_invite, invite_text, network, polled, polled_each, report, server, serving,
 };
 #[cfg(feature = "screenshots")]
 use crate::model::tests::{invite_action, invited};
@@ -184,25 +184,133 @@ fn a_connected_network_shows_its_traffic_and_can_be_disconnected() {
     assert_eq!(harness.state().model.confirming_leave, None);
 
     click(&mut harness, "Disconnect");
-    assert_eq!(harness.state().actions, [Action::Disconnect]);
+    assert_eq!(
+        harness.state().actions,
+        [Action::Disconnect("office".to_owned())]
+    );
+    assert!(shows(&harness, "Disconnecting from office…"));
+}
+
+/// Clicks the `index`th of the buttons labelled `label`, top to bottom.
+fn click_nth(harness: &mut Harness<'static, Screen>, label: &str, index: usize) {
+    harness
+        .get_all_by_label(label)
+        .nth(index)
+        .unwrap_or_else(|| panic!("there are not {} buttons labelled {label}", index + 1))
+        .click();
+    harness.run_steps(2);
+}
+
+/// Two networks that can run side by side: neither takes all traffic.
+fn side_by_side(home: NetworkState, office: NetworkState) -> Vec<quantunnel::daemon::NetworkInfo> {
+    [("home", home), ("office", office)]
+        .into_iter()
+        .map(|(name, state)| {
+            let mut network = network(name, state);
+
+            network.full_tunnel = false;
+            network.kill_switch = false;
+
+            network
+        })
+        .collect()
 }
 
 #[test]
-fn a_second_network_waits_for_the_first_to_be_disconnected() {
+fn two_connected_networks_each_show_their_own_traffic_and_are_disconnected_by_name() {
+    let mut harness = screen(vec![polled_each(
+        side_by_side(NetworkState::Connected, NetworkState::Connected),
+        &[
+            ("home", report(1024, 2048, Some(0))),
+            ("office", report(3 * 1024, 4 * 1024, Some(0))),
+        ],
+    )]);
+
+    assert!(shows(&harness, "Connected to home and office"));
+    assert!(shows(&harness, "1.0 KiB sent, 2.0 KiB received"));
+    assert!(shows(&harness, "3.0 KiB sent, 4.0 KiB received"));
+    assert_eq!(harness.get_all_by_label("Disconnect").count(), 2);
+
+    // The lower box is office's.
+    click_nth(&mut harness, "Disconnect", 1);
+    assert_eq!(
+        harness.state().actions,
+        [Action::Disconnect("office".to_owned())]
+    );
+    assert!(shows(&harness, "Disconnecting from office…"));
+
+    // That request is answered, and the upper box is home's.
+    let answered = Update::Finished(
+        Action::Disconnect("office".to_owned()),
+        Ok(Response::Done {
+            network: Some("office".to_owned()),
+        }),
+    );
+
+    harness.state_mut().model.apply(answered);
+    harness.run_steps(2);
+    click_nth(&mut harness, "Disconnect", 0);
+    assert_eq!(
+        harness.state().actions[1..],
+        [Action::Disconnect("home".to_owned())]
+    );
+}
+
+#[test]
+fn a_network_on_its_way_and_a_connected_one_each_say_how_they_are() {
+    let mut harness = screen(vec![polled_each(
+        side_by_side(NetworkState::Connecting, NetworkState::Connected),
+        &[("office", report(2048, 4096, Some(0)))],
+    )]);
+
+    assert!(shows(&harness, "Connecting to home…"));
+    assert!(shows(&harness, "Connecting…"));
+    assert!(shows(&harness, "Waiting for the server to answer."));
+    assert!(shows(&harness, "Connected"));
+    assert!(shows(&harness, "2.0 KiB sent, 4.0 KiB received"));
+
+    click(&mut harness, "Cancel");
+    assert_eq!(
+        harness.state().actions,
+        [Action::Disconnect("home".to_owned())]
+    );
+}
+
+#[test]
+fn a_second_network_can_be_asked_for_and_the_service_s_refusal_is_shown() {
+    let refusal = "office is connected and takes all of this device's traffic; disconnect it \
+                   before connecting home";
     let mut harness = screen(vec![polled(
         vec![
             network("home", NetworkState::Disconnected),
-            network("office", NetworkState::Connecting),
+            network("office", NetworkState::Connected),
         ],
-        None,
+        Some(report(2048, 4096, Some(0))),
     )]);
 
-    harness.get_by_label("Connect").click();
-    harness.run_steps(2);
-    assert!(harness.state().actions.is_empty());
+    // The window does not decide which networks go together.
+    click(&mut harness, "Connect");
+    assert_eq!(
+        harness.state().actions,
+        [Action::Connect("home".to_owned())]
+    );
 
-    click(&mut harness, "Cancel");
-    assert_eq!(harness.state().actions, [Action::Disconnect]);
+    let refused = Update::Finished(
+        Action::Connect("home".to_owned()),
+        Ok(Response::Error {
+            message: refusal.to_owned(),
+        }),
+    );
+
+    harness.state_mut().model.apply(refused);
+    harness.run_steps(2);
+    assert!(shows(&harness, refusal));
+    assert!(shows(&harness, "Connected to office"));
+
+    // And it can be asked for again once the person has made room.
+    click(&mut harness, "Connect");
+    assert_eq!(harness.state().actions.len(), 2);
+    assert!(!shows(&harness, refusal));
 }
 
 #[test]

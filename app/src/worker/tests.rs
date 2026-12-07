@@ -12,7 +12,10 @@ use crate::model::{Action, Daemon, Update};
 #[derive(Clone, Default)]
 struct Scripted {
     asked: Arc<Mutex<Vec<String>>>,
+    /// The state of `office`, when the daemon has it.
     state: Arc<Mutex<Option<NetworkState>>>,
+    /// The state of `home`, when the daemon has it.
+    home: Arc<Mutex<Option<NetworkState>>>,
     down: Arc<Mutex<Option<io::ErrorKind>>>,
     /// Whether this daemon knows about servers; one from before does not.
     serves: Arc<Mutex<bool>>,
@@ -33,12 +36,14 @@ impl Transport for Scripted {
         self.asked.lock().unwrap().push(format!("{request:?}"));
 
         let state = *self.state.lock().unwrap();
+        let home = *self.home.lock().unwrap();
 
         Ok(match request {
             Request::Networks => Response::Networks {
-                networks: state
-                    .map(|state| network("office", state))
+                networks: home
+                    .map(|state| network("home", state))
                     .into_iter()
+                    .chain(state.map(|state| network("office", state)))
                     .collect(),
             },
             Request::Servers if *self.serves.lock().unwrap() => Response::Servers {
@@ -47,9 +52,25 @@ impl Transport for Scripted {
             Request::Revoke { server, .. } if *self.serves.lock().unwrap() => Response::Done {
                 network: Some(server.clone()),
             },
-            Request::Status { network: None } => Response::Status {
+            // Each tunnel has its own figures, so a mix-up would show.
+            Request::Status {
+                network: Some(name),
+            } if name == "office" => Response::Status {
                 network: None,
                 report: Some(Box::new(report(10, 20, None))),
+            },
+            Request::Status {
+                network: Some(name),
+            } if name == "home" => match home {
+                // A tunnel that has only just started has no report yet.
+                Some(NetworkState::Connecting) => Response::Status {
+                    network: None,
+                    report: None,
+                },
+                _ => Response::Status {
+                    network: None,
+                    report: Some(Box::new(report(30, 40, None))),
+                },
             },
             Request::Connect { network } => {
                 *self.state.lock().unwrap() = Some(NetworkState::Connected);
@@ -73,15 +94,84 @@ fn a_poll_asks_for_the_report_only_while_something_runs() {
     assert_eq!(daemon.asked(), ["Networks", "Servers"]);
 
     *daemon.state.lock().unwrap() = Some(NetworkState::Disconnected);
-    assert_eq!(poll(&daemon).unwrap().report, None);
+    assert!(poll(&daemon).unwrap().reports.is_empty());
+    assert_eq!(
+        daemon.asked(),
+        ["Networks", "Servers", "Networks", "Servers"],
+        "nothing runs, so there is no report to ask for"
+    );
 
     *daemon.state.lock().unwrap() = Some(NetworkState::Connected);
 
     let snapshot = poll(&daemon).unwrap();
 
     assert_eq!(snapshot.networks[0].state, NetworkState::Connected);
-    assert_eq!(snapshot.report.unwrap().peers[0].traffic.bytes_sent, 10);
-    assert_eq!(daemon.asked().last().unwrap(), "Status");
+    assert_eq!(snapshot.reports["office"].peers[0].traffic.bytes_sent, 10);
+    assert_eq!(
+        daemon.asked().last().unwrap(),
+        "Status { network: Some(\"office\") }"
+    );
+}
+
+#[test]
+fn a_poll_asks_for_one_report_for_each_running_network() {
+    let daemon = Scripted::default();
+
+    *daemon.home.lock().unwrap() = Some(NetworkState::Connected);
+    *daemon.state.lock().unwrap() = Some(NetworkState::Reconnecting);
+
+    let snapshot = poll(&daemon).unwrap();
+
+    assert_eq!(
+        daemon.asked(),
+        [
+            "Networks",
+            "Servers",
+            "Status { network: Some(\"home\") }",
+            "Status { network: Some(\"office\") }"
+        ]
+    );
+    assert_eq!(snapshot.reports.len(), 2);
+    assert_eq!(snapshot.reports["home"].peers[0].traffic.bytes_sent, 30);
+    assert_eq!(snapshot.reports["office"].peers[0].traffic.bytes_sent, 10);
+
+    // One that stopped is not asked about, and one whose tunnel has no
+    // report yet is simply without one.
+    *daemon.home.lock().unwrap() = Some(NetworkState::Connecting);
+    *daemon.state.lock().unwrap() = Some(NetworkState::Failed);
+    daemon.asked.lock().unwrap().clear();
+
+    let snapshot = poll(&daemon).unwrap();
+
+    assert_eq!(
+        daemon.asked(),
+        ["Networks", "Servers", "Status { network: Some(\"home\") }"]
+    );
+    assert!(snapshot.reports.is_empty());
+}
+
+#[test]
+fn a_network_that_stopped_before_its_report_was_asked_for_is_not_a_lost_daemon() {
+    /// A daemon whose only network stops between the two questions.
+    struct Stopping;
+
+    impl Transport for Stopping {
+        fn request(&self, request: &Request) -> io::Result<Response> {
+            Ok(match request {
+                Request::Networks => Response::Networks {
+                    networks: vec![network("office", NetworkState::Connected)],
+                },
+                _ => Response::Error {
+                    message: "office is not connected".to_owned(),
+                },
+            })
+        }
+    }
+
+    let snapshot = poll(&Stopping).unwrap();
+
+    assert_eq!(snapshot.networks.len(), 1);
+    assert!(snapshot.reports.is_empty());
 }
 
 #[test]
@@ -194,20 +284,26 @@ fn the_worker_polls_at_once_carries_out_actions_and_wakes_the_window() {
     };
 
     assert_eq!(snapshot.networks[0].state, NetworkState::Connected);
-    assert!(snapshot.report.is_some());
+    assert!(snapshot.reports.contains_key("office"));
 
     // A refusal is an answer; a daemon that is gone is not.
-    worker.send(Action::Disconnect);
+    worker.send(Action::Disconnect("office".to_owned()));
     assert!(matches!(
         wait_for(&worker, |update| matches!(update, Update::Finished(..))),
-        Update::Finished(Action::Disconnect, Ok(Response::Error { .. }))
+        Update::Finished(Action::Disconnect(_), Ok(Response::Error { .. }))
     ));
+    assert!(
+        daemon
+            .asked()
+            .contains(&"Disconnect { network: Some(\"office\") }".to_owned()),
+        "the network is named, so no other is disconnected with it"
+    );
 
     *daemon.down.lock().unwrap() = Some(io::ErrorKind::ConnectionRefused);
-    worker.send(Action::Disconnect);
+    worker.send(Action::Disconnect("office".to_owned()));
     assert!(matches!(
         wait_for(&worker, |update| matches!(update, Update::Finished(..))),
-        Update::Finished(Action::Disconnect, Err(Daemon::NotRunning))
+        Update::Finished(Action::Disconnect(_), Err(Daemon::NotRunning))
     ));
 }
 
@@ -228,9 +324,9 @@ fn a_daemon_that_does_not_admit_the_user_is_out_of_reach_not_an_answer() {
 
     let worker = Worker::start(Closed, || {});
 
-    worker.send(Action::Disconnect);
+    worker.send(Action::Disconnect("office".to_owned()));
     assert!(matches!(
         wait_for(&worker, |update| matches!(update, Update::Finished(..))),
-        Update::Finished(Action::Disconnect, Err(Daemon::Forbidden))
+        Update::Finished(Action::Disconnect(_), Err(Daemon::Forbidden))
     ));
 }

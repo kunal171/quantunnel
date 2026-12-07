@@ -109,13 +109,13 @@ fn every_network_can_be_connected_while_none_is() {
 }
 
 #[test]
-fn a_connected_network_can_be_disconnected_and_keeps_the_others_out() {
+fn a_connected_network_can_be_disconnected_and_the_others_can_still_be_asked_for() {
     let view = view(&showing(vec![
         plain("home", NetworkState::Disconnected),
         network("work", NetworkState::Connected),
     ]));
     let home = Command::Do(Action::Connect("home".to_owned()));
-    let disconnect = Command::Do(Action::Disconnect);
+    let disconnect = Command::Do(Action::Disconnect("work".to_owned()));
 
     assert_eq!(view.mood, Mood::On);
     assert_eq!(view.title, "Connected to work");
@@ -126,7 +126,7 @@ fn a_connected_network_can_be_disconnected_and_keeps_the_others_out() {
     assert_eq!(
         buttons(&view),
         [
-            ("Connect to home", false, &home),
+            ("Connect to home", true, &home),
             ("Disconnect from work", true, &disconnect),
             OPEN,
             HIDE
@@ -149,7 +149,7 @@ fn a_network_on_its_way_can_be_stopped_and_says_when_traffic_is_blocked() {
             (
                 "Stop connecting to work",
                 true,
-                &Command::Do(Action::Disconnect)
+                &Command::Do(Action::Disconnect("work".to_owned()))
             )
         );
     }

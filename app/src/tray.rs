@@ -125,7 +125,7 @@ pub fn view(model: &Model) -> View {
 
         entries.push(Entry::Button {
             label,
-            enabled: model.button_enabled(network),
+            enabled: model.button_enabled(),
             command: Command::Do(action),
         });
         offered = true;
@@ -168,7 +168,7 @@ fn detail(model: &Model) -> Option<String> {
         return None;
     }
 
-    let network = model.running()?;
+    let network = *model.running().first()?;
 
     match network.state {
         NetworkState::Connected => network

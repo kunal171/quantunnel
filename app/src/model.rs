@@ -1,5 +1,6 @@
 //! What the window knows, and what it decides.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
@@ -42,8 +43,8 @@ impl Daemon {
 pub enum Action {
     /// Connect to this network.
     Connect(String),
-    /// Disconnect from whatever is connected.
-    Disconnect,
+    /// Disconnect from this network, or stop connecting to it.
+    Disconnect(String),
     /// Join a network; the text of its invite.
     Join(String),
     /// Forget this network.
@@ -73,7 +74,7 @@ impl std::fmt::Debug for Action {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Connect(network) => write!(formatter, "Connect({network:?})"),
-            Self::Disconnect => formatter.write_str("Disconnect"),
+            Self::Disconnect(network) => write!(formatter, "Disconnect({network:?})"),
             Self::Join(_) => formatter.write_str("Join(<hidden>)"),
             Self::Leave(network) => write!(formatter, "Leave({network:?})"),
             Self::Invite { server, device, .. } => {
@@ -91,7 +92,7 @@ impl Action {
     pub fn progress(&self) -> String {
         match self {
             Self::Connect(network) => format!("Connecting to {network}…"),
-            Self::Disconnect => "Disconnecting…".to_owned(),
+            Self::Disconnect(network) => format!("Disconnecting from {network}…"),
             Self::Join(_) => "Joining…".to_owned(),
             Self::Leave(network) => format!("Removing {network}…"),
             Self::Invite { server, device, .. } => format!("Adding {device} to {server}…"),
@@ -107,8 +108,9 @@ pub struct Snapshot {
     pub networks: Vec<NetworkInfo>,
     /// Every server this computer runs, with its devices.
     pub servers: Vec<ServerInfo>,
-    /// The connected tunnel's own report, when one is connected.
-    pub report: Option<StatusReport>,
+    /// What each running network's tunnel reports, by the network's name.
+    /// A tunnel that is not far enough along to answer has no entry.
+    pub reports: BTreeMap<String, StatusReport>,
 }
 
 /// A device being named, before it is added to a server.
@@ -392,12 +394,14 @@ impl Model {
         self.start(action)
     }
 
-    /// The network that has a tunnel running, if any.
-    pub fn running(&self) -> Option<&NetworkInfo> {
+    /// Every network that has a tunnel running, in the order of
+    /// [`Model::networks`].
+    pub fn running(&self) -> Vec<&NetworkInfo> {
         self.snapshot
             .networks
             .iter()
-            .find(|network| is_running(network.state))
+            .filter(|network| is_running(network.state))
+            .collect()
     }
 
     /// The request that is under way.
@@ -538,7 +542,7 @@ impl Model {
                             None
                         }
                         Action::Connect(_)
-                        | Action::Disconnect
+                        | Action::Disconnect(_)
                         | Action::Leave(_)
                         | Action::Invite { .. } => None,
                     },
@@ -631,27 +635,53 @@ impl Model {
             }
         }
 
-        match self.running() {
-            Some(network) => match network.state {
-                NetworkState::Connected => {
-                    Notice::new(Tone::Good, format!("Connected to {}", network.name))
-                }
+        let running = self.running();
+        // The daemon lists networks by name, but which one is named here
+        // must not depend on that.
+        let on_its_way = running
+            .iter()
+            .filter(|network| network.state != NetworkState::Connected)
+            .min_by(|one, other| one.name.cmp(&other.name));
+
+        if let Some(network) = on_its_way {
+            return match network.state {
                 NetworkState::Reconnecting => {
                     Notice::new(Tone::Busy, format!("Reconnecting to {}…", network.name))
                 }
                 _ => Notice::new(Tone::Busy, format!("Connecting to {}…", network.name)),
-            },
-            None => Notice::new(Tone::Idle, "Not connected"),
+            };
+        }
+
+        match running.as_slice() {
+            [] => Notice::new(Tone::Idle, "Not connected"),
+            [only] => Notice::new(Tone::Good, format!("Connected to {}", only.name)),
+            [one, other] => Notice::new(
+                Tone::Good,
+                format!("Connected to {} and {}", one.name, other.name),
+            ),
+            many => Notice::new(Tone::Good, format!("Connected to {} networks", many.len())),
         }
     }
 
-    /// What is worth knowing below the headline, if anything.
+    /// What is worth knowing below the headline, if anything. With several
+    /// networks running there is no one thing to say: each network's own
+    /// line is under its name, from [`Model::network_detail`].
     pub fn detail(&self) -> Option<String> {
-        let network = self.running()?;
+        match self.running().as_slice() {
+            [only] => self.network_detail(only),
+            _ => None,
+        }
+    }
+
+    /// What is worth knowing about a running network besides its state:
+    /// its traffic, or what it is waiting for. `None` for a network that is
+    /// not running, and for a connected one whose tunnel has not reported.
+    pub fn network_detail(&self, network: &NetworkInfo) -> Option<String> {
+        let report = self.snapshot.reports.get(&network.name);
 
         match network.state {
             NetworkState::Connected => {
-                let traffic = self.snapshot.report.as_ref()?.peers.first()?.traffic;
+                let traffic = report?.peers.first()?.traffic;
                 let mut line = format!(
                     "{} sent, {} received",
                     bytes(traffic.bytes_sent),
@@ -679,10 +709,7 @@ impl Model {
                     return Some(line);
                 }
 
-                let heard = self
-                    .snapshot
-                    .report
-                    .as_ref()
+                let heard = report
                     .and_then(|report| report.peers.first())
                     .and_then(|peer| peer.traffic.seconds_since_received);
                 let mut line = match heard {
@@ -696,11 +723,12 @@ impl Model {
 
                 Some(line)
             }
-            _ => Some(if network.kill_switch {
+            NetworkState::Connecting => Some(if network.kill_switch {
                 "Waiting for the server to answer. Traffic is blocked until it does.".to_owned()
             } else {
                 "Waiting for the server to answer.".to_owned()
             }),
+            NetworkState::Disconnected | NetworkState::Failed | NetworkState::Invalid => None,
         }
     }
 
@@ -709,9 +737,11 @@ impl Model {
     pub fn button(&self, network: &NetworkInfo) -> Option<(&'static str, Action)> {
         match network.state {
             NetworkState::Invalid => None,
-            NetworkState::Connected => Some(("Disconnect", Action::Disconnect)),
+            NetworkState::Connected => {
+                Some(("Disconnect", Action::Disconnect(network.name.clone())))
+            }
             NetworkState::Connecting | NetworkState::Reconnecting => {
-                Some(("Cancel", Action::Disconnect))
+                Some(("Cancel", Action::Disconnect(network.name.clone())))
             }
             NetworkState::Disconnected | NetworkState::Failed => {
                 Some(("Connect", Action::Connect(network.name.clone())))
@@ -719,13 +749,11 @@ impl Model {
         }
     }
 
-    /// Whether a network's main button can be pressed now: nothing is under
-    /// way, and no other network is in the way.
-    pub fn button_enabled(&self, network: &NetworkInfo) -> bool {
+    /// Whether a network's main button can be pressed now: no request is
+    /// under way. Whether a network may be connected beside the ones that
+    /// are is for the service to say, and its refusal is shown as it is.
+    pub fn button_enabled(&self) -> bool {
         self.busy.is_none()
-            && self
-                .running()
-                .is_none_or(|running| running.name == network.name)
     }
 }
 

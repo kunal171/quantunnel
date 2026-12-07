@@ -4,6 +4,7 @@
 //! take seconds. The window must never wait for one, so every request is
 //! made here and its answer is sent back as an [`Update`].
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -93,7 +94,9 @@ fn as_request(action: &Action) -> Request {
         Action::Connect(network) => Request::Connect {
             network: network.clone(),
         },
-        Action::Disconnect => Request::Disconnect { network: None },
+        Action::Disconnect(network) => Request::Disconnect {
+            network: Some(network.clone()),
+        },
         Action::Join(invite) => Request::Join {
             invite: invite.clone(),
         },
@@ -136,20 +139,33 @@ pub fn poll(transport: &impl Transport) -> Result<Snapshot, Daemon> {
         _ => Vec::new(),
     };
 
-    // The report is only worth another round trip while something runs.
-    let report = if networks.iter().any(|network| is_running(network.state)) {
-        match ask(transport, &Request::Status { network: None })? {
-            Response::Status { report, .. } => report.map(|report| *report),
+    // A report costs a round trip, so only the networks that run are asked
+    // about, each by name.
+    let mut reports = BTreeMap::new();
+
+    for network in networks.iter().filter(|it| is_running(it.state)) {
+        let request = Request::Status {
+            network: Some(network.name.clone()),
+        };
+
+        match ask(transport, &request)? {
+            Response::Status {
+                report: Some(report),
+                ..
+            } => {
+                reports.insert(network.name.clone(), *report);
+            }
+            // The tunnel is not far enough along to answer, or the network
+            // stopped between the two questions; the next look sorts it out.
+            Response::Status { report: None, .. } | Response::Error { .. } => {}
             other => return Err(unexpected(other)),
         }
-    } else {
-        None
-    };
+    }
 
     Ok(Snapshot {
         networks,
         servers,
-        report,
+        reports,
     })
 }
 
