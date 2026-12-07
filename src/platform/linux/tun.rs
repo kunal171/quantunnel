@@ -2,6 +2,7 @@
 
 use std::io;
 use std::net::Ipv4Addr;
+use std::process::Command;
 
 use std::time::Duration;
 
@@ -68,6 +69,40 @@ impl TunDevice {
             .tun_index()
             .is_ok_and(|index| index == self.index)
     }
+}
+
+/// Gives the interface `name` an IPv6 address beside its IPv4 one, with the
+/// route to that address's network.
+///
+/// Duplicate address detection is skipped: nothing else is on a tunnel's
+/// link to have the address, and waiting for it would hold up the first
+/// packets. Needs `CAP_NET_ADMIN` and the `ip` command.
+pub fn add_ipv6_address(name: &str, address: crate::net::cidr::Ipv6Interface) -> io::Result<()> {
+    let output = Command::new("ip")
+        .args([
+            "-6",
+            "address",
+            "add",
+            &address.to_string(),
+            "dev",
+            name,
+            "nodad",
+        ])
+        .output()?;
+
+    if output.status.success() {
+        return Ok(());
+    }
+
+    let said = String::from_utf8_lossy(&output.stderr);
+    let said = said.trim();
+
+    Err(io::Error::other(if said.contains("Permission denied") {
+        // What the kernel answers when IPv6 is turned off for the system.
+        format!("{said} (is IPv6 disabled on this system? see net.ipv6.conf.all.disable_ipv6)")
+    } else {
+        said.to_owned()
+    }))
 }
 
 impl PacketDevice for TunDevice {

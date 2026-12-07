@@ -104,7 +104,7 @@ fn firewall_rules() -> Result<(), Box<dyn Error>> {
 
     // Plain nft scripts; nothing has been run.
     println!("{}", kill_switch.ruleset());
-    println!("{}", ipv6_block_ruleset());
+    println!("{}", ipv6_block_ruleset(None));
     // ANCHOR_END: firewall
 
     Ok(())
