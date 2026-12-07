@@ -4,6 +4,33 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.24.0
+
+### Added
+
+- `server setup` gives a new server an IPv6 address inside the tunnel when the machine has
+  IPv6 to the internet: host 1 of a `/64` chosen at random from the private range `fd00::/8`.
+  `--address6` says the address instead, and `--no-ipv6` keeps the tunnel to IPv4. A machine
+  without IPv6 gets what it got before.
+- Invites give the device an IPv6 address when the server's tunnel has one: the address with
+  the device's own number (`10.210.0.7` goes with `…::7`), or the next free one. An invite
+  with `--full-tunnel` then takes all of IPv6 as well as all of IPv4, and the server lets the
+  device send from its two addresses only.
+- `server doctor` judges IPv6 forwarding and the IPv6 translation of a server that has an IPv6
+  address, and notes when the machine has no IPv6 of its own to pass anything on to.
+
+### Changed
+
+- An invite that carries IPv6 is format version 2, and a device needs this version of
+  Quantunnel to join with it; an older one says so. An invite without IPv6 is still version
+  1, and every version reads it.
+- For programs that use the library: `Invite` has a new field, `address6`, and
+  `Invite::allowed_ips` is `Vec<IpCidr>`; `ServerSetup` has a new field, `address6`;
+  `ServerFacts` has a new field, `ipv6`. New: `Invite::version`, `IPV4_INVITE_VERSION`,
+  `invite::next_free_address6`, `setup::private_ipv6_address`, `setup::has_public_ipv6`,
+  `setup::outgoing_address6`, `setup::is_public6`, `doctor::Ipv6Facts`. `INVITE_VERSION` is
+  now 2.
+
 ## 0.23.0
 
 ### Added
