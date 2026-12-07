@@ -245,48 +245,94 @@ impl HostFirewall {
 
     /// The commands that let devices reach a server on UDP `port`, and,
     /// with `nat`, let their traffic pass between `interface` and the
-    /// internet. They are for the person to run: a server does not change
-    /// a firewall it did not install.
+    /// internet, as a person types them. A server does not change a
+    /// firewall it did not install unless it is asked to; these are what it
+    /// prints, and [`steps`](Self::steps) is what it runs when asked.
     pub fn commands(self, port: u16, interface: &str, nat: bool) -> Vec<String> {
-        let mut commands = Vec::new();
+        self.steps(port, interface, true, nat)
+            .iter()
+            .map(|step| format!("sudo {}", step.join(" ")))
+            .collect()
+    }
+
+    /// The same as programs and their arguments, for whoever runs them:
+    /// `open_port` lets UDP `port` in, `open_forward` lets traffic pass
+    /// between `interface` and other networks. Whatever makes the change
+    /// last across a restart comes last. Asking for neither gives nothing.
+    pub fn steps(
+        self,
+        port: u16,
+        interface: &str,
+        open_port: bool,
+        open_forward: bool,
+    ) -> Vec<Vec<String>> {
+        let step = |words: &[&str]| words.iter().map(|&word| word.to_owned()).collect();
+        let mut steps: Vec<Vec<String>> = Vec::new();
+
+        if !open_port && !open_forward {
+            return steps;
+        }
 
         match self {
             Self::Ufw => {
-                commands.push(format!("sudo ufw allow {port}/udp"));
+                if open_port {
+                    steps.push(step(&["ufw", "allow", &format!("{port}/udp")]));
+                }
 
-                if nat {
-                    commands.push(format!("sudo ufw route allow in on {interface}"));
-                    commands.push(format!("sudo ufw route allow out on {interface}"));
+                if open_forward {
+                    steps.push(step(&["ufw", "route", "allow", "in", "on", interface]));
+                    steps.push(step(&["ufw", "route", "allow", "out", "on", interface]));
                 }
             }
             Self::Firewalld => {
-                commands.push(format!(
-                    "sudo firewall-cmd --permanent --add-port={port}/udp"
-                ));
-
-                if nat {
-                    commands.push(format!(
-                        "sudo firewall-cmd --permanent --zone=trusted --add-interface={interface}"
-                    ));
+                if open_port {
+                    steps.push(step(&[
+                        "firewall-cmd",
+                        "--permanent",
+                        &format!("--add-port={port}/udp"),
+                    ]));
                 }
 
-                commands.push("sudo firewall-cmd --reload".to_owned());
+                if open_forward {
+                    steps.push(step(&[
+                        "firewall-cmd",
+                        "--permanent",
+                        "--zone=trusted",
+                        &format!("--add-interface={interface}"),
+                    ]));
+                }
+
+                steps.push(step(&["firewall-cmd", "--reload"]));
             }
             Self::SavedIptables => {
-                commands.push(format!(
-                    "sudo iptables -I INPUT -p udp --dport {port} -j ACCEPT"
-                ));
-
-                if nat {
-                    commands.push(format!("sudo iptables -I FORWARD -i {interface} -j ACCEPT"));
-                    commands.push(format!("sudo iptables -I FORWARD -o {interface} -j ACCEPT"));
+                if open_port {
+                    steps.push(step(&[
+                        "iptables",
+                        "-I",
+                        "INPUT",
+                        "-p",
+                        "udp",
+                        "--dport",
+                        &port.to_string(),
+                        "-j",
+                        "ACCEPT",
+                    ]));
                 }
 
-                commands.push("sudo netfilter-persistent save".to_owned());
+                if open_forward {
+                    steps.push(step(&[
+                        "iptables", "-I", "FORWARD", "-i", interface, "-j", "ACCEPT",
+                    ]));
+                    steps.push(step(&[
+                        "iptables", "-I", "FORWARD", "-o", interface, "-j", "ACCEPT",
+                    ]));
+                }
+
+                steps.push(step(&["netfilter-persistent", "save"]));
             }
         }
 
-        commands
+        steps
     }
 }
 
