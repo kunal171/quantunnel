@@ -14,8 +14,8 @@ It comes in two forms, built from the same code:
   can embed a tunnel in your own product with your own sockets, packet source, and event loop.
   Start with the [SDK overview](sdk/overview.md).
 
-> **Warning.** Quantunnel has not had an independent security audit. Do not use it for
-> production or sensitive traffic yet. See
+> **Warning.** Quantunnel has not had an independent security audit. Use it with caution, and
+> weigh that before relying on it for production or sensitive traffic. See
 > [Security properties and limits](reference/security.md).
 
 ## What you get

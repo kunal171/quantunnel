@@ -16,7 +16,8 @@
 ## What it does not provide
 
 - **No audit.** The protocol is this project's own design and has not been reviewed
-  independently. Do not rely on it for sensitive traffic yet.
+  independently. Use it with caution, and weigh that before relying on it for sensitive
+  traffic.
 - An active attacker who impersonates the server can learn which identity ID is connecting. It
   learns nothing else and cannot complete the handshake.
 - An [invite file](../guide/invites.md) contains the device's private key, and the person who
