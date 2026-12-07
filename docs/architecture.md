@@ -216,8 +216,15 @@ Starting a tunnel takes `CAP_NET_ADMIN`. A desktop application should have none 
 the privileges live in a small service, and everything else talks to it.
 
 - **Protocol.** One JSON object on one line each way per connection to a Unix socket:
-  `networks`, `status`, `connect`, `disconnect`, `join`, `leave`. Requests are handled one at a
-  time. A request is at most 64 KiB and has two seconds to arrive.
+  `networks`, `status`, `connect`, `disconnect`, `join`, `leave`, and for the servers this
+  machine runs `servers`, `invite`, `revoke`. Requests are handled one at a time. A request is
+  at most 64 KiB and has two seconds to arrive.
+- **Servers are managed, not run.** A server is a `quantunnel@<name>` service of its own. The
+  daemon reads the same directory, so it lists each server with its devices, asks the
+  server's status socket which of them are connected, and adds or removes a device by
+  rewriting the server's file with `invite::create` and `invite::revoke`. It never signals the
+  server: a running server watches its file. The answer to `invite` carries the only copy of
+  the device's private key, in a type that is not printed and is erased when dropped.
 - **`Manager`** does the work and has no socket, so a program can drive it directly and tests
   give it tunnels that need no privileges. It runs at most one network at a time. Each real
   tunnel gets a thread and an event loop of its own, so traffic is never held up by a request.

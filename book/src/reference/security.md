@@ -24,8 +24,10 @@
   created it has seen that key. Whoever reads the file can connect as the device until it is
   revoked. Invites do not expire.
 - Everyone the [daemon](../guide/daemon.md) admits can join a network of their choosing and
-  route the device's traffic through it. It admits root alone unless a group is named, and
-  then that group's members by user ID, as the kernel reports it for each connection.
+  route the device's traffic through it. On a machine that runs a server, they can also add
+  a device to it, which is a way into its network, and remove any device. It admits root
+  alone unless a group is named, and then that group's members by user ID, as the kernel
+  reports it for each connection.
 - A server given by host name is looked up in DNS before the tunnel exists, so whoever answers
   DNS for the device learns that name. A false answer cannot stand in for the server, whose
   identity is pinned; it can only keep the device from connecting.
