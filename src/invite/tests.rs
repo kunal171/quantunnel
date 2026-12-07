@@ -4,12 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{
-    Invite, InviteError, InviteOptions, accept, create, leave, next_free_address, revoke,
-    without_peer,
+    INVITE_VERSION, IPV4_INVITE_VERSION, Invite, InviteError, InviteOptions, accept, create, leave,
+    next_free_address, next_free_address6, revoke, without_peer,
 };
 use crate::config::{Config, RoleConfig};
 use crate::crypto::identity::PrivateIdentity;
-use crate::net::cidr::Ipv4Cidr;
 use crate::runtime::key_files::{load_private_identity, load_public_identity, write_identity};
 use crate::runtime::load_keys;
 
@@ -75,7 +74,11 @@ fn endpoint() -> InviteOptions {
     }
 }
 
-fn networks(texts: &[&str]) -> Vec<Ipv4Cidr> {
+fn networks<T>(texts: &[&str]) -> Vec<T>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Debug,
+{
     texts.iter().map(|text| text.parse().unwrap()).collect()
 }
 
@@ -192,7 +195,8 @@ fn text_that_is_not_an_invite_is_refused_with_the_reason() {
         }
     };
 
-    assert!(broken("version = 1", "version = 2").contains("version 2"));
+    assert!(broken("version = 1", "version = 3").contains("version 3"));
+    assert!(broken("version = 1", "version = 0").contains("version 0"));
     assert!(broken("private_key = \"", "private_key = \"zz").contains("private_key"));
     assert!(
         broken("server_public_key = \"", "server_public_key = \"00").contains("server_public_key")
@@ -204,6 +208,185 @@ fn text_that_is_not_an_invite_is_refused_with_the_reason() {
         Invite::from_text("hello"),
         Err(InviteError::Format(_))
     ));
+}
+
+/// The server with an IPv6 address in the tunnel as well.
+fn dual_stack_server() -> String {
+    SERVER.replace(
+        "private_key",
+        "address6    = \"fd00:210::1/64\"\nprivate_key",
+    )
+}
+
+#[test]
+fn an_ipv6_address_has_the_devices_number_or_the_next_one_that_is_free() {
+    let interface = "fd00:210::1/64".parse().unwrap();
+    let address = |text: &str| Some(text.parse().unwrap());
+
+    assert_eq!(
+        next_free_address6(interface, &[], 2),
+        address("fd00:210::2")
+    );
+    assert_eq!(
+        next_free_address6(interface, &[], 200),
+        address("fd00:210::c8")
+    );
+    // Never the network's own address, nor the server's.
+    assert_eq!(
+        next_free_address6(interface, &[], 0),
+        address("fd00:210::2")
+    );
+    assert_eq!(
+        next_free_address6(interface, &[], 1),
+        address("fd00:210::2")
+    );
+    // Addresses given out by hand are passed over.
+    assert_eq!(
+        next_free_address6(
+            interface,
+            &networks(&["fd00:210::2/128", "fd00:210::4/126"]),
+            2
+        ),
+        address("fd00:210::3")
+    );
+    assert_eq!(
+        next_free_address6(
+            interface,
+            &networks(&["fd00:210::3/128", "fd00:210::4/126"]),
+            3
+        ),
+        address("fd00:210::8")
+    );
+
+    // A network of four addresses: the server, and numbers 2 and 3.
+    let small = "fd00:210::1/126".parse().unwrap();
+
+    assert_eq!(next_free_address6(small, &[], 3), address("fd00:210::3"));
+    assert_eq!(next_free_address6(small, &[], 4), None);
+    assert_eq!(
+        next_free_address6(small, &networks(&["fd00:210::2/127"]), 2),
+        None
+    );
+    assert_eq!(
+        next_free_address6("fd00:210::1/128".parse().unwrap(), &[], 1),
+        None
+    );
+}
+
+#[test]
+fn a_server_with_ipv6_invites_devices_with_both_kinds_of_address() {
+    let directory = TempDir::new();
+    let config = server(&directory, &dual_stack_server());
+    let laptop = create(&config, "laptop", &endpoint()).unwrap();
+
+    assert_eq!(laptop.address.to_string(), "10.210.0.2/24");
+    assert_eq!(laptop.address6.unwrap().to_string(), "fd00:210::2/64");
+    assert_eq!(
+        laptop.allowed_ips,
+        networks(&["10.210.0.0/24", "fd00:210::/64"])
+    );
+    assert_eq!(laptop.version(), INVITE_VERSION);
+
+    let phone = create(
+        &config,
+        "phone",
+        &InviteOptions {
+            full_tunnel: true,
+            ..endpoint()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(phone.address6.unwrap().to_string(), "fd00:210::3/64");
+    assert_eq!(phone.allowed_ips, networks(&["0.0.0.0/0", "::/0"]));
+
+    // Each device may send from its own two addresses and no others.
+    let text = fs::read_to_string(&config).unwrap();
+
+    assert!(text.contains("allowed_ips = [\"10.210.0.2/32\", \"fd00:210::2/128\"]"));
+    assert!(text.contains("allowed_ips = [\"10.210.0.3/32\", \"fd00:210::3/128\"]"));
+
+    // The invite says so as text and reads back the same.
+    let text = phone.to_text();
+
+    assert!(text.contains("\nversion = 2\n"));
+    assert!(text.contains("\naddress6 = \"fd00:210::3/64\"\n"));
+
+    let read = Invite::from_text(&text).unwrap();
+
+    assert_eq!(read.address6, phone.address6);
+    assert_eq!(read.allowed_ips, phone.allowed_ips);
+
+    // On the device it becomes a full tunnel that takes IPv6 too.
+    let device = TempDir::new();
+    let files = accept(&read, &device.0).unwrap();
+    let written = fs::read_to_string(&files.config).unwrap();
+
+    assert!(written.contains("address6    = \"fd00:210::3/64\"\n"));
+    assert!(written.contains("allowed_ips = [\"0.0.0.0/0\", \"::/0\"]"));
+
+    let joined = Config::load(&files.config).unwrap();
+    let RoleConfig::Client(client) = &joined.role else {
+        panic!("a client");
+    };
+
+    assert!(client.full_tunnel_ipv6(&joined.interface));
+    assert!(client.block_ipv6);
+}
+
+#[test]
+fn a_devices_ipv6_address_passes_over_one_that_was_given_out_by_hand() {
+    let directory = TempDir::new();
+    let identity = PrivateIdentity::generate().unwrap();
+
+    crate::runtime::key_files::write_public_identity(
+        identity.public(),
+        &directory.file("printer.pub"),
+    )
+    .unwrap();
+
+    let config = server(
+        &directory,
+        &format!(
+            "{}\n[[peer]]\nname = \"printer\"\npublic_key = \"printer.pub\"\n\
+             allowed_ips = [\"10.210.0.9/32\", \"fd00:210::2/128\"]\n",
+            dual_stack_server()
+        ),
+    );
+    let laptop = create(&config, "laptop", &endpoint()).unwrap();
+
+    assert_eq!(laptop.address.to_string(), "10.210.0.2/24");
+    assert_eq!(laptop.address6.unwrap().to_string(), "fd00:210::3/64");
+}
+
+#[test]
+fn an_invite_without_ipv6_is_still_one_an_older_program_reads() {
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+    let invite = create(&config, "laptop", &endpoint()).unwrap();
+    let text = invite.to_text();
+
+    assert_eq!(invite.address6, None);
+    assert_eq!(invite.version(), IPV4_INVITE_VERSION);
+    assert!(text.contains("\nversion = 1\n"));
+    assert!(!text.contains("address6"));
+
+    // The same invite marked as the newer format reads too.
+    assert!(Invite::from_text(&text.replace("version = 1", "version = 2")).is_ok());
+
+    // Anything of IPv6 is the newer format, and says so.
+    for changed in [
+        text.replace("\nendpoint", "\naddress6 = \"fd00:210::2/64\"\nendpoint"),
+        text.replace("\"10.210.0.0/24\"", "\"10.210.0.0/24\", \"fd00:210::/64\""),
+    ] {
+        assert_ne!(changed, *text);
+
+        match Invite::from_text(&changed) {
+            Err(InviteError::Format(reason)) => assert!(reason.contains("version 2"), "{reason}"),
+            Err(other) => panic!("expected a format error, got {other}"),
+            Ok(_) => panic!("IPv6 in a version 1 invite was accepted"),
+        }
+    }
 }
 
 #[test]

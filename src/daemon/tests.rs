@@ -194,6 +194,7 @@ fn invite_text(network: &str) -> String {
         network: network.to_owned(),
         name: "laptop".to_owned(),
         address: "10.210.0.2/24".parse().unwrap(),
+        address6: None,
         endpoint: "203.0.113.10:51820".parse().unwrap(),
         allowed_ips: vec!["0.0.0.0/0".parse().unwrap()],
         full_tunnel: true,

@@ -88,6 +88,7 @@ fn invite() -> Result<String, Box<dyn Error + Send + Sync>> {
         network: "office".to_owned(),
         name: "laptop".to_owned(),
         address: "10.210.0.2/24".parse()?,
+        address6: None,
         endpoint: "203.0.113.10:51820".parse()?,
         allowed_ips: vec!["10.210.0.0/24".parse()?],
         full_tunnel: false,
