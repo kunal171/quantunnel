@@ -27,6 +27,10 @@ identity   1d16fc19…
 invite     laptop.invite (contains a private key: treat it like a password)
 ```
 
+On a computer with the [desktop application](app.md#run-a-network-from-this-window), the same
+is two clicks in its window, and `quantunnel net invite office laptop` does it
+[without `sudo`](daemon.md#servers-this-machine-runs).
+
 What it does on the server:
 
 - picks the first free address in the tunnel network, and the IPv6 address with the same

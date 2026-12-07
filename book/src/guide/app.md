@@ -90,6 +90,37 @@ To never start the icon at login, for everyone on the computer, delete
 Click **Remove…** under a disconnected network, then **Yes, remove**. Its keys are deleted from
 this computer. To join it again you need a new invite.
 
+## Run a network from this window
+
+If this computer is itself a [server](server.md), the window has a second list, **Networks this
+computer runs**, with each network's devices and which of them are connected. Setting the
+server up is still one command in a terminal; after that, who is in the network is managed
+here.
+
+<img src="../images/app-server.png" alt="The window listing a network this computer runs, with two devices" width="380">
+
+To add a device:
+
+1. Click **Add a device…** and give it a name, such as `phone`. Tick **Send all of the
+   device's traffic through this network** if it should reach the internet through this
+   computer.
+2. Click **Add**, then **Save the invite file…** and choose where to put it.
+3. Send the file to the device over a channel you trust. On the device it is opened with
+   **Choose an invite file…**, as in [Join a network](#join-a-network).
+4. Delete the file on both sides. It contains the device's private key.
+
+<img src="../images/app-invite.png" alt="The window offering to save the invite of a device that was just added" width="380">
+
+The invite exists only in the window until you save it, and it cannot be made again. If you
+do not want it after all, click **Remove the device again**; if the window is closed before
+the file is saved, remove the device and add it once more.
+
+To take a device out, click **Remove…** beside it, then **Yes, remove**. It is cut off within a
+few seconds and its invite stops working.
+
+Nothing has to be restarted either way: the running server notices by itself. The same can be
+done in a terminal with [`quantunnel net servers`, `net invite` and `net revoke`](daemon.md#servers-this-machine-runs).
+
 ## When something is wrong
 
 <img src="../images/app-no-daemon.png" alt="The window explaining that the background service is not running" width="380">
