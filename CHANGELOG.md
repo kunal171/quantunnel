@@ -4,6 +4,30 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.22.0
+
+### Added
+
+- The Linux tunnel carries IPv6 between the hosts of its network. `address6` in `[interface]`
+  gives an end its IPv6 address, and `allowed_ips` takes IPv6 networks beside IPv4 ones in
+  the same list. The rule is the one IPv4 has: a device may send only from its own addresses,
+  and a server sends a packet only to the device that owns its destination.
+- A full tunnel's IPv6 block lets the tunnel's own IPv6 through when the tunnel has an IPv6
+  address, and still rejects all other IPv6. The kill switch already let everything through
+  the tunnel and nothing else.
+- The end-to-end test runs every tunnel with both kinds of address: an IPv6 ping crosses, a
+  1280-byte IPv6 packet crosses whole, and a source address the device does not own is
+  dropped by the server.
+
+### Changed
+
+- For programs that use the library: `InterfaceConfig` has a new field, `address6`;
+  `RemoteServer::allowed_ips`, `PeerConfig::allowed_ips` and `LoadedPeer::allowed_ips` are
+  `Vec<IpCidr>`; `firewall::ipv6_block_ruleset` and `InstalledIpv6Block::install` take the
+  tunnel interface to let through, or `None`.
+- Not yet: IPv6 to the internet through a full tunnel, and IPv6 addresses from invites and
+  `server setup`. A configuration without `address6` behaves exactly as before.
+
 ## 0.21.0
 
 ### Added

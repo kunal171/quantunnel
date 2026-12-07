@@ -35,8 +35,10 @@ on the local network that sees every name you look up.
 
 ## IPv6
 
-The tunnel carries only IPv4. A host with IPv6 connectivity would keep using it directly, so
-every full tunnel rejects IPv6 leaving the host while it runs. Programs fall back to IPv4 at
+A full tunnel sends only IPv4 through the server. A host with IPv6 connectivity would keep
+using it directly, so every full tunnel rejects IPv6 leaving the host while it runs, except
+to the tunnel's own network when the tunnel has an
+[IPv6 address](configuration.md#ipv6-inside-the-tunnel). Programs fall back to IPv4 at
 once. Set `block_ipv6 = false` if you want direct IPv6 anyway.
 
 ## `kill_switch`

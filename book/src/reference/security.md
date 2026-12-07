@@ -31,7 +31,7 @@
   identity is pinned; it can only keep the device from connecting.
 - The kill switch starts with the tunnel. Traffic sent before `quantunnel up` is not covered.
 - `allow_lan` trusts every private IPv4 range, not only the network the host is attached to.
-- The Linux tunnel carries IPv4 only; IPv6 is blocked, not tunnelled. The protocol core carries both, for programs that build on it.
+- A full tunnel sends IPv4 only to the internet; other IPv6 is blocked, not tunnelled. IPv6 between the hosts of the tunnel's own network is carried when both ends are given an IPv6 address.
 - Linux only for the complete tunnel. The protocol core is portable.
 
 ## Implementation notes

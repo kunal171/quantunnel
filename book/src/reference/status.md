@@ -26,7 +26,8 @@
 | `server open-firewall`: ufw, firewalld and saved iptables rules opened on request | Done |
 | A packet size that fits smaller paths, and can be set | Done |
 | IPv6 inside the tunnel: the protocol core | Done |
-| IPv6 inside the tunnel: the Linux tunnel, full tunnel, and servers passing it on | Next |
+| IPv6 inside the tunnel: the Linux tunnel, between the hosts of its network | Done |
+| IPv6 inside the tunnel: a full tunnel, servers passing it on, addresses from invites | Next |
 | A test between real machines | Next |
 | Other platforms, a network management API | Later |
 

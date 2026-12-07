@@ -8,6 +8,7 @@
 role        = "client"
 name        = "qtun0"            # optional; qtun0 is the default
 address     = "10.210.0.2/24"    # this host inside the tunnel
+# address6 = "fd00:210::2/64"                   # optional; carries IPv6 too, with IPv6 networks in allowed_ips
 private_key = "client.key"       # relative paths start at this file's directory
 # listen    = "0.0.0.0:0"        # optional; the system picks a port by default
 # status_socket = "/run/quantunnel/qtun0.sock"   # optional; lets `quantunnel status` ask the tunnel

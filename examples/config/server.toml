@@ -10,6 +10,7 @@
 [interface]
 role        = "server"
 address     = "10.210.0.1/24"
+# address6 = "fd00:210::1/64"                   # optional; carries IPv6 too, with IPv6 networks in allowed_ips
 private_key = "server.key"
 listen      = "0.0.0.0:51820"
 # status_socket = "/run/quantunnel/qtun0.sock"   # optional; lets `quantunnel status` ask the tunnel
