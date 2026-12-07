@@ -4,8 +4,22 @@
 //! Starting a tunnel takes `CAP_NET_ADMIN`: it creates an interface, changes
 //! routes, and installs firewall rules. A desktop application should have
 //! none of that. The daemon is the small privileged half: it owns the
-//! networks this device has joined, runs at most one of them at a time, and
-//! does what it is asked on a Unix socket.
+//! networks this device has joined, keeps connected the ones it is asked
+//! to, and does what it is asked on a Unix socket.
+//!
+//! Several networks may be connected at once, each with a tunnel and an
+//! interface of its own, as long as they can be told apart:
+//!
+//! - A network that takes all of the device's traffic is connected alone.
+//!   Nothing would be left for another, and its kill switch would block
+//!   the other's server.
+//! - Two networks whose addresses inside the tunnel overlap are not
+//!   connected together: a packet for such an address could belong to
+//!   either. A network's addresses are the network of the device's own
+//!   address, IPv4 and IPv6, and those its server may send from.
+//!
+//! What does not fit is refused with the name of the network in the way;
+//! nothing is disconnected to make room.
 //!
 //! The same directory holds the servers this machine runs, and the daemon
 //! manages their devices too: it lists the servers with who is connected,
@@ -26,18 +40,22 @@
 //!
 //! A network that was connected stays wanted until someone disconnects it.
 //! A tunnel that ends by itself is started again, after a pause that grows
-//! with each failure; `Manager::attention` and `Manager::tend` are how a
-//! program that drives a manager itself keeps that going.
+//! with each failure, while the other networks stay connected;
+//! `Manager::attention` and `Manager::tend` are how a program that drives
+//! a manager itself keeps that going.
 //!
 //! Whoever may connect to the socket may choose which of this device's
-//! networks carries its traffic, may join new ones, and may add devices to
+//! networks carry its traffic, may join new ones, and may add devices to
 //! this machine's servers and remove them. By default that is
 //! the socket's owner only; `ControlSocket::bind` can open it to one group.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -48,7 +66,7 @@ use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 use zeroize::Zeroize;
 
-use crate::config::{Config, Expiry, RoleConfig};
+use crate::config::{ClientConfig, Config, Expiry, RoleConfig};
 use crate::invite::{self, Invite, InviteOptions, JoinedFiles, validate_name};
 use crate::net::cidr::IpCidr;
 use crate::net::server_address::ServerAddress;
@@ -63,7 +81,7 @@ pub use control::{ControlSocket, Options, group_id, is_member, request, run};
 /// `quantunnel join` writes them.
 pub const DEFAULT_DIRECTORY: &str = "/etc/quantunnel";
 
-/// Where the daemon remembers which network to connect again when it
+/// Where the daemon remembers which networks to connect again when it
 /// starts, unless told otherwise.
 pub const DEFAULT_STATE: &str = "/var/lib/quantunnel/daemon.json";
 
@@ -99,21 +117,32 @@ const MAX_REPORT_LENGTH: u64 = 16 * 1024 * 1024;
 pub enum Request {
     /// List the networks this device has joined, with their states.
     Networks,
-    /// Describe a connected network in full: the one named, or the first
-    /// by name when none is.
+    /// Describe one network in full, with what its tunnel reports.
+    ///
+    /// With a name it is that network, connected or not. With none it is
+    /// the first connected network by name, or else the first that is
+    /// being reconnected: the only one, when one network is connected.
     Status {
         /// The network's name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         network: Option<String>,
     },
-    /// Connect to a network. Connecting to the one that is already
-    /// connected succeeds; any other is refused until `Disconnect`.
+    /// Connect to a network, beside those that are connected already.
+    /// Connecting to one that is already connected succeeds, and one that
+    /// is waiting to be tried again is tried now.
+    ///
+    /// It is refused while a network is connected, or being reconnected,
+    /// that cannot run beside it: one of the two takes all of the device's
+    /// traffic, or both use some of the same addresses inside the tunnel.
+    /// The answer names the network to `Disconnect` first.
     Connect {
         /// The network's name.
         network: String,
     },
-    /// Disconnect the network named, or every connected network when
-    /// none is. Succeeds when nothing is connected.
+    /// Disconnect the network named and leave the others connected, or
+    /// disconnect every network when none is named. A network that is
+    /// being reconnected is no longer tried. Succeeds when there is
+    /// nothing to disconnect.
     Disconnect {
         /// The network's name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -200,18 +229,21 @@ pub enum Response {
     },
     /// The answer to [`Request::Status`].
     Status {
-        /// The network that is connected or connecting; `None` when idle.
+        /// The network that was asked about. `None` when it was named and
+        /// is not one this device has joined, or when none was named and
+        /// nothing is connected.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         network: Option<NetworkInfo>,
-        /// What its tunnel reports; `None` until the tunnel is far enough
-        /// along to answer.
+        /// What its tunnel reports; `None` while the network has no
+        /// tunnel, and until the tunnel is far enough along to answer.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         report: Option<Box<StatusReport>>,
     },
     /// The request was carried out.
     Done {
-        /// The network it was about; `None` for a `Disconnect` when nothing
-        /// was connected.
+        /// The network it was about. `None` for a `Disconnect` that found
+        /// nothing to disconnect, and for one that named no network and
+        /// disconnected several.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         network: Option<String>,
     },
@@ -402,9 +434,11 @@ pub type Launcher =
 /// that is when the manager calls this.
 pub type Release = Box<dyn FnMut() -> Result<bool, String> + Send + Sync>;
 
-/// The tunnel that is running now.
+/// One tunnel that is running now.
 struct Active {
-    network: String,
+    /// The interface it was told to create: no two running tunnels share
+    /// one.
+    interface: String,
     /// Taken when the tunnel has been asked to stop.
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<Result<(), String>>,
@@ -419,7 +453,6 @@ struct Active {
 
 /// A network that should be connected and is waiting for its next attempt.
 struct Retry {
-    network: String,
     /// How many attempts in a row have failed.
     failed: u32,
     due: Instant,
@@ -451,7 +484,15 @@ enum Found {
     Invalid(String),
 }
 
-/// The networks of one device, and the one that is connected.
+/// The networks of one device, and the tunnels of those that are
+/// connected.
+///
+/// Any number of networks may be connected at once, except that one which
+/// takes all of the device's traffic is connected alone, and that two
+/// which use some of the same addresses inside the tunnel are not
+/// connected together. Each tunnel gets an interface of its own: when the
+/// name in a network's configuration is taken by a running tunnel, the
+/// first free one of `qtun0`, `qtun1`, and so on is used instead.
 ///
 /// Every method that changes something is safe to abandon half way: a
 /// tunnel that was started is always remembered, so [`Manager::shutdown`]
@@ -460,24 +501,45 @@ pub struct Manager {
     directory: PathBuf,
     runtime_directory: PathBuf,
     launch: Launcher,
-    active: Option<Active>,
+    /// The tunnels that are running, by the name of their network.
+    active: BTreeMap<String, Active>,
     /// Why a network's last attempt ended, until it is tried again.
     failures: BTreeMap<String, String>,
-    /// Where the network to connect again at the next start is recorded.
+    /// Where the networks to connect again at the next start are recorded.
     state: Option<PathBuf>,
-    /// The network whose tunnel ended by itself and is to be started again.
-    retry: Option<Retry>,
+    /// What that record holds: every network the person connected and has
+    /// not disconnected since. Stopping the manager leaves it as it is.
+    wanted: BTreeSet<String>,
+    /// The networks whose tunnels ended by themselves and are to be started
+    /// again, by name.
+    retries: BTreeMap<String, Retry>,
     /// The first and the longest pause before starting a tunnel again.
     pauses: (Duration, Duration),
     release: Option<Release>,
 }
 
-/// What a manager keeps between runs.
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct Remembered {
-    /// The network the person connected and has not disconnected since.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    connected: Option<String>,
+/// What a manager keeps between runs, as it is written.
+#[derive(Serialize)]
+struct Remembered<'a> {
+    /// The networks the person connected and has not disconnected since.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    connected: &'a BTreeSet<String>,
+}
+
+/// What a manager kept between runs, as it is read.
+#[derive(Default, Deserialize)]
+struct Recalled {
+    #[serde(default)]
+    connected: Option<Connected>,
+}
+
+/// The two ways the connected networks have been written.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Connected {
+    /// By a daemon that connected one network at a time.
+    One(String),
+    Several(Vec<String>),
 }
 
 impl fmt::Debug for Manager {
@@ -485,10 +547,7 @@ impl fmt::Debug for Manager {
         formatter
             .debug_struct("Manager")
             .field("directory", &self.directory)
-            .field(
-                "active",
-                &self.active.as_ref().map(|active| &active.network),
-            )
+            .field("active", &self.active.keys())
             .finish_non_exhaustive()
     }
 }
@@ -499,6 +558,50 @@ fn outcome(result: Result<Result<(), String>, JoinError>) -> String {
         Ok(Err(error)) => error,
         Err(error) => format!("the tunnel's task ended abnormally: {error}"),
     }
+}
+
+/// Reads the networks recorded in the file at `path`: none if there is no
+/// usable record.
+fn recall(path: &Path) -> BTreeSet<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return BTreeSet::new();
+    };
+    let connected = serde_json::from_str::<Recalled>(&text)
+        .inspect_err(|error| log::warn!("ignoring what was remembered: {error}"))
+        .unwrap_or_default()
+        .connected;
+    let names = match connected {
+        Some(Connected::One(network)) => vec![network],
+        Some(Connected::Several(networks)) => networks,
+        None => Vec::new(),
+    };
+
+    names
+        .into_iter()
+        .filter(|network| validate_name("network", network).is_ok())
+        .collect()
+}
+
+/// The networks inside the tunnel that `config` reaches: its own, and
+/// those its server may send from.
+fn inner_networks(config: &Config, client: &ClientConfig) -> Vec<IpCidr> {
+    let mut networks = vec![IpCidr::V4(config.interface.address.network())];
+
+    if let Some(address6) = &config.interface.address6 {
+        networks.push(IpCidr::V6(address6.network()));
+    }
+
+    networks.extend(client.server.allowed_ips.iter().copied());
+    networks
+}
+
+/// The name of an interface none of `used` has: `qtun0`, or the first
+/// after it that is free.
+fn free_interface(used: &BTreeSet<&str>) -> String {
+    (0_u32..)
+        .map(|number| format!("qtun{number}"))
+        .find(|name| !used.contains(name.as_str()))
+        .expect("there are more names than tunnels")
 }
 
 /// The state a running tunnel's report implies.
@@ -606,10 +709,11 @@ impl Manager {
             directory: directory.to_owned(),
             runtime_directory: runtime_directory.to_owned(),
             launch,
-            active: None,
+            active: BTreeMap::new(),
             failures: BTreeMap::new(),
             state: None,
-            retry: None,
+            wanted: BTreeSet::new(),
+            retries: BTreeMap::new(),
             pauses: (FIRST_RETRY, LONGEST_RETRY),
             release: None,
         }
@@ -619,6 +723,13 @@ impl Manager {
     /// behind. It is called when a network that is not running stops being
     /// wanted: after a disconnect, after a connection the person asked for
     /// could not start, and when a network being reconnected is gone.
+    ///
+    /// It is never called while another network is still connected or
+    /// being reconnected. What is left behind is a kill switch, which
+    /// belongs to a network that takes all traffic, and such a network is
+    /// always connected alone: with another one still wanted there is
+    /// nothing of this kind to undo, and nothing of that one's may be
+    /// touched.
     ///
     /// [`Manager::linux`] removes the kill switch this way.
     #[must_use]
@@ -644,6 +755,14 @@ impl Manager {
         }
     }
 
+    /// [`Manager::release`], unless a network is still connected or being
+    /// reconnected.
+    fn release_when_idle(&mut self) {
+        if self.active.is_empty() && self.retries.is_empty() {
+            self.release();
+        }
+    }
+
     /// Changes how long the manager waits before starting again a tunnel
     /// that ended by itself: `first` after the first failure, doubling with
     /// each one after it, and never more than `longest`. A tunnel that ran
@@ -656,9 +775,9 @@ impl Manager {
         self
     }
 
-    /// Makes the manager remember, in the file at `path`, the network that
-    /// was connected, so that [`Manager::restore`] can connect it again
-    /// after a restart.
+    /// Makes the manager remember, in the file at `path`, the networks
+    /// that were connected, so that [`Manager::restore`] can connect them
+    /// again after a restart. What the file holds already is read now.
     ///
     /// A network is remembered from the moment it is connected until the
     /// person disconnects it. Stopping the manager, or the tunnel failing,
@@ -666,67 +785,79 @@ impl Manager {
     /// is asked to end, across reboots too.
     #[must_use]
     pub fn remembering(mut self, path: &Path) -> Self {
+        self.wanted = recall(path);
         self.state = Some(path.to_owned());
         self
     }
 
-    /// Connects the network that was connected when the manager last
-    /// stopped, if there is one. Returns its name when a tunnel was started.
+    /// Connects the networks that were connected when the manager last
+    /// stopped. Returns the names of those a tunnel was started for,
+    /// sorted.
     ///
     /// Call it once, before serving requests. A network that has been left
-    /// in the meantime is forgotten; one that cannot start is reported in
-    /// the log, stays remembered, and is tried again like a tunnel that
-    /// ended by itself.
-    pub async fn restore(&mut self) -> Option<String> {
-        let network = self.remembered()?;
+    /// in the meantime is forgotten, and so is one that can no longer be
+    /// connected together with those before it; one that cannot start is
+    /// reported in the log, stays remembered, and is tried again like a
+    /// tunnel that ended by itself.
+    pub async fn restore(&mut self) -> Vec<String> {
+        let mut started = Vec::new();
 
-        if !matches!(
-            self.find(&network),
-            Some(Found::Client(_) | Found::Invalid(_))
-        ) {
-            log::info!("{network} was connected before, and is no longer a network here");
-            self.remember(None);
-
-            return None;
-        }
-
-        match self.start(&network, 0).await {
-            Ok(()) => {
-                log::info!("{network} was connected before; connecting it again");
-
-                Some(network)
+        for network in self.wanted.clone() {
+            if self.in_use(&network) {
+                continue;
             }
-            Err(error) => {
-                let reason = error.into_message();
 
+            if !matches!(
+                self.find(&network),
+                Some(Found::Client(_) | Found::Invalid(_))
+            ) {
+                log::info!("{network} was connected before, and is no longer a network here");
+                self.forget(&network);
+
+                continue;
+            }
+
+            // Their files may have changed since they were connected
+            // together.
+            if let Err(reason) = self.fits(&network) {
                 log::error!("{network} was connected before: {reason}");
-                self.failures.remove(&network);
-                self.schedule(network, 0, reason);
+                self.forget(&network);
 
-                None
+                continue;
             }
+
+            match self.start(&network, 0).await {
+                Ok(()) => {
+                    log::info!("{network} was connected before; connecting it again");
+                    started.push(network);
+                }
+                Err(error) => {
+                    let reason = error.into_message();
+
+                    log::error!("{network} was connected before: {reason}");
+                    self.schedule(network, 0, reason);
+                }
+            }
+        }
+
+        started
+    }
+
+    /// Stops remembering `network`, if it was remembered.
+    fn forget(&mut self, network: &str) {
+        if self.wanted.remove(network) {
+            self.record();
         }
     }
 
-    fn remembered(&self) -> Option<String> {
-        let text = std::fs::read_to_string(self.state.as_ref()?).ok()?;
-        let remembered: Remembered = serde_json::from_str(&text)
-            .inspect_err(|error| log::warn!("ignoring what was remembered: {error}"))
-            .ok()?;
-
-        remembered
-            .connected
-            .filter(|network| validate_name("network", network).is_ok())
-    }
-
-    /// Records which network to connect again. Failing to is logged and
+    /// Records which networks to connect again. Failing to is logged and
     /// costs only the reconnection, so it never fails a request.
-    fn remember(&self, connected: Option<&str>) {
+    fn record(&self) {
         let Some(path) = &self.state else {
             return;
         };
         let text = serde_json::to_string(&Remembered {
-            connected: connected.map(str::to_owned),
+            connected: &self.wanted,
         })
         .expect("the record always serialises");
         let mut temporary = path.as_os_str().to_owned();
@@ -744,7 +875,7 @@ impl Manager {
 
         if let Err(error) = written {
             log::warn!(
-                "could not record the connection in {}: {error}; it will not be restored \
+                "could not record the connections in {}: {error}; they will not be restored \
                  after a restart",
                 path.display()
             );
@@ -783,18 +914,24 @@ impl Manager {
         }))
     }
 
-    /// The name of the network that is connected or connecting.
-    pub fn active(&self) -> Option<&str> {
-        self.active.as_ref().map(|active| active.network.as_str())
+    /// The names of the networks that are connected or connecting, sorted.
+    pub fn active(&self) -> Vec<&str> {
+        self.active.keys().map(String::as_str).collect()
     }
 
-    /// The name of the network whose tunnel ended by itself and is waiting
-    /// to be started again.
-    pub fn retrying(&self) -> Option<&str> {
-        self.retry.as_ref().map(|retry| retry.network.as_str())
+    /// The names of the networks whose tunnels ended by themselves and are
+    /// waiting to be started again, sorted.
+    pub fn retrying(&self) -> Vec<&str> {
+        self.retries.keys().map(String::as_str).collect()
     }
 
-    /// Completes when [`Manager::tend`] has something to do: the tunnel has
+    /// Whether `network` is connected, connecting, or waiting to be
+    /// started again.
+    fn in_use(&self, network: &str) -> bool {
+        self.active.contains_key(network) || self.retries.contains_key(network)
+    }
+
+    /// Completes when [`Manager::tend`] has something to do: a tunnel has
     /// ended by itself, or it is time to start one again. Until then it
     /// waits, for ever if nothing is connected.
     ///
@@ -811,46 +948,67 @@ impl Manager {
     /// # }
     /// ```
     pub async fn attention(&mut self) {
-        if let Some(active) = &mut self.active {
-            if active.ended.is_none() {
-                // Kept, because a task's result can be taken only once.
-                active.ended = Some((&mut active.task).await);
+        let due = self.retries.values().map(|retry| retry.due).min();
+        let active = &mut self.active;
+        let ended = std::future::poll_fn(|context| {
+            let mut any = false;
+
+            for tunnel in active.values_mut() {
+                if tunnel.ended.is_none()
+                    && let Poll::Ready(ended) = Pin::new(&mut tunnel.task).poll(context)
+                {
+                    // Kept at once, because a task's result can be taken
+                    // only once: nothing is lost if this future is dropped.
+                    tunnel.ended = Some(ended);
+                }
+
+                any |= tunnel.ended.is_some();
             }
-        } else if let Some(retry) = &self.retry {
-            tokio::time::sleep_until(retry.due).await;
-        } else {
-            std::future::pending::<()>().await;
+
+            if any { Poll::Ready(()) } else { Poll::Pending }
+        });
+        let time = async {
+            match due {
+                Some(due) => tokio::time::sleep_until(due).await,
+                None => std::future::pending().await,
+            }
+        };
+
+        tokio::select! {
+            () = ended => {}
+            () = time => {}
         }
     }
 
-    /// Notices a tunnel that ended by itself and starts one again when it
-    /// is time. Cheap when there is nothing to do.
+    /// Notices every tunnel that ended by itself and starts again each one
+    /// whose time has come. Cheap when there is nothing to do.
     pub async fn tend(&mut self) {
         self.reap().await;
 
-        if self.active.is_some()
-            || self
-                .retry
-                .as_ref()
-                .is_none_or(|retry| Instant::now() < retry.due)
-        {
-            return;
-        }
+        let now = Instant::now();
+        let due: Vec<String> = self
+            .retries
+            .iter()
+            .filter(|(_, retry)| retry.due <= now)
+            .map(|(network, _)| network.clone())
+            .collect();
 
-        let Some(retry) = self.retry.take() else {
-            return;
-        };
+        for network in due {
+            let Some(retry) = self.retries.remove(&network) else {
+                continue;
+            };
 
-        match self.start(&retry.network, retry.failed).await {
-            Ok(()) => log::info!("connecting {} again", retry.network),
-            Err(StartError::Gone(reason)) => {
-                log::warn!("no longer trying to connect {}: {reason}", retry.network);
-                self.remember(None);
-                self.release();
-            }
-            Err(StartError::Failed(reason)) => {
-                log::warn!("could not connect {} again: {reason}", retry.network);
-                self.schedule(retry.network, retry.failed, reason);
+            match self.start(&network, retry.failed).await {
+                Ok(()) => log::info!("connecting {network} again"),
+                Err(StartError::Gone(reason)) => {
+                    log::warn!("no longer trying to connect {network}: {reason}");
+                    self.forget(&network);
+                    self.release_when_idle();
+                }
+                Err(StartError::Failed(reason)) => {
+                    log::warn!("could not connect {network} again: {reason}");
+                    self.schedule(network, retry.failed, reason);
+                }
             }
         }
     }
@@ -867,12 +1025,14 @@ impl Manager {
 
         // The plan says more than the last failure does.
         self.failures.remove(&network);
-        self.retry = Some(Retry {
+        self.retries.insert(
             network,
-            failed: failed_before.saturating_add(1),
-            due: Instant::now() + pause,
-            reason,
-        });
+            Retry {
+                failed: failed_before.saturating_add(1),
+                due: Instant::now() + pause,
+                reason,
+            },
+        );
     }
 
     /// Carries out one request. Never fails: what went wrong is a
@@ -882,32 +1042,9 @@ impl Manager {
             Request::Networks => Ok(Response::Networks {
                 networks: self.networks().await,
             }),
-            Request::Status { .. } => Ok(self.status().await),
+            Request::Status { network } => self.status(network.as_deref()).await,
             Request::Connect { network } => self.connect(&network).await,
-            Request::Disconnect { .. } => {
-                // Forgotten first: whatever stopping the tunnel reports,
-                // the person no longer wants it back.
-                self.remember(None);
-
-                let stopped = self.disconnect().await;
-                let retry = self.retry.take();
-
-                // A tunnel that stopped when asked has undone everything.
-                // One that failed earlier, or did not stop, may have left
-                // its kill switch, and the person wants to be off it.
-                if retry.is_some() || stopped.is_err() {
-                    self.release();
-                }
-
-                // A tunnel that was waiting to be started again is as
-                // disconnected as one that was running.
-                match (stopped, retry) {
-                    (Ok(Response::Done { network: None }), Some(retry)) => Ok(Response::Done {
-                        network: Some(retry.network),
-                    }),
-                    (stopped, _) => stopped,
-                }
-            }
+            Request::Disconnect { network } => self.disconnect(network.as_deref()).await,
             Request::Join { mut invite } => {
                 let result = self.join(&invite);
 
@@ -947,43 +1084,54 @@ impl Manager {
         result.unwrap_or_else(|message| Response::Error { message })
     }
 
-    /// Stops the connected tunnel, if any, and waits until it has undone
-    /// its changes to the host. Call it before the process exits.
+    /// Stops every connected tunnel and waits until each has undone its
+    /// changes to the host. Call it before the process exits.
     ///
-    /// Unlike a [`Request::Disconnect`] this does not forget the network:
-    /// [`Manager::restore`] connects it again.
+    /// Unlike a [`Request::Disconnect`] this does not forget the networks:
+    /// [`Manager::restore`] connects them again.
     pub async fn shutdown(&mut self) {
-        if let Err(error) = self.disconnect().await {
-            log::error!("{error}");
+        self.reap().await;
+
+        for network in self.names_of_active() {
+            if let Err(error) = self.stop(&network).await {
+                log::error!("{error}");
+            }
         }
 
-        self.retry = None;
+        self.retries.clear();
     }
 
-    /// Notices a tunnel that ended without being asked to, and plans to
-    /// start it again: it was connected and nobody has disconnected it.
+    fn names_of_active(&self) -> Vec<String> {
+        self.active.keys().cloned().collect()
+    }
+
+    /// Notices the tunnels that ended without being asked to, and plans to
+    /// start each again: it was connected and nobody has disconnected it.
     async fn reap(&mut self) {
-        let Some(active) = &mut self.active else {
-            return;
-        };
-        let ended = match active.ended.take() {
-            Some(ended) => ended,
-            None if active.task.is_finished() => (&mut active.task).await,
-            None => return,
-        };
-        let reason = outcome(ended);
-
-        log::warn!("{} is no longer connected: {reason}", active.network);
-
-        if let Some(active) = self.active.take() {
-            // A tunnel that held for a while has earned a prompt attempt.
-            let failed_before = if active.started.elapsed() >= self.pauses.1 {
-                0
-            } else {
-                active.failed_before
+        for network in self.names_of_active() {
+            let Some(active) = self.active.get_mut(&network) else {
+                continue;
             };
+            let ended = match active.ended.take() {
+                Some(ended) => ended,
+                None if active.task.is_finished() => (&mut active.task).await,
+                None => continue,
+            };
+            let reason = outcome(ended);
 
-            self.schedule(active.network, failed_before, reason);
+            log::warn!("{network} is no longer connected: {reason}");
+
+            if let Some(active) = self.active.remove(&network) {
+                // A tunnel that held for a while has earned a prompt
+                // attempt.
+                let failed_before = if active.started.elapsed() >= self.pauses.1 {
+                    0
+                } else {
+                    active.failed_before
+                };
+
+                self.schedule(network, failed_before, reason);
+            }
         }
     }
 
@@ -1003,8 +1151,8 @@ impl Manager {
         })
     }
 
-    /// Describes `network`, whose tunnel is in `running` if it is the
-    /// active one. `None` for a server's configuration.
+    /// Describes `network`, whose tunnel is in `running` if it has one.
+    /// `None` for a server's configuration.
     fn describe(
         &self,
         network: &str,
@@ -1038,9 +1186,7 @@ impl Manager {
 
                 if let Some(state) = running {
                     info.state = state;
-                } else if let Some(retry) =
-                    self.retry.as_ref().filter(|retry| retry.network == network)
-                {
+                } else if let Some(retry) = self.retries.get(network) {
                     info.state = NetworkState::Reconnecting;
                     info.error = Some(retry.reason.clone());
                 } else if let Some(error) = self.failures.get(network) {
@@ -1053,9 +1199,9 @@ impl Manager {
         Some(info)
     }
 
-    /// What the active tunnel reports, if there is one and it answers.
-    async fn report(&self) -> Option<StatusReport> {
-        read_report(self.active.as_ref()?.status_socket.as_deref()?).await
+    /// What the tunnel of `network` reports, if it has one and it answers.
+    async fn report(&self, network: &str) -> Option<StatusReport> {
+        read_report(self.active.get(network)?.status_socket.as_deref()?).await
     }
 
     /// The names of the configuration files in the directory, sorted.
@@ -1160,89 +1306,157 @@ impl Manager {
     async fn networks(&mut self) -> Vec<NetworkInfo> {
         self.reap().await;
 
-        let running = match &self.active {
-            Some(active) => Some((
-                active.network.clone(),
-                running_state(self.report().await.as_ref()),
-            )),
-            None => None,
-        };
+        // Each running tunnel is asked for its own state.
+        let mut running = BTreeMap::new();
+
+        for network in self.names_of_active() {
+            let state = running_state(self.report(&network).await.as_ref());
+
+            running.insert(network, state);
+        }
 
         self.names()
             .iter()
-            .filter_map(|name| {
-                let state = running
-                    .as_ref()
-                    .filter(|(active, _)| active == name)
-                    .map(|(_, state)| *state);
-
-                self.describe(name, &self.find(name)?, state)
-            })
+            .filter_map(|name| self.describe(name, &self.find(name)?, running.get(name).copied()))
             .collect()
     }
 
-    async fn status(&mut self) -> Response {
+    async fn status(&mut self, network: Option<&str>) -> Result<Response, String> {
+        if let Some(network) = network {
+            validate_name("network", network).map_err(|error| error.to_string())?;
+        }
+
         self.reap().await;
 
-        let Some(network) = self.active().map(str::to_owned) else {
-            // Between two attempts there is no tunnel to report, and the
-            // network is still the one this device is on.
-            let network = self.retrying().and_then(|network| {
-                self.find(network)
-                    .and_then(|found| self.describe(network, &found, None))
-            });
-
-            return Response::Status {
-                network,
+        // With no name, a network that is running comes before one that is
+        // between two attempts: only the first has a tunnel to report.
+        let chosen = network.map(str::to_owned).or_else(|| {
+            self.active
+                .keys()
+                .chain(self.retries.keys())
+                .next()
+                .cloned()
+        });
+        let Some(network) = chosen else {
+            return Ok(Response::Status {
+                network: None,
                 report: None,
-            };
+            });
         };
-        let report = self.report().await;
-        let state = running_state(report.as_ref());
+        let (state, report) = if self.active.contains_key(&network) {
+            let report = self.report(&network).await;
+
+            (Some(running_state(report.as_ref())), report)
+        } else {
+            // Not running: there is no tunnel to ask, and the network is
+            // described as it is listed.
+            (None, None)
+        };
         let network = self
             .find(&network)
-            .and_then(|found| self.describe(&network, &found, Some(state)));
+            .and_then(|found| self.describe(&network, &found, state));
 
-        Response::Status {
+        Ok(Response::Status {
             network,
             report: report.map(Box::new),
+        })
+    }
+
+    /// Says why `network` cannot be connected beside the networks that are
+    /// connected or being reconnected, if it cannot.
+    ///
+    /// A network that takes all of the device's traffic leaves nothing for
+    /// another, and two networks that use the same addresses would each
+    /// claim the other's packets.
+    fn fits(&self, network: &str) -> Result<(), String> {
+        // What is wrong with a network that cannot be read is said when it
+        // is started.
+        let Some(Found::Client(config)) = self.find(network) else {
+            return Ok(());
+        };
+        let RoleConfig::Client(client) = &config.role else {
+            return Ok(());
+        };
+        let mine = inner_networks(&config, client);
+        let mut others: BTreeMap<&str, &str> = BTreeMap::new();
+
+        others.extend(self.active.keys().map(|name| (name.as_str(), "connected")));
+        others.extend(
+            self.retries
+                .keys()
+                .map(|name| (name.as_str(), "being reconnected")),
+        );
+        others.remove(network);
+
+        for (other, state) in others {
+            let Some(Found::Client(theirs)) = self.find(other) else {
+                continue;
+            };
+            let RoleConfig::Client(their_client) = &theirs.role else {
+                continue;
+            };
+
+            if their_client.full_tunnel {
+                return Err(format!(
+                    "{other} is {state} and takes all of this device's traffic; disconnect it \
+                     before connecting {network}"
+                ));
+            }
+
+            if client.full_tunnel {
+                return Err(format!(
+                    "{network} takes all of this device's traffic and {other} is {state}; \
+                     disconnect it before connecting {network}"
+                ));
+            }
+
+            let theirs = inner_networks(&theirs, their_client);
+            let shared = mine
+                .iter()
+                .flat_map(|one| theirs.iter().map(move |other| (one, other)))
+                .find(|(one, other)| one.overlaps(other));
+
+            if let Some((one, theirs)) = shared {
+                // Of two networks that overlap, the smaller lies wholly
+                // inside the other: it is what both use.
+                let both = if one.prefix_length() >= theirs.prefix_length() {
+                    one
+                } else {
+                    theirs
+                };
+
+                return Err(format!(
+                    "{other} is {state} and uses {both} too; disconnect it before connecting \
+                     {network}"
+                ));
+            }
         }
+
+        Ok(())
     }
 
     async fn connect(&mut self, network: &str) -> Result<Response, String> {
         validate_name("network", network).map_err(|error| error.to_string())?;
         self.reap().await;
 
-        if let Some(active) = self.active() {
-            if active == network {
-                return Ok(Response::Done {
-                    network: Some(network.to_owned()),
-                });
-            }
-
-            return Err(format!(
-                "{active} is connected; disconnect it before connecting {network}"
-            ));
+        if self.active.contains_key(network) {
+            return Ok(Response::Done {
+                network: Some(network.to_owned()),
+            });
         }
 
-        // Asking for the network that is waiting for its next attempt is
+        self.fits(network)?;
+
+        // Asking for a network that is waiting for its next attempt is
         // asking for that attempt now.
-        let failed_before = match &self.retry {
-            Some(retry) if retry.network == network => retry.failed,
-            Some(retry) => {
-                return Err(format!(
-                    "{} is being reconnected; disconnect it before connecting {network}",
-                    retry.network
-                ));
-            }
-            None => 0,
-        };
+        let failed_before = self.retries.get(network).map_or(0, |retry| retry.failed);
 
         match self.start(network, failed_before).await {
             Ok(()) => {
-                self.retry = None;
+                self.retries.remove(network);
                 log::info!("connecting {network}");
-                self.remember(Some(network));
+                self.wanted.insert(network.to_owned());
+                self.record();
 
                 Ok(Response::Done {
                     network: Some(network.to_owned()),
@@ -1251,14 +1465,14 @@ impl Manager {
             Err(error) => {
                 let reason = error.into_message();
 
-                if let Some(retry) = &mut self.retry {
+                if let Some(retry) = self.retries.get_mut(network) {
                     // Still wanted, so it is still tried; `start` has
                     // recorded a failure that would hide that.
                     self.failures.remove(network);
                     retry.reason.clone_from(&reason);
                 } else {
-                    // Not connected, so nothing may stay blocked.
-                    self.release();
+                    // Not connected, so nothing of its may stay blocked.
+                    self.release_when_idle();
                 }
 
                 Err(reason)
@@ -1283,6 +1497,20 @@ impl Manager {
         // is missing or has the wrong mode is the commonest mistake.
         runtime::load_keys(&config).map_err(|error| StartError::Failed(error.to_string()))?;
 
+        // Every network that was joined names the same interface, and two
+        // tunnels cannot share one: the later one gets the first free name.
+        let used: BTreeSet<&str> = self
+            .active
+            .values()
+            .map(|active| active.interface.as_str())
+            .collect();
+
+        if used.contains(config.interface.name.as_str()) {
+            config.interface.name = free_interface(&used);
+        }
+
+        let interface = config.interface.name.clone();
+
         // The tunnel's status socket is how its state is known.
         let _ = std::fs::create_dir_all(&self.runtime_directory);
         let status_socket = config
@@ -1297,8 +1525,8 @@ impl Manager {
 
         // Remembered before anything is awaited, so that a tunnel is never
         // running without the manager knowing.
-        let active = self.active.insert(Active {
-            network: network.to_owned(),
+        let active = self.active.entry(network.to_owned()).or_insert(Active {
+            interface,
             stop: Some(stop),
             task,
             ended: None,
@@ -1310,7 +1538,7 @@ impl Manager {
         if let Ok(ended) = tokio::time::timeout(STARTUP_WAIT, &mut active.task).await {
             let reason = outcome(ended);
 
-            self.active = None;
+            self.active.remove(network);
             self.failures.insert(network.to_owned(), reason.clone());
 
             return Err(StartError::Failed(format!(
@@ -1321,11 +1549,72 @@ impl Manager {
         Ok(())
     }
 
-    async fn disconnect(&mut self) -> Result<Response, String> {
+    /// Disconnects `network`, or every network when none is named.
+    async fn disconnect(&mut self, network: Option<&str>) -> Result<Response, String> {
+        if let Some(network) = network {
+            validate_name("network", network).map_err(|error| error.to_string())?;
+        }
+
+        // Forgotten first: whatever stopping a tunnel reports, the person
+        // no longer wants it back.
+        match network {
+            Some(network) => {
+                self.wanted.remove(network);
+            }
+            None => self.wanted.clear(),
+        }
+
+        self.record();
         self.reap().await;
 
-        let Some(active) = &mut self.active else {
-            return Ok(Response::Done { network: None });
+        // A tunnel that is waiting to be started again is as disconnected
+        // as one that was running.
+        let networks: Vec<String> = self
+            .active
+            .keys()
+            .chain(self.retries.keys())
+            .filter(|name| network.is_none_or(|network| network == name.as_str()))
+            .cloned()
+            .collect();
+        let mut left_behind = false;
+        let mut failure = None;
+
+        for network in &networks {
+            let stopped = self.stop(network).await;
+
+            // A tunnel that stopped when asked has undone everything. One
+            // that failed earlier, or did not stop, may have left its kill
+            // switch.
+            left_behind |= self.retries.remove(network).is_some() || stopped.is_err();
+
+            if let Err(error) = stopped {
+                failure.get_or_insert(error);
+            }
+        }
+
+        // The person wants to be off what was left, and it can only be
+        // this network's when no other is still wanted.
+        if left_behind {
+            self.release_when_idle();
+        }
+
+        if let Some(error) = failure {
+            return Err(error);
+        }
+
+        Ok(Response::Done {
+            network: match networks.as_slice() {
+                [network] => Some(network.clone()),
+                _ => None,
+            },
+        })
+    }
+
+    /// Stops the tunnel of `network`, if it has one, and waits until it
+    /// has undone its changes to the host.
+    async fn stop(&mut self, network: &str) -> Result<(), String> {
+        let Some(active) = self.active.get_mut(network) else {
+            return Ok(());
         };
 
         if let Some(stop) = active.stop.take() {
@@ -1333,20 +1622,20 @@ impl Manager {
         }
 
         // Awaited in place: if this future is dropped while waiting, the
-        // tunnel is still the active one and is waited for again.
-        let ended = tokio::time::timeout(STOP_TIMEOUT, &mut active.task).await;
-        let Some(active) = self.active.take() else {
-            return Ok(Response::Done { network: None });
+        // tunnel is still an active one and is waited for again.
+        let ended = match active.ended.take() {
+            Some(ended) => Ok(ended),
+            None => tokio::time::timeout(STOP_TIMEOUT, &mut active.task).await,
         };
-        let network = active.network;
+        let Some(active) = self.active.remove(network) else {
+            return Ok(());
+        };
 
         match ended {
             Ok(Ok(Ok(()))) => {
                 log::info!("disconnected {network}");
 
-                Ok(Response::Done {
-                    network: Some(network),
-                })
+                Ok(())
             }
             Ok(other) => Err(format!(
                 "{network} is disconnected, but stopping it reported: {}",
@@ -1378,13 +1667,13 @@ impl Manager {
     async fn leave(&mut self, network: &str) -> Result<Response, String> {
         self.reap().await;
 
-        if self.active() == Some(network) {
+        if self.active.contains_key(network) {
             return Err(format!(
                 "{network} is connected; disconnect it before leaving it"
             ));
         }
 
-        if self.retrying() == Some(network) {
+        if self.retries.contains_key(network) {
             return Err(format!(
                 "{network} is being reconnected; disconnect it before leaving it"
             ));
@@ -1393,9 +1682,7 @@ impl Manager {
         invite::leave(&self.directory, network).map_err(|error| error.to_string())?;
         self.failures.remove(network);
 
-        if self.remembered().as_deref() == Some(network) {
-            self.remember(None);
-        }
+        self.forget(network);
 
         log::info!("left {network}");
 

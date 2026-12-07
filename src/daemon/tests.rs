@@ -353,7 +353,7 @@ async fn one_network_connects_at_a_time_and_disconnects_cleanly() {
     join(&mut manager, "home").await;
 
     assert_eq!(manager.handle(connect("office")).await, done("office"));
-    assert_eq!(manager.active(), Some("office"));
+    assert_eq!(manager.active(), ["office"]);
     assert_eq!(
         states(&mut manager).await,
         [
@@ -371,7 +371,7 @@ async fn one_network_connects_at_a_time_and_disconnects_cleanly() {
         manager.handle(Request::Disconnect { network: None }).await,
         done("office")
     );
-    assert_eq!(manager.active(), None);
+    assert!(manager.active().is_empty());
     assert_eq!(
         manager.handle(Request::Disconnect { network: None }).await,
         Response::Done { network: None }
@@ -379,7 +379,7 @@ async fn one_network_connects_at_a_time_and_disconnects_cleanly() {
 
     assert_eq!(manager.handle(connect("home")).await, done("home"));
     manager.shutdown().await;
-    assert_eq!(manager.active(), None);
+    assert!(manager.active().is_empty());
 }
 
 #[tokio::test]
@@ -415,7 +415,7 @@ async fn a_tunnel_that_cannot_start_is_an_error_with_its_reason() {
         message.contains("could not create the interface"),
         "{message}"
     );
-    assert_eq!(manager.active(), None);
+    assert!(manager.active().is_empty());
 
     let listed = networks(&mut manager).await;
 
@@ -452,8 +452,8 @@ async fn a_tunnel_that_dies_later_is_noticed() {
         listed[0].error.as_deref(),
         Some("the interface disappeared")
     );
-    assert_eq!(manager.active(), None);
-    assert_eq!(manager.retrying(), Some("office"));
+    assert!(manager.active().is_empty());
+    assert_eq!(manager.retrying(), ["office"]);
 
     let Response::Status {
         network: Some(network),
@@ -790,7 +790,7 @@ async fn a_connection_is_restored_after_a_restart_until_it_is_disconnected() {
     let mut first = remembering(&directory, &tunnels);
 
     // Nothing to restore the first time.
-    assert_eq!(first.restore().await, None);
+    assert!(first.restore().await.is_empty());
 
     join(&mut first, "office").await;
     first.handle(connect("office")).await;
@@ -800,8 +800,8 @@ async fn a_connection_is_restored_after_a_restart_until_it_is_disconnected() {
 
     let mut second = remembering(&directory, &tunnels);
 
-    assert_eq!(second.restore().await.as_deref(), Some("office"));
-    assert_eq!(second.active(), Some("office"));
+    assert_eq!(second.restore().await, ["office"]);
+    assert_eq!(second.active(), ["office"]);
     assert_eq!(tunnels.launched(), 2);
 
     // Disconnecting is the person's wish, and it holds across restarts.
@@ -813,8 +813,8 @@ async fn a_connection_is_restored_after_a_restart_until_it_is_disconnected() {
 
     let mut third = remembering(&directory, &tunnels);
 
-    assert_eq!(third.restore().await, None);
-    assert_eq!(third.active(), None);
+    assert!(third.restore().await.is_empty());
+    assert!(third.active().is_empty());
     assert_eq!(tunnels.launched(), 2);
 }
 
@@ -833,7 +833,7 @@ async fn a_tunnel_that_died_is_still_restored() {
 
     let mut second = remembering(&directory, &tunnels);
 
-    assert_eq!(second.restore().await.as_deref(), Some("office"));
+    assert_eq!(second.restore().await, ["office"]);
     second.shutdown().await;
 }
 
@@ -853,14 +853,14 @@ async fn what_cannot_be_restored_is_reported_and_never_stops_the_start() {
 
     let mut second = remembering(&directory, &tunnels);
 
-    assert_eq!(second.restore().await, None);
+    assert!(second.restore().await.is_empty());
 
     let listed = networks(&mut second).await;
 
     // Not given up on: it is tried again while this daemon runs, too.
     assert_eq!(listed[0].state, NetworkState::Reconnecting);
     assert!(listed[0].error.is_some());
-    assert_eq!(second.retrying(), Some("office"));
+    assert_eq!(second.retrying(), ["office"]);
     drop(second);
 
     // It is tried again at the next start, and works.
@@ -868,7 +868,7 @@ async fn what_cannot_be_restored_is_reported_and_never_stops_the_start() {
 
     let mut third = remembering(&directory, &tunnels);
 
-    assert_eq!(third.restore().await.as_deref(), Some("office"));
+    assert_eq!(third.restore().await, ["office"]);
     third.handle(Request::Disconnect { network: None }).await;
 
     // A record that is rubbish, or names something that is not a network,
@@ -885,8 +885,8 @@ async fn what_cannot_be_restored_is_reported_and_never_stops_the_start() {
 
         let mut manager = remembering(&directory, &tunnels);
 
-        assert_eq!(manager.restore().await, None, "{record}");
-        assert_eq!(manager.active(), None);
+        assert!(manager.restore().await.is_empty(), "{record}");
+        assert!(manager.active().is_empty());
     }
 }
 
@@ -909,7 +909,7 @@ async fn leaving_a_remembered_network_forgets_it() {
     let launched = tunnels.launched();
     let mut second = remembering(&directory, &tunnels);
 
-    assert_eq!(second.restore().await, None);
+    assert!(second.restore().await.is_empty());
     assert_eq!(tunnels.launched(), launched);
     assert_eq!(
         fs::read_to_string(directory.0.join("state/daemon.json")).unwrap(),
@@ -930,7 +930,7 @@ async fn a_manager_that_does_not_remember_starts_idle() {
 
     let mut second = manager(&directory, &tunnels);
 
-    assert_eq!(second.restore().await, None);
+    assert!(second.restore().await.is_empty());
     assert!(!directory.0.join("state").exists());
 }
 
@@ -961,8 +961,8 @@ async fn a_tunnel_that_ends_by_itself_is_started_again() {
 
     // Noticed without a request having to arrive.
     tend(&mut manager).await;
-    assert_eq!(manager.active(), None);
-    assert_eq!(manager.retrying(), Some("office"));
+    assert!(manager.active().is_empty());
+    assert_eq!(manager.retrying(), ["office"]);
     assert_eq!(tunnels.launched(), 1);
 
     // And started again after the first pause.
@@ -970,8 +970,8 @@ async fn a_tunnel_that_ends_by_itself_is_started_again() {
         pause_before_next_attempt(&mut manager).await,
         Duration::from_secs(1) + super::STARTUP_WAIT
     );
-    assert_eq!(manager.active(), Some("office"));
-    assert_eq!(manager.retrying(), None);
+    assert_eq!(manager.active(), ["office"]);
+    assert!(manager.retrying().is_empty());
     assert_eq!(tunnels.launched(), 2);
 
     let listed = networks(&mut manager).await;
@@ -982,7 +982,7 @@ async fn a_tunnel_that_ends_by_itself_is_started_again() {
     // It is still the remembered network.
     assert_eq!(
         fs::read_to_string(directory.0.join("state/daemon.json")).unwrap(),
-        r#"{"connected":"office"}"#
+        r#"{"connected":["office"]}"#
     );
     manager.shutdown().await;
 }
@@ -1005,7 +1005,7 @@ async fn the_pause_doubles_with_each_failure_up_to_the_longest() {
             pause_before_next_attempt(&mut manager).await,
             Duration::from_secs(expected)
         );
-        assert_eq!(manager.retrying(), Some("office"));
+        assert_eq!(manager.retrying(), ["office"]);
 
         let listed = networks(&mut manager).await;
 
@@ -1026,7 +1026,7 @@ async fn the_pause_doubles_with_each_failure_up_to_the_longest() {
     // over: only one that held does.
     tunnels.behave(Behaviour::Runs);
     tend(&mut manager).await;
-    assert_eq!(manager.active(), Some("office"));
+    assert_eq!(manager.active(), ["office"]);
     tunnels.fail_running("the interface disappeared");
     tend(&mut manager).await;
     assert_eq!(
@@ -1054,14 +1054,14 @@ async fn disconnecting_ends_the_attempts() {
     manager.handle(connect("office")).await;
     tunnels.fail_running("the interface disappeared");
     tend(&mut manager).await;
-    assert_eq!(manager.retrying(), Some("office"));
+    assert_eq!(manager.retrying(), ["office"]);
 
     // The same answer as for a tunnel that was running.
     assert_eq!(
         manager.handle(Request::Disconnect { network: None }).await,
         done("office")
     );
-    assert_eq!(manager.retrying(), None);
+    assert!(manager.retrying().is_empty());
     assert_eq!(
         states(&mut manager).await,
         [("office".to_owned(), NetworkState::Disconnected)]
@@ -1119,7 +1119,7 @@ async fn a_network_being_reconnected_is_still_the_one_in_use() {
         "{message}"
     );
     assert_eq!(tunnels.launched(), 2);
-    assert_eq!(manager.retrying(), Some("office"));
+    assert_eq!(manager.retrying(), ["office"]);
     assert_eq!(
         states(&mut manager).await[1],
         ("office".to_owned(), NetworkState::Reconnecting)
@@ -1128,8 +1128,8 @@ async fn a_network_being_reconnected_is_still_the_one_in_use() {
     // One that works ends them.
     tunnels.behave(Behaviour::Runs);
     assert_eq!(manager.handle(connect("office")).await, done("office"));
-    assert_eq!(manager.retrying(), None);
-    assert_eq!(manager.active(), Some("office"));
+    assert!(manager.retrying().is_empty());
+    assert_eq!(manager.active(), ["office"]);
     assert_eq!(tunnels.launched(), 3);
     manager.shutdown().await;
 }
@@ -1149,8 +1149,8 @@ async fn a_network_that_is_gone_is_given_up_and_forgotten() {
     crate::invite::leave(&directory.networks(), "office").unwrap();
     tend(&mut manager).await;
 
-    assert_eq!(manager.retrying(), None);
-    assert_eq!(manager.active(), None);
+    assert!(manager.retrying().is_empty());
+    assert!(manager.active().is_empty());
     assert_eq!(tunnels.launched(), 1);
     assert_eq!(
         fs::read_to_string(directory.0.join("state/daemon.json")).unwrap(),
@@ -1169,12 +1169,12 @@ async fn stopping_the_manager_ends_the_attempts_and_keeps_the_wish() {
     tunnels.fail_running("the interface disappeared");
     tend(&mut first).await;
     first.shutdown().await;
-    assert_eq!(first.retrying(), None);
+    assert!(first.retrying().is_empty());
     drop(first);
 
     let mut second = remembering(&directory, &tunnels);
 
-    assert_eq!(second.restore().await.as_deref(), Some("office"));
+    assert_eq!(second.restore().await, ["office"]);
     second.shutdown().await;
 }
 
@@ -1248,7 +1248,7 @@ async fn what_a_failed_tunnel_left_is_undone_once_it_is_no_longer_wanted() {
     tend(&mut manager).await;
     tend(&mut manager).await;
     refusal(manager.handle(connect("office")).await);
-    assert_eq!(manager.retrying(), Some("office"));
+    assert_eq!(manager.retrying(), ["office"]);
     assert_eq!(released(), 0);
 
     // Until the person disconnects.
@@ -1261,7 +1261,7 @@ async fn what_a_failed_tunnel_left_is_undone_once_it_is_no_longer_wanted() {
     // A connection that was asked for and never started is not wanted
     // either.
     refusal(manager.handle(connect("office")).await);
-    assert_eq!(manager.retrying(), None);
+    assert!(manager.retrying().is_empty());
     assert_eq!(released(), 2);
 
     // A network that disappears while it is being reconnected.
