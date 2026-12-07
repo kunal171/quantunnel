@@ -4,6 +4,29 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.19.0
+
+### Added
+
+- `quantunnel server open-firewall <network>` opens the machine's own firewall for a server:
+  `ufw`, `firewalld`, or saved `iptables` rules as on Oracle Cloud's Ubuntu images. It runs the
+  commands `server setup` used to only print: the server's UDP port in, and traffic passing
+  between the tunnel and other networks, saved so that they outlast a restart. It asks the
+  firewall first and runs only what is missing, says what it ran, and asks again afterwards.
+- `quantunnel server setup --open-firewall` does the same while setting the server up. Without
+  the option nothing in a firewall is changed, as before, and the commands are printed.
+- `quantunnel server doctor` names that command wherever it finds a firewall in the way.
+- `HostFirewall::steps` in the library: the same commands as programs and arguments, for
+  only the part that is closed, for programs that run them their own way.
+- Every change is now tested against real firewalls: saved `iptables` rules, `ufw` and
+  `firewalld`, each asked afterwards with its own tool. This also covers the doctor's
+  questions to `firewalld` and `iptables`, which were not tested against the real things.
+
+### Changed
+
+- `get.sh` no longer waits minutes for a download address that does not answer: a connection
+  is given 20 seconds, and then tried again.
+
 ## 0.18.0
 
 ### Added
