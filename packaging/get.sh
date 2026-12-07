@@ -69,18 +69,31 @@ choose() {
     fi
 }
 
+# download <address> <to>: with whichever of curl and wget is here.
+download() {
+    if has curl; then
+        curl -fsSL --proto '=https' --tlsv1.2 -o "$2" "$1" </dev/null
+    else
+        wget -q -O "$2" "$1" </dev/null
+    fi
+}
+
 # fetch <file>: puts the release's file of that name into $WORK.
 fetch() {
     if [ -n "$FROM" ]; then
         [ -f "$FROM/$1" ] || die "$FROM/$1 is not there"
         cp "$FROM/$1" "$WORK/$1"
-    elif has curl; then
-        curl -fsSL --proto '=https' --tlsv1.2 -o "$WORK/$1" "$RELEASES/v$VERSION/$1" </dev/null ||
-            die "could not download $RELEASES/v$VERSION/$1"
-    else
-        wget -q -O "$WORK/$1" "$RELEASES/v$VERSION/$1" </dev/null ||
-            die "could not download $RELEASES/v$VERSION/$1"
+        return
     fi
+    # A connection that fails once often works the next time.
+    for attempt in 1 2 3; do
+        if download "$RELEASES/v$VERSION/$1" "$WORK/$1" 2>"$WORK/error"; then
+            return
+        fi
+        [ "$attempt" = 3 ] || sleep 2
+    done
+    cat "$WORK/error" >&2
+    die "could not download $RELEASES/v$VERSION/$1"
 }
 
 # verify <file>: against the checksum published beside it.
@@ -215,11 +228,16 @@ main() {
             ;;
     esac
 
-    has quantunnel || die "the installation finished, but there is no quantunnel command on the PATH"
+    # The installer in the archive puts the command in /usr/local/bin, which
+    # some systems leave out of root's PATH.
+    command=quantunnel
+    has quantunnel || command=/usr/local/bin/quantunnel
+    installed="$("$command" --version </dev/null)" ||
+        die "the installation finished, but the quantunnel command does not run"
     say
-    say "$(quantunnel --version </dev/null) is installed."
-    say "To make this machine a server:  sudo quantunnel server setup <name>"
-    say "To connect it to one:           quantunnel net join <invite-file>"
+    say "$installed is installed."
+    say "To make this machine a server:  sudo $command server setup <name>"
+    say "To connect it to one:           $command net join <invite-file>"
 }
 
 # Nothing runs until the whole script has arrived.
