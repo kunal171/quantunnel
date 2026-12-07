@@ -10,14 +10,14 @@
 //! machine: enabling the service and looking at its firewall.
 
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::config::Config;
 use crate::crypto::identity::{IdentityId, PrivateIdentity};
 use crate::invite::{InviteError, io_error, refused, validate_name};
-use crate::net::cidr::Ipv4Interface;
+use crate::net::cidr::{Ipv4Interface, Ipv6Interface};
 use crate::net::server_address::ServerAddress;
 use crate::runtime::key_files::write_identity;
 
@@ -37,6 +37,10 @@ pub struct ServerSetup {
     pub name: String,
     /// The server's address inside the tunnel, with its network's prefix.
     pub address: Ipv4Interface,
+    /// The server's IPv6 address inside the tunnel, if the tunnel is to
+    /// carry IPv6. Devices get theirs from its network.
+    /// [`private_ipv6_address`] makes one up.
+    pub address6: Option<Ipv6Interface>,
     /// The UDP port to listen on, on every address of the machine.
     pub port: u16,
     /// Where devices reach the server from outside: an address, or a host
@@ -71,11 +75,19 @@ impl ServerSetup {
              \n\
              [interface]\n\
              role        = \"server\"\n\
-             address     = \"{}\"\n\
-             private_key = \"{name}.key\"\n\
-             listen      = \"0.0.0.0:{}\"\n",
-            self.address, self.port
+             address     = \"{}\"\n",
+            self.address
         );
+
+        if let Some(address6) = self.address6 {
+            text.push_str(&format!("address6    = \"{address6}\"\n"));
+        }
+
+        text.push_str(&format!(
+            "private_key = \"{name}.key\"\n\
+             listen      = \"0.0.0.0:{}\"\n",
+            self.port
+        ));
 
         if let Some(status_socket) = &self.status_socket {
             text.push_str(&format!(
@@ -219,6 +231,68 @@ pub fn outgoing_address() -> Option<Ipv4Addr> {
 /// has it: its outgoing address, if that is a public one.
 pub fn reachable_address() -> Option<Ipv4Addr> {
     outgoing_address().filter(|address| is_public(*address))
+}
+
+/// Whether `address` is one the IPv6 internet routes to: a global unicast
+/// address, and not one set aside for documentation.
+pub fn is_public6(address: Ipv6Addr) -> bool {
+    let [first, second, ..] = address.segments();
+
+    // 2000::/3 is everything handed out so far; 2001:db8::/32 is for
+    // examples.
+    first & 0xe000 == 0x2000 && !(first == 0x2001 && second == 0x0db8)
+}
+
+/// The IPv6 address this machine uses to reach the internet, if it has
+/// one. Nothing is sent, as with [`outgoing_address`].
+pub fn outgoing_address6() -> Option<Ipv6Addr> {
+    let socket = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).ok()?;
+
+    // An address of Google's public resolver: any global one would do.
+    socket
+        .connect((Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888), 9))
+        .ok()?;
+
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V6(address) if !address.is_unspecified() => Some(address),
+        _ => None,
+    }
+}
+
+/// Whether this machine reaches the IPv6 internet under an address of its
+/// own, which is when a server on it can pass devices' IPv6 on.
+pub fn has_public_ipv6() -> bool {
+    outgoing_address6().is_some_and(is_public6)
+}
+
+/// Makes up a server's IPv6 address for a new tunnel: host 1 of a `/64`
+/// from the range set aside for private networks, with the 40 bits that
+/// tell one site from another chosen at random, as that range asks. Two
+/// networks made this way do not share addresses.
+pub fn private_ipv6_address() -> Result<Ipv6Interface, InviteError> {
+    let mut site = [0_u8; 5];
+
+    getrandom::fill(&mut site).map_err(InviteError::Random)?;
+
+    Ok(private_ipv6_address_for(site))
+}
+
+fn private_ipv6_address_for(site: [u8; 5]) -> Ipv6Interface {
+    let [a, b, c, d, e] = site;
+    let address = Ipv6Addr::new(
+        0xfd00 | u16::from(a),
+        u16::from_be_bytes([b, c]),
+        u16::from_be_bytes([d, e]),
+        0,
+        0,
+        0,
+        0,
+        1,
+    );
+
+    format!("{address}/64")
+        .parse()
+        .expect("a private address with a /64 prefix is valid")
 }
 
 /// A firewall on the server's own machine that setup knows how to open.

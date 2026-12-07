@@ -23,6 +23,7 @@ fn setup(directory: &Path) -> ServerSetup {
         directory: directory.to_path_buf(),
         name: "vpn".to_owned(),
         address: DEFAULT_ADDRESS.parse().unwrap(),
+        address6: None,
         port: DEFAULT_PORT,
         endpoint: "203.0.113.10:51820".parse().unwrap(),
         nat: true,
@@ -289,4 +290,74 @@ fn only_what_is_closed_is_opened() {
             vec!["firewall-cmd", "--reload"],
         ]
     );
+}
+
+#[test]
+fn a_server_given_an_ipv6_address_writes_it_and_invites_with_it() {
+    let directory = directory();
+    let files = create_server(&ServerSetup {
+        address6: Some("fd12:3456:789a::1/64".parse().unwrap()),
+        ..setup(&directory)
+    })
+    .unwrap();
+    let text = fs::read_to_string(&files.config).unwrap();
+
+    assert!(
+        text.contains("address     = \"10.210.0.1/24\"\naddress6    = \"fd12:3456:789a::1/64\"\n")
+    );
+
+    let invite = invite::create(
+        &files.config,
+        "laptop",
+        &InviteOptions {
+            full_tunnel: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(invite.address6.unwrap().to_string(), "fd12:3456:789a::2/64");
+    assert_eq!(invite.allowed_ips.len(), 2);
+
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn a_made_up_ipv6_network_is_private_and_differs_from_the_next() {
+    let address = super::private_ipv6_address_for([0x12, 0x34, 0x56, 0x78, 0x9a]);
+
+    assert_eq!(address.to_string(), "fd12:3456:789a::1/64");
+    assert_eq!(address.network().to_string(), "fd12:3456:789a::/64");
+
+    let first = super::private_ipv6_address().unwrap();
+    let second = super::private_ipv6_address().unwrap();
+
+    for address in [first, second] {
+        assert_eq!(address.address().segments()[0] & 0xff00, 0xfd00);
+        assert_eq!(address.address().segments()[3..], [0, 0, 0, 0, 1]);
+        assert_eq!(address.prefix_length(), 64);
+        assert!(!super::is_public6(address.address()));
+    }
+
+    assert_ne!(first, second);
+}
+
+#[test]
+fn only_global_ipv6_addresses_are_public() {
+    for (address, public) in [
+        ("2606:4700:4700::1111", true),
+        ("2a01:4f8::1", true),
+        ("2001:db8::1", false),
+        ("fd00:210::1", false),
+        ("fe80::1", false),
+        ("::1", false),
+        ("::", false),
+        ("ff02::1", false),
+    ] {
+        assert_eq!(
+            super::is_public6(address.parse().unwrap()),
+            public,
+            "{address}"
+        );
+    }
 }
