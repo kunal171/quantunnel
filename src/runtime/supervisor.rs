@@ -19,7 +19,7 @@ use super::status::{
 };
 use crate::config::{ClientConfig, Config, InterfaceConfig, RoleConfig};
 use crate::crypto::identity::{IdentityId, PrivateIdentity, PublicIdentity};
-use crate::net::cidr::Ipv4Cidr;
+use crate::net::cidr::IpCidr;
 use crate::net::full_tunnel::FullTunnelPlan;
 use crate::platform::linux::dns::InstalledDnsConfiguration;
 use crate::platform::linux::firewall::{
@@ -27,7 +27,7 @@ use crate::platform::linux::firewall::{
 };
 use crate::platform::linux::route_discovery::discover_physical_route;
 use crate::platform::linux::routes::InstalledFullTunnelRoutes;
-use crate::platform::linux::tun::TunDevice;
+use crate::platform::linux::tun::{TunDevice, add_ipv6_address};
 use crate::tunnel::{ClientTunnel, Endpoint, Event, Limits, ServerPeer, ServerTunnel, Timers};
 
 /// The error type of [`run`] and [`load_keys`]: any failure while starting,
@@ -166,7 +166,7 @@ pub struct LoadedPeer {
     /// The peer's pinned public identity.
     pub identity: PublicIdentity,
     /// Inner networks that belong to the peer.
-    pub allowed_ips: Vec<Ipv4Cidr>,
+    pub allowed_ips: Vec<IpCidr>,
 }
 
 /// Every key a configuration refers to, loaded and checked.
@@ -232,13 +232,20 @@ pub fn load_keys(config: &Config) -> Result<LoadedKeys, RunError> {
 fn create_device(interface: &InterfaceConfig) -> Result<TunDevice, RunError> {
     let name = interface.name.as_str();
 
-    TunDevice::create(
+    let device = TunDevice::create(
         name,
         interface.address.address(),
         interface.address.netmask(),
         interface.mtu,
     )
-    .map_err(|error| format!("could not create {name}: {error} (CAP_NET_ADMIN is required)").into())
+    .map_err(|error| format!("could not create {name}: {error} (CAP_NET_ADMIN is required)"))?;
+
+    if let Some(address6) = interface.address6 {
+        add_ipv6_address(name, address6)
+            .map_err(|error| format!("could not give {name} the address {address6}: {error}"))?;
+    }
+
+    Ok(device)
 }
 
 /// Runs one tunnel until `shutdown` completes or an unrecoverable I/O error
@@ -464,7 +471,8 @@ async fn run_client(
     // The firewall comes last, when everything it would otherwise block
     // from being set up is in place. The kill switch covers IPv6 itself.
     let mut ipv6_block = if client.block_ipv6 && !client.kill_switch {
-        let block = InstalledIpv6Block::install()?;
+        // A tunnel with an IPv6 address carries IPv6 to its own network.
+        let block = InstalledIpv6Block::install(interface.address6.map(|_| name))?;
 
         log::info!("blocking IPv6 outside the tunnel");
 
@@ -501,7 +509,7 @@ async fn run_client(
     let mut tunnel = ClientTunnel::new(
         identity,
         Arc::new(server.identity),
-        server.allowed_ips.into_iter().map(Into::into).collect(),
+        server.allowed_ips,
         Timers::default(),
         Instant::now(),
     );
@@ -637,7 +645,7 @@ async fn run_server(
         tunnel
             .add_peer(ServerPeer {
                 identity: peer.identity,
-                allowed_ips: peer.allowed_ips.into_iter().map(Into::into).collect(),
+                allowed_ips: peer.allowed_ips,
             })
             .map_err(|error| format!("peer {:?}: {error}", peer.name))?;
     }
@@ -763,7 +771,7 @@ struct Control<S> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Enrolled {
     name: String,
-    allowed_ips: Vec<Ipv4Cidr>,
+    allowed_ips: Vec<IpCidr>,
 }
 
 /// The peers a running server has, and which of them are connected.
@@ -941,7 +949,7 @@ async fn reload_peers(
 
                 if let Err(error) = server.add_peer(ServerPeer {
                     identity: peer.identity,
-                    allowed_ips: peer.allowed_ips.into_iter().map(Into::into).collect(),
+                    allowed_ips: peer.allowed_ips,
                 }) {
                     refused.push((identity, peer.name, error.to_string()));
                 }
@@ -1019,13 +1027,13 @@ mod tests {
 
     use super::{Enrolled, LoadedPeer, PeerChanges, peer_changes};
     use crate::crypto::identity::{IdentityId, PrivateIdentity, PublicIdentity};
-    use crate::net::cidr::Ipv4Cidr;
+    use crate::net::cidr::IpCidr;
 
     fn identity() -> PublicIdentity {
         PrivateIdentity::generate().unwrap().public().clone()
     }
 
-    fn networks(texts: &[&str]) -> Vec<Ipv4Cidr> {
+    fn networks(texts: &[&str]) -> Vec<IpCidr> {
         texts.iter().map(|text| text.parse().unwrap()).collect()
     }
 

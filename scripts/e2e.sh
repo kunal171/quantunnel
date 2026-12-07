@@ -29,6 +29,8 @@ SERVER_OUTER6=fd00:77::1
 CLIENT_OUTER6=fd00:77::2
 SERVER_INNER=10.210.0.1
 CLIENT_INNER=10.210.0.2
+SERVER_INNER6=fd00:210::1
+CLIENT_INNER6=fd00:210::2
 PORT=51820
 
 WORK="$(mktemp -d)"
@@ -137,13 +139,14 @@ write_client_config() {
 [interface]
 role        = "client"
 address     = "$CLIENT_INNER/24"
+address6    = "$CLIENT_INNER6/64"
 private_key = "client.key"
 status_socket = "$WORK/client-status.sock"
 
 [peer]
 public_key  = "server.pub"
 endpoint    = "$SERVER_OUTER:$PORT"
-allowed_ips = ["0.0.0.0/0"]
+allowed_ips = ["0.0.0.0/0", "$SERVER_INNER6/128"]
 
 [client]
 full_tunnel = true
@@ -198,6 +201,7 @@ cat >"$WORK/server.toml" <<EOF
 [interface]
 role        = "server"
 address     = "$SERVER_INNER/24"
+address6    = "$SERVER_INNER6/64"
 private_key = "server.key"
 listen      = "$SERVER_OUTER:$PORT"
 status_socket = "$WORK/server-status.sock"
@@ -206,7 +210,7 @@ mtu         = 1400
 [[peer]]
 name        = "client"
 public_key  = "client.pub"
-allowed_ips = ["$CLIENT_INNER/32"]
+allowed_ips = ["$CLIENT_INNER/32", "$CLIENT_INNER6/128"]
 EOF
 
 write_client_config "kill_switch = true"
@@ -232,10 +236,10 @@ pass "the kill switch table is installed"
 
 # --- packet size ------------------------------------------------------------
 
-client ip link show qtun0 | grep -q " mtu 1380 " ||
-    fail "the client's interface does not have the default size: $(client ip link show qtun0)"
-server ip link show qtun0 | grep -q " mtu 1400 " ||
-    fail "the server's interface does not have the configured size: $(server ip link show qtun0)"
+link="$(client ip link show qtun0)"
+[[ "$link" == *" mtu 1380 "* ]] || fail "the client's interface does not have the default size: $link"
+link="$(server ip link show qtun0)"
+[[ "$link" == *" mtu 1400 "* ]] || fail "the server's interface does not have the configured size: $link"
 pass "the interface carries the default packet size, or the configured one"
 
 # 1352 bytes of data, 8 of ICMP and 20 of IPv4 are exactly 1380, and may not
@@ -247,6 +251,32 @@ if client ping -c 1 -W 1 -M do -s 1353 "$SERVER_INNER" >/dev/null 2>&1; then
     fail "a packet larger than the tunnel's size crossed it unfragmented"
 fi
 pass "a larger one is refused before it is sent"
+
+# --- IPv6 inside the tunnel -------------------------------------------------
+
+# Into a variable first: a grep that stops at its first match would end the
+# command that feeds it, and the pipeline would count as failed.
+addresses="$(client ip -6 address show dev qtun0)"
+[[ "$addresses" == *"inet6 $CLIENT_INNER6/64"* ]] ||
+    fail "the client's interface has no IPv6 address: $addresses"
+addresses="$(server ip -6 address show dev qtun0)"
+[[ "$addresses" == *"inet6 $SERVER_INNER6/64"* ]] ||
+    fail "the server's interface has no IPv6 address: $addresses"
+pass "both interfaces have their IPv6 address"
+reaches "IPv6 crosses the tunnel, with the kill switch on" "$SERVER_INNER6"
+# 1232 bytes of data, 8 of ICMPv6 and 40 of IPv6 are 1280: what every IPv6
+# path must carry whole.
+client ping -6 -c 1 -W 2 -M do -s 1232 "$SERVER_INNER6" >/dev/null 2>&1 ||
+    fail "an IPv6 packet of 1280 bytes did not cross the tunnel"
+pass "an IPv6 packet of the smallest size every path must carry crosses it whole"
+# The server gives the address to this peer alone: a packet that claims
+# another source is dropped at the server, so nothing answers.
+client ip -6 address add fd00:210::66/64 dev qtun0 nodad
+if client ping -6 -c 1 -W 1 -I fd00:210::66 "$SERVER_INNER6" >/dev/null 2>&1; then
+    fail "the server answered an IPv6 address the peer does not own"
+fi
+client ip -6 address del fd00:210::66/64 dev qtun0
+pass "an IPv6 source the peer does not own is dropped by the server"
 
 # --- status socket ----------------------------------------------------------
 
@@ -321,6 +351,7 @@ wait_for_tunnel "the tunnel comes up without a kill switch"
 has_table quantunnel_ipv6 || fail "the IPv6 block table is missing"
 has_table quantunnel_killswitch && fail "a kill switch was installed without being asked for"
 blocked "a full tunnel blocks IPv6 by default" "$SERVER_OUTER6"
+reaches "the block lets the tunnel's own IPv6 through" "$SERVER_INNER6"
 reaches "without a kill switch the server's outer address stays reachable" "$SERVER_OUTER"
 stop_client TERM
 has_table quantunnel_ipv6 && fail "a clean stop left the IPv6 block behind"
@@ -352,6 +383,7 @@ write_server_peers() {
 [interface]
 role        = "server"
 address     = "$SERVER_INNER/24"
+address6    = "$SERVER_INNER6/64"
 private_key = "server.key"
 listen      = "$SERVER_OUTER:$PORT"
 status_socket = "$WORK/server-status.sock"
@@ -363,7 +395,7 @@ CLIENT_PEER="
 [[peer]]
 name        = \"client\"
 public_key  = \"client.pub\"
-allowed_ips = [\"$CLIENT_INNER/32\"]"
+allowed_ips = [\"$CLIENT_INNER/32\", \"$CLIENT_INNER6/128\"]"
 OTHER_PEER="
 [[peer]]
 name        = \"other\"

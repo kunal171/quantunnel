@@ -10,7 +10,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::{error::Error, fmt, io};
 
-use crate::net::cidr::{Ipv4Cidr, Ipv4Interface};
+use crate::net::cidr::{IpCidr, Ipv4Interface, Ipv6Interface};
 use crate::net::server_address::ServerAddress;
 
 mod file;
@@ -37,6 +37,10 @@ pub const MIN_MTU: u16 = 576;
 /// The largest `interface.mtu`: what fills a 1500-byte path over IPv4
 /// exactly.
 pub const MAX_MTU: u16 = 1440;
+
+/// The smallest `interface.mtu` of a tunnel that carries IPv6: what every
+/// IPv6 link must be able to carry.
+pub const MIN_IPV6_MTU: u16 = 1280;
 
 /// Longest interface name Linux accepts, not counting the terminator.
 pub const MAX_INTERFACE_NAME_LENGTH: usize = 15;
@@ -108,6 +112,9 @@ pub struct InterfaceConfig {
     pub name: String,
     /// Address of this host inside the tunnel, with its network size.
     pub address: Ipv4Interface,
+    /// This host's IPv6 address inside the tunnel, with its network size.
+    /// With none the tunnel carries IPv4 only.
+    pub address6: Option<Ipv6Interface>,
     /// File holding this host's private identity.
     pub private_key: PathBuf,
     /// Local UDP address to bind.
@@ -168,8 +175,8 @@ pub struct RemoteServer {
     /// Where the server is reached over UDP: an address, or a host name
     /// that is looked up each time the tunnel starts.
     pub endpoint: ServerAddress,
-    /// Inner source networks the server may send from.
-    pub allowed_ips: Vec<Ipv4Cidr>,
+    /// Inner source networks the server may send from, IPv4 or IPv6.
+    pub allowed_ips: Vec<IpCidr>,
 }
 
 /// What a server needs beyond its interface.
@@ -199,9 +206,9 @@ pub struct PeerConfig {
     pub name: String,
     /// File holding the peer's pinned public identity.
     pub public_key: PathBuf,
-    /// Inner networks that belong to this peer: it may send from them, and
-    /// packets addressed to them are sent to it.
-    pub allowed_ips: Vec<Ipv4Cidr>,
+    /// Inner networks that belong to this peer, IPv4 or IPv6: it may send
+    /// from them, and packets addressed to them are sent to it.
+    pub allowed_ips: Vec<IpCidr>,
 }
 
 /// Rejects an endpoint nobody could send a datagram to.
@@ -222,12 +229,29 @@ fn validate_endpoint(key: &str, endpoint: &ServerAddress) -> Result<(), ConfigEr
     Ok(())
 }
 
-fn validate_allowed_ips(key: &str, allowed_ips: &[Ipv4Cidr]) -> Result<(), ConfigError> {
+fn validate_allowed_ips(
+    key: &str,
+    allowed_ips: &[IpCidr],
+    interface: &InterfaceConfig,
+) -> Result<(), ConfigError> {
     if allowed_ips.is_empty() {
         return Err(ConfigError::invalid(
             key,
             "at least one network is required; with none, every inner packet from the peer \
              would be dropped",
+        ));
+    }
+
+    // Without an IPv6 address the interface would never see such a packet.
+    if interface.address6.is_none()
+        && let Some(network) = allowed_ips.iter().find(|network| network.is_ipv6())
+    {
+        return Err(ConfigError::invalid(
+            key,
+            format!(
+                "{network} is an IPv6 network, and this tunnel carries IPv4 only; give it an \
+                 IPv6 address with interface.address6"
+            ),
         ));
     }
 
@@ -284,6 +308,34 @@ impl InterfaceConfig {
             ));
         }
 
+        if let Some(address6) = &self.address6 {
+            let address = address6.address();
+
+            if address6.prefix_length() == 0 {
+                return Err(ConfigError::invalid(
+                    "interface.address6",
+                    "a /0 network would claim every address",
+                ));
+            }
+
+            if address.is_unspecified() || address.is_loopback() || address.is_multicast() {
+                return Err(ConfigError::invalid(
+                    "interface.address6",
+                    format!("{address} is not an address a host can have"),
+                ));
+            }
+
+            if self.mtu < MIN_IPV6_MTU {
+                return Err(ConfigError::invalid(
+                    "interface.mtu",
+                    format!(
+                        "must be at least {MIN_IPV6_MTU} for a tunnel with interface.address6: \
+                         IPv6 does not run over smaller packets"
+                    ),
+                ));
+            }
+        }
+
         if !(MIN_MTU..=MAX_MTU).contains(&self.mtu) {
             return Err(ConfigError::invalid(
                 "interface.mtu",
@@ -332,7 +384,7 @@ impl ClientConfig {
 
         validate_endpoint("peer.endpoint", &self.server.endpoint)?;
         validate_same_family("peer.endpoint", interface.listen, &self.server.endpoint)?;
-        validate_allowed_ips("peer.allowed_ips", &self.server.allowed_ips)?;
+        validate_allowed_ips("peer.allowed_ips", &self.server.allowed_ips, interface)?;
 
         // A name is looked up as IPv4 on an IPv4 socket, so the socket is
         // what decides.
@@ -420,7 +472,7 @@ impl ServerConfig {
                 return Err(ConfigError::invalid(key("public_key"), "is empty"));
             }
 
-            validate_allowed_ips(&key("allowed_ips"), &peer.allowed_ips)?;
+            validate_allowed_ips(&key("allowed_ips"), &peer.allowed_ips, interface)?;
 
             for (earlier_index, earlier) in self.peers[..index].iter().enumerate() {
                 if earlier.name == peer.name {

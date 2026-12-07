@@ -14,6 +14,7 @@ and
 |---|---|---|
 | `role` | yes | `"client"` or `"server"` |
 | `address` | yes | This host's address inside the tunnel, with its prefix, such as `10.210.0.2/24` |
+| `address6` | no | This host's IPv6 address inside the tunnel, with its prefix, such as `fd00:210::2/64`. With it the tunnel carries IPv6 too; see [IPv6 inside the tunnel](#ipv6-inside-the-tunnel). |
 | `private_key` | yes | This host's private identity file. It must be readable by its owner only. |
 | `listen` | server | Local UDP address and port. A client may omit it and get a free port. |
 | `name` | no | Interface name; `qtun0` by default |
@@ -33,6 +34,44 @@ A client has exactly one peer, its server. A server has one `[[peer]]` block per
 
 A server is not told where its peers are. It learns each peer's address when the peer connects
 and follows it when it moves.
+
+## IPv6 inside the tunnel
+
+A tunnel carries IPv4, and IPv6 as well once both ends have an IPv6 address in it:
+
+```toml
+# On the server
+[interface]
+address  = "10.210.0.1/24"
+address6 = "fd00:210::1/64"
+
+[[peer]]
+name        = "laptop"
+public_key  = "peers/laptop.pub"
+allowed_ips = ["10.210.0.2/32", "fd00:210::2/128"]
+```
+
+```toml
+# On the device
+[interface]
+address  = "10.210.0.2/24"
+address6 = "fd00:210::2/64"
+
+[peer]
+allowed_ips = ["10.210.0.0/24", "fd00:210::/64"]
+```
+
+- Choose the network from `fd00::/8`, the range set aside for private networks, as `10.0.0.0/8`
+  is for IPv4. A `/64` is the usual size.
+- `allowed_ips` takes networks of both kinds in one list, and the rule is the same for both:
+  a device may send only from its own addresses.
+- An IPv6 network in `allowed_ips` without `address6` is refused, and so is an `mtu` below
+  1280 with it: IPv6 does not run over smaller packets.
+- This is IPv6 between the hosts of the tunnel's network. A [full tunnel](full-tunnel.md)
+  still sends only IPv4 to the internet through the server, and rejects other IPv6; it lets
+  the tunnel's own IPv6 through.
+- [Invites](invites.md) and `server setup` do not hand out IPv6 addresses yet: add the lines
+  above by hand.
 
 ## Packet size
 

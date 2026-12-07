@@ -631,6 +631,7 @@ fn a_configuration_built_in_code_is_validated_the_same_way() {
         interface: InterfaceConfig {
             name: "qtun0".to_owned(),
             address: "10.210.0.1/24".parse().unwrap(),
+            address6: None,
             private_key: PathBuf::from("server.key"),
             listen: address("0.0.0.0:51820"),
             status_socket: None,
@@ -660,6 +661,7 @@ fn a_configuration_built_in_code_is_validated_the_same_way() {
         interface: InterfaceConfig {
             name: "qtun0".to_owned(),
             address: "10.210.0.2/24".parse().unwrap(),
+            address6: None,
             private_key: PathBuf::from("client.key"),
             listen: address("0.0.0.0:0"),
             status_socket: None,
@@ -753,4 +755,125 @@ fn a_packet_size_no_path_or_host_could_use_is_refused() {
         config.validate(),
         Err(ConfigError::Invalid { key, .. }) if key == "interface.mtu"
     ));
+}
+
+/// The two examples with an IPv6 address and an IPv6 network for the peer.
+fn dual_stack(text: &str, address6: &str, network6: &str) -> String {
+    let with_address = text.replacen(
+        "private_key",
+        &format!("address6 = \"{address6}\"\nprivate_key"),
+        1,
+    );
+    let at = with_address.rfind("\"]").expect("an allowed_ips list");
+
+    format!(
+        "{}\", \"{network6}{}",
+        &with_address[..at],
+        &with_address[at..]
+    )
+}
+
+#[test]
+fn a_tunnel_may_have_an_ipv6_address_and_peers_ipv6_networks() {
+    let client = parse(&dual_stack(CLIENT, "fd00:210::2/64", "fd00:210::1/128")).unwrap();
+    let address6 = client.interface.address6.unwrap();
+
+    assert_eq!(address6.to_string(), "fd00:210::2/64");
+    assert_eq!(address6.network().to_string(), "fd00:210::/64");
+
+    let RoleConfig::Client(role) = &client.role else {
+        panic!("a client");
+    };
+
+    assert_eq!(
+        role.server
+            .allowed_ips
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["10.210.0.1/32", "fd00:210::1/128"]
+    );
+
+    let server = parse(&dual_stack(SERVER, "fd00:210::1/64", "fd00:210::2/128")).unwrap();
+    let RoleConfig::Server(role) = &server.role else {
+        panic!("a server");
+    };
+
+    assert!(role.peers[0].allowed_ips[1].is_ipv6());
+    assert_eq!(parse(CLIENT).unwrap().interface.address6, None);
+}
+
+#[test]
+fn an_ipv6_network_needs_a_tunnel_that_carries_ipv6() {
+    let text = CLIENT.replace(
+        "\"10.210.0.1/32\"",
+        "\"10.210.0.1/32\", \"fd00:210::1/128\"",
+    );
+    let (key, reason) = invalid(&text);
+
+    assert_eq!(key, "peer.allowed_ips");
+    assert!(
+        reason.contains("fd00:210::1/128 is an IPv6 network"),
+        "{reason}"
+    );
+    assert!(reason.contains("interface.address6"), "{reason}");
+
+    let text = SERVER.replace("\"10.210.0.2/32\"", "\"10.210.0.2/32\", \"::/0\"");
+
+    assert_eq!(invalid_key(&text), "peer[0].allowed_ips");
+}
+
+#[test]
+fn an_ipv6_address_no_host_could_have_is_refused() {
+    for address6 in ["::/64", "::1/128", "ff02::1/64", "fd00:210::2/0"] {
+        let text = dual_stack(CLIENT, address6, "fd00:210::1/128");
+
+        assert_eq!(invalid_key(&text), "interface.address6", "for {address6}");
+    }
+
+    for address6 in [
+        "fd00:210::2",
+        "10.210.0.2/24",
+        "fd00:210::2/129",
+        "fd00::g/64",
+    ] {
+        let text = dual_stack(CLIENT, address6, "fd00:210::1/128");
+
+        assert_eq!(invalid_key(&text), "interface.address6", "for {address6}");
+    }
+}
+
+#[test]
+fn ipv6_does_not_run_over_packets_smaller_than_1280_bytes() {
+    let text = dual_stack(CLIENT, "fd00:210::2/64", "fd00:210::1/128");
+    let small = text.replace("role = \"client\"", "role = \"client\"\nmtu = 1279");
+    let (key, reason) = invalid(&small);
+
+    assert_eq!(key, "interface.mtu");
+    assert!(reason.contains("at least 1280"), "{reason}");
+
+    let enough = text.replace("role = \"client\"", "role = \"client\"\nmtu = 1280");
+
+    assert_eq!(parse(&enough).unwrap().interface.mtu, 1280);
+
+    // Without IPv6 the same size is fine.
+    let ipv4_only = CLIENT.replace("role = \"client\"", "role = \"client\"\nmtu = 1279");
+
+    assert_eq!(parse(&ipv4_only).unwrap().interface.mtu, 1279);
+}
+
+#[test]
+fn peers_may_not_share_an_ipv6_address_either() {
+    let text = format!(
+        "{}\n[[peer]]\nname = \"phone\"\npublic_key = \"phone.pub\"\n\
+         allowed_ips = [\"10.210.0.3/32\", \"fd00:210::/112\"]\n",
+        dual_stack(SERVER, "fd00:210::1/64", "fd00:210::2/128")
+    );
+    let (key, reason) = invalid(&text);
+
+    assert_eq!(key, "peer[1].allowed_ips");
+    assert!(
+        reason.contains("fd00:210::/112 overlaps fd00:210::2/128"),
+        "{reason}"
+    );
 }

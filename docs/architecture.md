@@ -134,7 +134,7 @@ is half full, and a rate limit per source address.
 
 | Change | Who | Undone |
 |---|---|---|
-| TUN interface with its address and packet size (`interface.mtu`, 1380 unless set) | both | always, on any exit |
+| TUN interface with its address, its IPv6 address if it has one (`interface.address6`), and packet size (`interface.mtu`, 1380 unless set) | both | always, on any exit |
 | Routes for a full tunnel | client | always |
 | Resolver policy (`systemd-resolved`) | client with `dns` | always |
 | IPv6 block table | client with a full tunnel and no kill switch | always |
@@ -337,9 +337,9 @@ families, with formatting, lints with warnings denied, and the documentation bui
 ## Not done
 
 - A test between two real machines over the internet.
-- Inner IPv6 in the Linux tunnel: the protocol core carries it (`tunnel` takes `IpCidr`
-  networks of either family), but the configuration, the interface, routes, the kill switch
-  and the server's passing on are IPv4 only.
+- IPv6 to the internet through a full tunnel: the tunnel carries IPv6 between the hosts of
+  its own network (`interface.address6`), but there is no IPv6 default route, no translation
+  on the server, and invites and `server setup` hand out IPv4 addresses only.
 - More than one server per client, more than one network connected at a time.
 - Platforms other than Linux; a package repository with updates; the desktop application as
   an `.rpm`.

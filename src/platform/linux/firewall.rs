@@ -182,20 +182,28 @@ impl KillSwitch {
 }
 
 /// Returns the `nft` script that rejects IPv6 leaving the host by any
-/// interface other than loopback.
-pub fn ipv6_block_ruleset() -> String {
+/// interface other than loopback and, if one is named, the tunnel's own.
+///
+/// `tunnel_interface` is for a tunnel that has an IPv6 address: IPv6 for the
+/// tunnel's network goes through it, and everything else is still rejected.
+/// The name must be one a configuration accepts: letters, digits, `_`, `-`
+/// and `.`.
+pub fn ipv6_block_ruleset(tunnel_interface: Option<&str>) -> String {
     let reject = "meta nfproto ipv6 reject with icmpv6 type admin-prohibited".to_owned();
+    let mut output = vec!["oifname \"lo\" accept".to_owned()];
+    let mut forward = Vec::new();
+
+    if let Some(interface) = tunnel_interface {
+        output.push(format!("oifname \"{interface}\" accept"));
+        forward.push(format!("oifname \"{interface}\" accept"));
+    }
+
+    output.push(reject.clone());
+    forward.push(reject);
 
     table_script(
         IPV6_BLOCK_TABLE,
-        &[
-            (
-                "output",
-                "accept",
-                vec!["oifname \"lo\" accept".to_owned(), reject.clone()],
-            ),
-            ("forward", "accept", vec![reject]),
-        ],
+        &[("output", "accept", output), ("forward", "accept", forward)],
     )
 }
 
@@ -464,9 +472,21 @@ pub struct InstalledIpv6Block {
 }
 
 impl InstalledIpv6Block {
-    /// Installs the block, replacing one left by an earlier process.
-    pub fn install() -> Result<Self, FirewallError> {
-        run_nft(&ipv6_block_ruleset())?;
+    /// Installs the block, replacing one left by an earlier process. See
+    /// [`ipv6_block_ruleset`] for `tunnel_interface`.
+    pub fn install(tunnel_interface: Option<&str>) -> Result<Self, FirewallError> {
+        if let Some(interface) = tunnel_interface {
+            let acceptable = |character: char| {
+                character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
+            };
+
+            // The name is written between quotes in the ruleset.
+            if interface.is_empty() || !interface.chars().all(acceptable) {
+                return Err(FirewallError::InvalidInterface(interface.to_owned()));
+            }
+        }
+
+        run_nft(&ipv6_block_ruleset(tunnel_interface))?;
 
         Ok(Self { active: true })
     }
@@ -608,11 +628,12 @@ table inet quantunnel_killswitch {
 
     #[test]
     fn ipv6_block_accepts_everything_but_ipv6() {
-        let ruleset = ipv6_block_ruleset();
+        let ruleset = ipv6_block_ruleset(None);
 
         assert!(
             ruleset.starts_with("table inet quantunnel_ipv6\ndelete table inet quantunnel_ipv6\n")
         );
+        assert!(!ruleset.contains("qtun0"));
         assert_eq!(ruleset.matches("policy accept;").count(), 2);
         assert_eq!(
             ruleset
@@ -621,6 +642,30 @@ table inet quantunnel_killswitch {
             2
         );
         assert!(!ruleset.contains("policy drop"));
+    }
+
+    #[test]
+    fn a_tunnel_with_an_ipv6_address_is_let_through_the_block_before_the_rejection() {
+        let ruleset = ipv6_block_ruleset(Some("qtun0"));
+        let accept = "oifname \"qtun0\" accept";
+        let reject = "meta nfproto ipv6 reject with icmpv6 type admin-prohibited";
+
+        // Once leaving the host and once passing through it, each ahead of
+        // the rule that rejects.
+        assert_eq!(ruleset.matches(accept).count(), 2);
+        assert_eq!(ruleset.matches(reject).count(), 2);
+
+        for chain in ruleset.split("chain ").skip(1) {
+            assert!(
+                chain.find(accept).unwrap() < chain.find(reject).unwrap(),
+                "{chain}"
+            );
+        }
+
+        assert!(matches!(
+            super::InstalledIpv6Block::install(Some("qtun0\" accept; drop")),
+            Err(FirewallError::InvalidInterface(_))
+        ));
     }
 
     #[test]

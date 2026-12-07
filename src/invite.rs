@@ -360,6 +360,7 @@ impl Invite {
             interface: InterfaceConfig {
                 name: crate::config::DEFAULT_INTERFACE_NAME.to_owned(),
                 address: self.address,
+                address6: None,
                 private_key: files.private_key,
                 listen: if !self.endpoint.is_ipv6() {
                     SocketAddr::from(([0_u8; 4], 0))
@@ -373,7 +374,7 @@ impl Invite {
                 server: RemoteServer {
                     public_key: files.server_key,
                     endpoint: self.endpoint.clone(),
-                    allowed_ips: self.allowed_ips.clone(),
+                    allowed_ips: self.allowed_ips.iter().copied().map(Into::into).collect(),
                 },
                 full_tunnel: self.full_tunnel,
                 dns: self.dns.clone(),
@@ -536,7 +537,11 @@ pub fn create(
     let taken: Vec<Ipv4Cidr> = server
         .peers
         .iter()
-        .flat_map(|peer| peer.allowed_ips.iter().copied())
+        .flat_map(|peer| peer.allowed_ips.iter())
+        .filter_map(|network| match network {
+            crate::net::cidr::IpCidr::V4(network) => Some(*network),
+            crate::net::cidr::IpCidr::V6(_) => None,
+        })
         .collect();
     let address = next_free_address(config.interface.address, &taken).ok_or_else(|| {
         refused(format!(
