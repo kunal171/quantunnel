@@ -60,7 +60,9 @@ one machine:
   name, tunnel address, port, public endpoint, and whether to pass traffic on.
 - `setup::reachable_address()` is the machine's own address if devices elsewhere could reach
   it, found without sending anything; `setup::is_public` is the test it applies.
-- `setup::HostFirewall::commands` are the commands that open a firewall for a server.
+- `setup::HostFirewall::commands` are the commands that open a firewall for a server, as a
+  person types them; `HostFirewall::steps` are the same as programs and arguments, for only
+  the part that is closed, when your program runs them itself.
 - `doctor::examine(&ServerFacts)` judges a server from facts you gather (is it running, its
   status report, what its firewalls say) and returns findings with a level and the commands
   that put each right. It runs nothing itself. `quantunnel server doctor` is one way to gather
