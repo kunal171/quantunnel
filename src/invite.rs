@@ -33,7 +33,9 @@ use std::{error::Error, fmt};
 use serde::Deserialize;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::config::{ClientConfig, Config, ConfigError, InterfaceConfig, RemoteServer, RoleConfig};
+use crate::config::{
+    ClientConfig, Config, ConfigError, Expiry, InterfaceConfig, RemoteServer, RoleConfig,
+};
 use crate::crypto::identity::{
     PRIVATE_IDENTITY_LENGTH, PUBLIC_IDENTITY_LENGTH, PrivateIdentity, PublicIdentity,
 };
@@ -150,6 +152,10 @@ pub struct InviteOptions {
     pub dns: Vec<Ipv4Addr>,
     /// Turn the device's kill switch on; needs `full_tunnel`.
     pub kill_switch: bool,
+    /// When the server stops serving the device; `None` for never. The
+    /// device stays in the configuration after that, unserved, until it is
+    /// revoked.
+    pub expires: Option<Expiry>,
 }
 
 /// Everything one device needs to join a network.
@@ -715,11 +721,17 @@ pub fn create(
     let own6 = address6
         .map(|(device6, _, _)| format!(", \"{device6}/128\""))
         .unwrap_or_default();
+    // A date and time of TOML's own, so it reads as one in the file.
+    let expires = options
+        .expires
+        .map(|expiry| format!("expires     = {expiry}\n"))
+        .unwrap_or_default();
     let updated = format!(
         "{original}{separator}[[peer]]\n\
          name        = \"{name}\"\n\
          public_key  = \"{PEERS_DIRECTORY}/{name}.pub\"\n\
-         allowed_ips = [\"{address}/32\"{own6}]\n"
+         allowed_ips = [\"{address}/32\"{own6}]\n\
+         {expires}"
     );
 
     // Checked before it replaces the file the server starts from.

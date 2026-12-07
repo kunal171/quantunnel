@@ -777,3 +777,51 @@ fn leaving_never_removes_a_server() {
     assert!(refusal(leave(&directory.0, "office").unwrap_err()).contains("server"));
     assert!(config.exists());
 }
+
+#[test]
+fn a_device_invited_for_a_limited_time_carries_the_limit_in_the_server_s_file() {
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+    let expiry = crate::config::Expiry::from_unix(1_796_738_400);
+
+    create(
+        &config,
+        "guest",
+        &InviteOptions {
+            expires: Some(expiry),
+            ..endpoint()
+        },
+    )
+    .unwrap();
+    create(&config, "laptop", &endpoint()).unwrap();
+
+    let text = fs::read_to_string(&config).unwrap();
+
+    // Written as a date and time of TOML's own, not as text or a number.
+    assert!(
+        text.contains("expires     = 2026-12-08T14:00:00Z\n"),
+        "{text}"
+    );
+    assert_eq!(text.matches("expires").count(), 1, "{text}");
+
+    let read = Config::load(&config).unwrap();
+    let RoleConfig::Server(read) = &read.role else {
+        panic!("not a server");
+    };
+    let limits: Vec<_> = read
+        .peers
+        .iter()
+        .map(|peer| (peer.name.as_str(), peer.expires))
+        .collect();
+
+    assert!(limits.contains(&("guest", Some(expiry))), "{limits:?}");
+    assert!(limits.contains(&("laptop", None)), "{limits:?}");
+
+    // Removing the device takes its limit with it.
+    revoke(&config, "guest").unwrap();
+
+    let text = fs::read_to_string(&config).unwrap();
+
+    assert!(!text.contains("expires"), "{text}");
+    assert_eq!(peer_names(&config), ["laptop"]);
+}

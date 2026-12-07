@@ -82,6 +82,7 @@ fn a_new_server_can_start_and_invite_without_being_told_anything_more() {
             full_tunnel: true,
             dns: vec!["9.9.9.9".parse().unwrap()],
             kill_switch: true,
+            expires: None,
         },
     )
     .unwrap();
