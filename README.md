@@ -26,7 +26,7 @@ guide, or go straight to the
   shows the state and connects from its menu.
 - **No root to connect**: a daemon holds the privileges; `quantunnel net connect office`, or
   your own application over its socket, does the rest.
-- **Full tunnel**: all IPv4 and DNS through the tunnel, IPv6 blocked.
+- **Full tunnel**: all IPv4 and DNS through the tunnel, and IPv6 through it too or blocked.
 - **Kill switch** that stays in place if the client crashes.
 - **Operable**: a systemd unit with readiness and watchdog, and `quantunnel status` to ask a running tunnel what it is doing.
 - **Hard to overload**: handshake limits, address cookies, and per-address rate limiting.
@@ -74,7 +74,7 @@ with the unit in [`packaging/systemd/`](packaging/systemd/).
 ## Use it as a library
 
 ```toml
-quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.22.0", default-features = false }
+quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.23.0", default-features = false }
 ```
 
 | Level | You provide | Guide |
