@@ -229,7 +229,10 @@ fn creating_an_invite_adds_the_peer_and_keeps_the_rest_of_the_file() {
     assert_eq!(keys.peers.len(), 2);
     assert_eq!(keys.peers[0].identity.id(), laptop.identity.public().id());
     assert_eq!(keys.peers[1].identity.id(), phone.identity.public().id());
-    assert_eq!(keys.peers[0].allowed_ips, networks(&["10.210.0.2/32"]));
+    assert_eq!(
+        keys.peers[0].allowed_ips,
+        ["10.210.0.2/32".parse::<crate::net::cidr::IpCidr>().unwrap()]
+    );
     assert_eq!(laptop.server.id(), keys.identity.public().id());
 }
 

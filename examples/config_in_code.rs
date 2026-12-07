@@ -20,6 +20,8 @@ fn client_config() -> Result<Config, Box<dyn Error>> {
         interface: InterfaceConfig {
             name: "qtun0".to_owned(),
             address: "10.210.0.2/24".parse()?,
+            // Some("fd00:210::2/64".parse()?) to carry IPv6 as well.
+            address6: None,
             private_key: PathBuf::from("client.key"),
             listen: "0.0.0.0:0".parse()?,
             // Some(path) lets `quantunnel status` ask the running tunnel.

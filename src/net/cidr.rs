@@ -283,6 +283,63 @@ impl fmt::Display for Ipv6Cidr {
     }
 }
 
+/// One IPv6 host address and the size of the network it belongs to, as
+/// assigned to a network interface: `fd00:210::2/64`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ipv6Interface {
+    address: Ipv6Addr,
+    prefix_length: u8,
+}
+
+impl Ipv6Interface {
+    /// Returns the host address.
+    pub const fn address(&self) -> Ipv6Addr {
+        self.address
+    }
+
+    /// Returns how many leading bits identify the network.
+    pub const fn prefix_length(&self) -> u8 {
+        self.prefix_length
+    }
+
+    /// Returns the network the address belongs to.
+    pub fn network(&self) -> Ipv6Cidr {
+        Ipv6Cidr {
+            network: Ipv6Addr::from_bits(self.address.to_bits() & mask6(self.prefix_length)),
+            prefix_length: self.prefix_length,
+        }
+    }
+}
+
+impl FromStr for Ipv6Interface {
+    type Err = CidrError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (address_text, prefix_text) = text.split_once('/').ok_or(CidrError::MissingPrefix)?;
+
+        let address: Ipv6Addr = address_text
+            .parse()
+            .map_err(|_| CidrError::InvalidAddress6(address_text.to_owned()))?;
+
+        let prefix_length: u8 = prefix_text
+            .parse()
+            .ok()
+            .filter(|length| *length <= 128)
+            .ok_or_else(|| CidrError::InvalidPrefix6(prefix_text.to_owned()))?;
+
+        Ok(Self {
+            address,
+            prefix_length,
+        })
+    }
+}
+
+impl fmt::Display for Ipv6Interface {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}/{}", self.address, self.prefix_length)
+    }
+}
+
 /// A network of either family: what a peer's allowed addresses are made of.
 ///
 /// Text with a `:` in its address is read as IPv6, anything else as IPv4.

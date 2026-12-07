@@ -46,6 +46,7 @@ struct RawInterface {
     role: String,
     name: Option<String>,
     address: String,
+    address6: Option<String>,
     private_key: PathBuf,
     listen: Option<String>,
     status_socket: Option<PathBuf>,
@@ -124,7 +125,7 @@ struct ParsedPeer {
     name: Option<String>,
     public_key: PathBuf,
     endpoint: Option<ServerAddress>,
-    allowed_ips: Vec<crate::net::cidr::Ipv4Cidr>,
+    allowed_ips: Vec<crate::net::cidr::IpCidr>,
 }
 
 fn parse_peer(prefix: &str, raw: RawPeer, base: &Path) -> Result<ParsedPeer, ConfigError> {
@@ -139,7 +140,7 @@ fn parse_peer(prefix: &str, raw: RawPeer, base: &Path) -> Result<ParsedPeer, Con
             parse(
                 &format!("{prefix}.allowed_ips"),
                 text,
-                "an IPv4 network such as 10.210.0.2/32",
+                "a network such as 10.210.0.2/32 or fd00:210::2/128",
             )
         })
         .collect::<Result<_, _>>()?;
@@ -309,6 +310,17 @@ impl Config {
                     &raw.interface.address,
                     "an address with a prefix such as 10.210.0.2/24",
                 )?,
+                address6: raw
+                    .interface
+                    .address6
+                    .map(|text| {
+                        parse(
+                            "interface.address6",
+                            &text,
+                            "an IPv6 address with a prefix such as fd00:210::2/64",
+                        )
+                    })
+                    .transpose()?,
                 private_key: resolve(base, raw.interface.private_key),
                 listen,
                 status_socket: raw.interface.status_socket.map(|path| resolve(base, path)),
