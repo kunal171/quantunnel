@@ -1106,6 +1106,54 @@ done
 pass "a device removed through the daemon is cut off by the running server"
 
 stop_client TERM
+
+# A device added for a limited time. Nobody tells the running server when
+# the time is up: it stops serving the device by itself.
+printed="$(manage invite e2e6 guest --expires 20s --output "$WORK/guest.invite")" ||
+    fail "quantunnel net invite --expires failed"
+[[ "$printed" == *"expires    20"*"the server stops serving it then"* ]] ||
+    fail "net invite did not say when the device's time is up:
+$printed"
+"$BINARY" join "$WORK/guest.invite" --dir "$WORK/guest" >/dev/null ||
+    fail "the invite of a device with a limit could not be joined with"
+CLIENT_CONFIG="$WORK/guest/e2e6.toml"
+start_client
+wait_for_tunnel "a device added for twenty seconds connects"
+
+printed="$(manage servers)"
+[[ "$printed" == *"guest "*"connected from $CLIENT_OUTER:"*", until 20"* ]] ||
+    fail "the daemon does not say until when the device may connect:
+$printed"
+pass "the daemon says until when it may connect"
+
+ended=
+for _ in $(seq 1 140); do
+    if grep -q 'peer "guest" is no longer served: its time was up at 20' "$WORK/managed-server.log"; then
+        ended=yes
+        break
+    fi
+    sleep 0.25
+done
+[ -n "$ended" ] || fail "the server kept serving a device whose time was up"
+if client ping -c 1 -W 1 "$SERVER_INNER" >/dev/null 2>&1; then
+    fail "a device whose time is up still reaches the server"
+fi
+pass "the running server stops serving it when its time is up"
+
+printed="$(manage servers)"
+[[ "$printed" == *"guest "*"its time is up"* ]] ||
+    fail "the daemon does not list the device as one whose time is up:
+$printed"
+[[ "$printed" != *"guest "*"connected from"* ]] ||
+    fail "a device whose time is up is listed as connected:
+$printed"
+pass "the daemon lists it as a device whose time is up"
+
+manage revoke e2e6 guest >/dev/null || fail "a device whose time is up could not be removed"
+[[ "$(manage servers)" != *"guest"* ]] || fail "the removed device is still listed"
+pass "and it can be removed like any other"
+
+stop_client TERM
 kill -TERM "$DAEMON_PID"
 wait_for_exit "$DAEMON_PID"
 wait "$DAEMON_PID" || fail "the daemon on the server's machine did not stop cleanly"
