@@ -483,29 +483,35 @@ pub fn next_free_address(interface: Ipv4Interface, taken: &[Ipv4Cidr]) -> Option
 }
 
 /// Returns an address for a device in `interface`'s IPv6 network: the one
-/// whose host number is `host`, or the next one up that is neither the
-/// interface's own address nor inside any of `taken`.
+/// whose host number is `host`, or failing that the next free one, going
+/// up and then around to the lowest. Free means neither the interface's
+/// own address nor inside any of `taken`.
 ///
 /// With `host` the device's number in the IPv4 network, a device's two
-/// addresses end alike: `10.210.0.7` and `fd00:210::7`. `None` means the
-/// network has no room for that number or is full from there on.
+/// addresses end alike: `10.210.0.7` and `fd00:210::7`. A number the
+/// network is too small for counts as 1. `None` means nothing was free
+/// within the few thousand addresses looked at, or the network has none.
 pub fn next_free_address6(
     interface: Ipv6Interface,
     taken: &[Ipv6Cidr],
     host: u32,
 ) -> Option<Ipv6Addr> {
-    /// How far past `host` to look. Addresses taken by hand are few.
-    const TRIES: u128 = 1 << 16;
+    /// How many addresses to look at. Those taken by hand are few.
+    const TRIES: usize = 1 << 16;
 
     let network = interface.network();
     let host_bits = 128 - u32::from(network.prefix_length());
     let first = network.network().to_bits();
-    // Host numbers the network has; `None` stands for all of them.
-    let size = 1_u128.checked_shl(host_bits);
+    // One past the largest host number; a network of everything has none.
+    let end = 1_u128.checked_shl(host_bits).unwrap_or(u128::MAX);
+    let start = match u128::from(host) {
+        host if host == 0 || host >= end => 1,
+        host => host,
+    };
 
-    (u128::from(host.max(1))..)
-        .take_while(|number| size.is_none_or(|size| *number < size))
-        .take(TRIES as usize)
+    (start..end)
+        .chain(1..start)
+        .take(TRIES)
         .map(|number| Ipv6Addr::from_bits(first | number))
         .find(|candidate| {
             *candidate != interface.address()

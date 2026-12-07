@@ -262,7 +262,14 @@ fn an_ipv6_address_has_the_devices_number_or_the_next_one_that_is_free() {
     let small = "fd00:210::1/126".parse().unwrap();
 
     assert_eq!(next_free_address6(small, &[], 3), address("fd00:210::3"));
-    assert_eq!(next_free_address6(small, &[], 4), None);
+    // A number the network is too small for starts from the bottom.
+    assert_eq!(next_free_address6(small, &[], 4), address("fd00:210::2"));
+    assert_eq!(next_free_address6(small, &[], 700), address("fd00:210::2"));
+    // And one whose address is taken goes around to what is free below.
+    assert_eq!(
+        next_free_address6(small, &networks(&["fd00:210::3/128"]), 3),
+        address("fd00:210::2")
+    );
     assert_eq!(
         next_free_address6(small, &networks(&["fd00:210::2/127"]), 2),
         None
