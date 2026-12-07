@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use crate::net::server_address::ServerAddress;
 
 use super::{
-    ClientConfig, Config, ConfigError, InterfaceConfig, PeerConfig, RemoteServer, RoleConfig,
-    ServerConfig,
+    ClientConfig, Config, ConfigError, DEFAULT_MTU, InterfaceConfig, MAX_MTU, MIN_MTU, PeerConfig,
+    RemoteServer, RoleConfig, ServerConfig,
 };
 
 const CLIENT_EXAMPLE: &str = include_str!("../../examples/config/client.toml");
@@ -201,7 +201,7 @@ fn syntax_errors_report_the_position() {
 #[test]
 fn unknown_keys_are_rejected_everywhere() {
     for text in [
-        CLIENT.replace("[peer]", "mtu = 1400\n[peer]"),
+        CLIENT.replace("[peer]", "metric = 5\n[peer]"),
         format!("{CLIENT}\n[client]\nkillswitch = true\n"),
         format!("{CLIENT}\n[server]\nx = 1\n"),
     ] {
@@ -634,6 +634,7 @@ fn a_configuration_built_in_code_is_validated_the_same_way() {
             private_key: PathBuf::from("server.key"),
             listen: address("0.0.0.0:51820"),
             status_socket: None,
+            mtu: DEFAULT_MTU,
         },
         role: RoleConfig::Server(ServerConfig {
             peers: vec![PeerConfig {
@@ -662,6 +663,7 @@ fn a_configuration_built_in_code_is_validated_the_same_way() {
             private_key: PathBuf::from("client.key"),
             listen: address("0.0.0.0:0"),
             status_socket: None,
+            mtu: DEFAULT_MTU,
         },
         role: RoleConfig::Client(ClientConfig {
             server: RemoteServer {
@@ -703,4 +705,52 @@ fn errors_read_as_key_then_reason() {
         error.to_string(),
         "interface.address: 10.210.0.0 is the network or broadcast address of 10.210.0.0/24"
     );
+}
+
+#[test]
+fn the_packet_size_has_a_default_that_fits_smaller_paths_and_can_be_set() {
+    assert_eq!(parse(CLIENT).unwrap().interface.mtu, DEFAULT_MTU);
+    assert_eq!(parse(SERVER).unwrap().interface.mtu, 1380);
+
+    // The largest datagram: the packet, the header, the tag, UDP, and the
+    // outer IP header, which is 40 bytes over IPv6.
+    assert!(usize::from(DEFAULT_MTU) + 16 + 16 + 8 + 40 <= 1460);
+    assert_eq!(usize::from(MAX_MTU) + 16 + 16 + 8 + 20, 1500);
+
+    for mtu in [MIN_MTU, 1280, 1400, MAX_MTU] {
+        let text = CLIENT.replace(
+            "role = \"client\"",
+            &format!("role = \"client\"\nmtu = {mtu}"),
+        );
+
+        assert_eq!(parse(&text).unwrap().interface.mtu, mtu);
+    }
+}
+
+#[test]
+fn a_packet_size_no_path_or_host_could_use_is_refused() {
+    for mtu in [0, 68, MIN_MTU - 1, MAX_MTU + 1, 1500, 9000] {
+        let text = SERVER.replace(
+            "role = \"server\"",
+            &format!("role = \"server\"\nmtu = {mtu}"),
+        );
+        let (key, reason) = invalid(&text);
+
+        assert_eq!(key, "interface.mtu", "for {mtu}");
+        assert!(reason.contains("from 576 to 1440"), "{reason}");
+    }
+
+    // Not a number at all is the file's syntax, not a value out of range.
+    let text = CLIENT.replace("role = \"client\"", "role = \"client\"\nmtu = \"big\"");
+
+    assert!(matches!(parse(&text), Err(ConfigError::Syntax(_))));
+
+    let mut config = parse(CLIENT).unwrap();
+
+    config.interface.mtu = 1500;
+
+    assert!(matches!(
+        config.validate(),
+        Err(ConfigError::Invalid { key, .. }) if key == "interface.mtu"
+    ));
 }

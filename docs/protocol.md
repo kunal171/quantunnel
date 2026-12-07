@@ -102,7 +102,10 @@ supports it, otherwise in expanded form.
 14..16  payload length
 ```
 
-Keeping the header at 16 bytes keeps the TUN MTU at 1440. The maximum frame stays 2048 bytes.
+Keeping the header at 16 bytes keeps what the tunnel adds to a packet at 32 bytes: with UDP
+and IPv4 around it, a 1500-byte path carries inner packets of up to 1440 bytes. The interface
+is given 1380 by default, so that smaller paths and an outer IPv6 header fit too; see
+`interface.mtu`. The maximum frame stays 2048 bytes.
 
 Each side picks a random nonzero 32-bit receiver ID per handshake attempt. Because a side only
 ever looks up IDs it generated itself, IDs cannot collide across peers, and the server finds the

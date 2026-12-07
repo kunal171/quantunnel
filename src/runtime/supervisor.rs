@@ -30,10 +30,6 @@ use crate::platform::linux::routes::InstalledFullTunnelRoutes;
 use crate::platform::linux::tun::TunDevice;
 use crate::tunnel::{ClientTunnel, Endpoint, Event, Limits, ServerPeer, ServerTunnel, Timers};
 
-/// Link MTU (1500) minus outer IPv4 (20), UDP (8), datagram header (16),
-/// and authentication tag (16), avoiding outer IP fragmentation.
-pub const TUN_MTU: u16 = 1440;
-
 /// The error type of [`run`] and [`load_keys`]: any failure while starting,
 /// running, or cleaning up a tunnel.
 pub type RunError = Box<dyn Error + Send + Sync>;
@@ -240,7 +236,7 @@ fn create_device(interface: &InterfaceConfig) -> Result<TunDevice, RunError> {
         name,
         interface.address.address(),
         interface.address.netmask(),
-        TUN_MTU,
+        interface.mtu,
     )
     .map_err(|error| format!("could not create {name}: {error} (CAP_NET_ADMIN is required)").into())
 }

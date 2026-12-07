@@ -10,7 +10,9 @@
 use std::error::Error;
 use std::path::PathBuf;
 
-use quantunnel::config::{ClientConfig, Config, InterfaceConfig, RemoteServer, RoleConfig};
+use quantunnel::config::{
+    ClientConfig, Config, DEFAULT_MTU, InterfaceConfig, RemoteServer, RoleConfig,
+};
 use quantunnel::runtime::{self, shutdown};
 
 fn client_config() -> Result<Config, Box<dyn Error>> {
@@ -22,6 +24,9 @@ fn client_config() -> Result<Config, Box<dyn Error>> {
             listen: "0.0.0.0:0".parse()?,
             // Some(path) lets `quantunnel status` ask the running tunnel.
             status_socket: None,
+            // The largest packet the tunnel carries. Lower it only for a
+            // path that is smaller still.
+            mtu: DEFAULT_MTU,
         },
         role: RoleConfig::Client(ClientConfig {
             server: RemoteServer {

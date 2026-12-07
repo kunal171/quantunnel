@@ -14,8 +14,8 @@ use serde::Deserialize;
 use crate::net::server_address::ServerAddress;
 
 use super::{
-    ClientConfig, Config, ConfigError, DEFAULT_INTERFACE_NAME, InterfaceConfig, PeerConfig,
-    RemoteServer, RoleConfig, ServerConfig,
+    ClientConfig, Config, ConfigError, DEFAULT_INTERFACE_NAME, DEFAULT_MTU, InterfaceConfig,
+    PeerConfig, RemoteServer, RoleConfig, ServerConfig,
 };
 
 /// What an endpoint is written as, for errors.
@@ -49,6 +49,7 @@ struct RawInterface {
     private_key: PathBuf,
     listen: Option<String>,
     status_socket: Option<PathBuf>,
+    mtu: Option<u16>,
 }
 
 #[derive(Deserialize)]
@@ -311,6 +312,7 @@ impl Config {
                 private_key: resolve(base, raw.interface.private_key),
                 listen,
                 status_socket: raw.interface.status_socket.map(|path| resolve(base, path)),
+                mtu: raw.interface.mtu.unwrap_or(DEFAULT_MTU),
             },
             role,
         };

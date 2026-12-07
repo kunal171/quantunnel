@@ -13,6 +13,7 @@ address     = "10.210.0.1/24"
 private_key = "server.key"
 listen      = "0.0.0.0:51820"
 # status_socket = "/run/quantunnel/qtun0.sock"   # optional; lets `quantunnel status` ask the tunnel
+# mtu = 1380                                     # optional; the largest packet the tunnel carries
 
 # Both optional. `quantunnel server setup` writes them.
 #

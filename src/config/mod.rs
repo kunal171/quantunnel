@@ -18,6 +18,26 @@ mod file;
 /// Interface name used when a configuration does not choose one.
 pub const DEFAULT_INTERFACE_NAME: &str = "qtun0";
 
+/// The size of the largest packet the tunnel carries, when the configuration
+/// does not say.
+///
+/// Around each inner packet go the datagram header (16 bytes), the
+/// authentication tag (16), UDP (8) and the outer IP header (20 for IPv4,
+/// 40 for IPv6). With this default the largest datagram sent is 1440 bytes
+/// over IPv4 and 1460 over IPv6, which fits the paths that are smaller than
+/// Ethernet's 1500: PPPoE lines, mobile networks, and tunnels inside
+/// tunnels. A datagram that does not fit its path is fragmented or dropped,
+/// and dropped silently where the message that says so is filtered.
+pub const DEFAULT_MTU: u16 = 1380;
+
+/// The smallest `interface.mtu`: what every IPv4 host must be able to
+/// receive.
+pub const MIN_MTU: u16 = 576;
+
+/// The largest `interface.mtu`: what fills a 1500-byte path over IPv4
+/// exactly.
+pub const MAX_MTU: u16 = 1440;
+
 /// Longest interface name Linux accepts, not counting the terminator.
 pub const MAX_INTERFACE_NAME_LENGTH: usize = 15;
 
@@ -95,6 +115,10 @@ pub struct InterfaceConfig {
     /// Unix socket on which the running tunnel answers `quantunnel status`;
     /// none if unset.
     pub status_socket: Option<PathBuf>,
+    /// The size of the largest packet the tunnel carries, between
+    /// [`MIN_MTU`] and [`MAX_MTU`]; [`DEFAULT_MTU`] unless a path needs
+    /// otherwise.
+    pub mtu: u16,
 }
 
 /// The two kinds of tunnel process.
@@ -257,6 +281,16 @@ impl InterfaceConfig {
             return Err(ConfigError::invalid(
                 "interface.address",
                 "a /0 network would claim every address",
+            ));
+        }
+
+        if !(MIN_MTU..=MAX_MTU).contains(&self.mtu) {
+            return Err(ConfigError::invalid(
+                "interface.mtu",
+                format!(
+                    "must be from {MIN_MTU} to {MAX_MTU}; {DEFAULT_MTU} suits nearly every \
+                     connection"
+                ),
             ));
         }
 

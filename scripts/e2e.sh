@@ -201,6 +201,7 @@ address     = "$SERVER_INNER/24"
 private_key = "server.key"
 listen      = "$SERVER_OUTER:$PORT"
 status_socket = "$WORK/server-status.sock"
+mtu         = 1400
 
 [[peer]]
 name        = "client"
@@ -228,6 +229,24 @@ start_client
 wait_for_tunnel "the tunnel comes up with the kill switch on"
 has_table quantunnel_killswitch || fail "the kill switch table is missing"
 pass "the kill switch table is installed"
+
+# --- packet size ------------------------------------------------------------
+
+client ip link show qtun0 | grep -q " mtu 1380 " ||
+    fail "the client's interface does not have the default size: $(client ip link show qtun0)"
+server ip link show qtun0 | grep -q " mtu 1400 " ||
+    fail "the server's interface does not have the configured size: $(server ip link show qtun0)"
+pass "the interface carries the default packet size, or the configured one"
+
+# 1352 bytes of data, 8 of ICMP and 20 of IPv4 are exactly 1380, and may not
+# be fragmented.
+client ping -c 1 -W 2 -M do -s 1352 "$SERVER_INNER" >/dev/null 2>&1 ||
+    fail "a packet of exactly the tunnel's size did not cross it"
+pass "a packet of exactly the tunnel's size crosses it whole"
+if client ping -c 1 -W 1 -M do -s 1353 "$SERVER_INNER" >/dev/null 2>&1; then
+    fail "a packet larger than the tunnel's size crossed it unfragmented"
+fi
+pass "a larger one is refused before it is sent"
 
 # --- status socket ----------------------------------------------------------
 
