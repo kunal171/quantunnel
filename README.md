@@ -37,11 +37,13 @@ guide, or go straight to the
 On the server, with its public address:
 
 ```bash
+curl -fsSL https://github.com/kunal171/quantunnel/releases/latest/download/get.sh | sudo sh
 sudo quantunnel server setup office --endpoint 203.0.113.10
 sudo quantunnel invite office laptop --full-tunnel --dns 9.9.9.9 --kill-switch
 ```
 
-The first command creates the server and starts it as a service; the second adds a device
+The first line installs Quantunnel, choosing the package for the system
+([what it does](https://kunal171.github.io/quantunnel/guide/install.html)). The second creates the server and starts it as a service; the third adds a device
 whose traffic all goes through it. Open UDP port 51820 in the machine's firewall
 ([how](https://kunal171.github.io/quantunnel/guide/server.html)). The server can be any Linux:
 there is a `.deb`, an `.rpm`, and a statically linked command. If a device cannot connect,
@@ -71,7 +73,7 @@ with the unit in [`packaging/systemd/`](packaging/systemd/).
 ## Use it as a library
 
 ```toml
-quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.17.0", default-features = false }
+quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.18.0", default-features = false }
 ```
 
 | Level | You provide | Guide |

@@ -4,6 +4,29 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.18.0
+
+### Added
+
+- Installing in one line. Each release now has a script, `get.sh`, that finds out what the
+  system is, downloads the file for it, checks it against its published checksum, and
+  installs it:
+
+  ```bash
+  curl -fsSL https://github.com/kunal171/quantunnel/releases/latest/download/get.sh | sudo sh
+  ```
+
+  Ubuntu from 22.04 and Debian from 12 get the `.deb`; Fedora, RHEL and its relatives, Oracle
+  Linux and Amazon Linux get the `.rpm`; everything else, older Ubuntu and Debian included,
+  gets the statically linked command with its installer. `--command-only` leaves the desktop
+  application out on any system, `--version` installs a named release, and `--from` takes the
+  files from a directory instead of the network. A file that does not match its checksum is
+  refused before anything is installed.
+- The installer in the release archives works on systems with BusyBox in place of the usual
+  user tools, such as Alpine.
+- Every change is now tested by running the script on Ubuntu 22.04 and 20.04, Debian 12,
+  Oracle Linux 9 and Alpine, and each release is tested with the files it publishes.
+
 ## 0.17.0
 
 ### Added

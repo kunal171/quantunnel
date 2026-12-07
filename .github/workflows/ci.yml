@@ -170,3 +170,10 @@ jobs:
           scripts/package.sh "$STATIC" "$RUNNER_TEMP/static"
           package="$(scripts/build-rpm.sh "$RUNNER_TEMP/static" "$RUNNER_TEMP/rpm")"
           scripts/rpm-check.sh "$package"
+
+      # The script a person pipes into a shell, on systems that each need a
+      # different one of the files above.
+      - name: One-line installer
+        run: |
+          scripts/get-check.sh "$RUNNER_TEMP"/deb/quantunnel_*.deb \
+            "$RUNNER_TEMP"/rpm/quantunnel-*.rpm "$RUNNER_TEMP/static"

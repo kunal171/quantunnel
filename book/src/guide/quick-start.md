@@ -1,7 +1,11 @@
 # Quick start
 
 This sets up a server and connects one device to it. Both need `quantunnel`
-[installed](install.md).
+[installed](install.md), which is one line on either:
+
+```bash
+curl -fsSL https://github.com/kunal171/quantunnel/releases/latest/download/get.sh | sudo sh
+```
 
 ## 1. Set up the server
 

@@ -54,7 +54,8 @@ src/
   bin/             the quantunnel command
 app/               the desktop application
 examples/          programs that use the library at each level
-packaging/         systemd units, the group, the desktop entry, installer, Debian scripts
+packaging/         systemd units, the group, the desktop entry, installer, Debian scripts,
+                   and get.sh, which downloads and installs the file for the system it is on
 scripts/           packaging and the checks that need real interfaces or a real systemd
 book/              the user guide and SDK guide, published as a website
 ```
@@ -298,6 +299,17 @@ One difference follows from static linking: host names are looked up by the C li
 linked in, from `/etc/hosts` and the resolvers in `/etc/resolv.conf`, without the system's
 other name sources. A lookup that nothing answers ends by timeout, not at once.
 
+A person should not have to know which of these files is theirs, so each release also carries
+`get.sh` (`packaging/get.sh`), to be piped into a shell. It chooses by what the system has: the
+`.deb` where there is `apt` and a C library new enough for it, the `.rpm` where there is `dnf`
+or `yum`, and the static archive with its installer everywhere else. It checks the file against
+its published checksum before anything is installed, and hands the installing to the system's
+own package tool, so removal and upgrades stay that tool's business. The release fills the
+script's version in (`scripts/stamp-get.sh`), which is why the copy at `releases/latest`
+installs the latest release without asking any API what that is. Every command the script
+starts reads from `/dev/null`: the script itself arrives on standard input, and a child that
+read from it would swallow the rest.
+
 ## Testing
 
 | Level | What | Needs root |
@@ -311,6 +323,7 @@ other name sources. A lookup that nothing answers ends by timeout, not at once.
 | `scripts/install-check.sh`, `scripts/deb-check.sh` | the installer and the package, installed as a person would | yes |
 | `scripts/e2e-in.sh` | `e2e.sh` with the static command inside AlmaLinux 8 and Oracle Linux 9 containers, against their own `nftables` and `iproute` | a privileged container |
 | `scripts/rpm-check.sh` | the `.rpm` installed in AlmaLinux 8, Oracle Linux 9, Fedora and Amazon Linux containers | no, with docker |
+| `scripts/get-check.sh` | `get.sh` in Ubuntu 22.04 and 20.04, Debian 12, Oracle Linux 9 and Alpine containers: each gets the file meant for it, and a damaged file is refused | no, with docker |
 
 CI runs all of it on every change, on the newest Ubuntu and on Ubuntu 22.04 for both processor
 families, with formatting, lints with warnings denied, and the documentation build.

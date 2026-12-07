@@ -1,5 +1,50 @@
 # Install
 
+## In one line
+
+```bash
+curl -fsSL https://github.com/kunal171/quantunnel/releases/latest/download/get.sh | sudo sh
+```
+
+The script finds out what the system is, downloads the file for it from the latest release,
+checks it against the checksum published beside it, and installs it. Which file that is, is
+the table [below](#which-file): the `.deb` on Ubuntu from 22.04 and Debian from 12, the `.rpm`
+on Fedora, RHEL and its relatives, and the statically linked command with
+[its installer](#the-installer) everywhere else, older Ubuntu and Debian included. It needs
+`curl` or `wget`, and ends by naming the next command.
+
+On a server, where the desktop application is of no use, ask for the command alone. This
+works on every system:
+
+```bash
+curl -fsSL https://github.com/kunal171/quantunnel/releases/latest/download/get.sh | sudo sh -s -- --command-only
+```
+
+| Option | What it does |
+|---|---|
+| `--command-only` | Installs the statically linked command and the services, whatever the system. |
+| `--version X.Y.Z` | Installs that release. Each release's script installs the release it came with. |
+| `--from DIRECTORY` | Takes the release's files from a directory instead of downloading them, for a machine without a connection. |
+
+To read the script before running it, download it first:
+
+```bash
+curl -fsSLO https://github.com/kunal171/quantunnel/releases/latest/download/get.sh
+less get.sh
+sudo sh get.sh
+```
+
+The checksum guards against a file damaged on the way. It comes from the same place as the
+file, so it does not guard against a release that was itself tampered with. The script and the
+files are fetched over HTTPS only.
+
+Running it again installs the same release again, or a newer one over an older one; your
+networks in `/etc/quantunnel` are left alone. To remove Quantunnel, use what installed it:
+`sudo apt remove quantunnel`, `sudo dnf remove quantunnel`, or the archive's
+`sudo ./install.sh --uninstall`.
+
+The rest of this page is the same thing by hand.
+
 ## Which file
 
 Each [release](https://github.com/kunal171/quantunnel/releases) has these, for 64-bit Intel
