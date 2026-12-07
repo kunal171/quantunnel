@@ -46,11 +46,15 @@ applies each one to its peers without stopping. New peers are added, missing one
 unchanged ones keep their sessions.
 
 ```rust,ignore
-// What the program does: read the file again on SIGHUP.
+// What the program does: read the file again when it changes, and on SIGHUP.
 let reloads = quantunnel::runtime::shutdown::reload_requested(path)?;
 
 quantunnel::runtime::run_with_reloads(&config, shutdown, reloads).await?;
 ```
+
+`shutdown::reload_on_change(path, every)` is the same without the signal handler, for a
+program that has its own use for `SIGHUP`. Both look at the file's number, time and length,
+which costs one `stat` each time, and read it only when one of those differs.
 
 A program with its own source of truth sends configurations built in code:
 

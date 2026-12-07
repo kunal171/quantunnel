@@ -30,6 +30,7 @@
 | IPv6 to the internet: through a full tunnel, with the server passing it on | Done |
 | IPv6 addresses from `server setup` and invites, and the doctor's view of IPv6 | Done |
 | The desktop application as an `.rpm`, for Fedora and RHEL 10 desktops | Done |
+| A running server that sees changes to its devices by itself, with no reload | Done |
 | A test between real machines | Next |
 | Other platforms, a network management API | Later |
 

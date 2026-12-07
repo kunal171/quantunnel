@@ -24,7 +24,7 @@ quantunnel kill-switch off
 | `server setup` | Creates a server: keys, a configuration in `/etc/quantunnel`, and a running, enabled service. See [Running a server](server.md). | yes |
 | `server open-firewall` | Opens this machine's own firewall (ufw, firewalld, or saved iptables rules) for a server, and says what it ran. Runs only what is missing. See [Firewalls](server.md#firewalls). | yes |
 | `server doctor` | Looks at a server and says what is wrong and what to run. Exits with `1` when something has to be put right. See [When a device cannot connect](server.md#when-a-device-cannot-connect). | no; with root it looks at the firewall too |
-| `invite` | Adds a device to a server's configuration, writes an invite file for it, and reloads the server if it runs as a service. See [Inviting devices](invites.md). | write access to the configuration |
+| `invite` | Adds a device to a server's configuration, writes an invite file for it, and reloads the server if it runs as a service; a running server sees the change by itself either way. See [Inviting devices](invites.md). | write access to the configuration |
 | `join` | Turns an invite into a device's configuration and keys, in `/etc/quantunnel` or `--dir` | write access to the directory |
 | `revoke` | Removes a device from a server's configuration, and reloads the server if it runs as a service | write access to the configuration |
 | `daemon` | Runs the service that connects this device's networks on request. See [The daemon](daemon.md). | yes |
@@ -48,7 +48,7 @@ standard error starting with `error:`.
 | Signal | Effect on `quantunnel up` |
 |---|---|
 | `SIGINT`, `SIGTERM` | Clean stop: the kill switch, DNS policy, and routes are removed |
-| `SIGHUP` | A server reads its file again and applies the peers; a client logs that it ignores it |
+| `SIGHUP` | A server reads its file again at once and applies the peers, as it does by itself within two seconds of the file changing; a client logs that it ignores it |
 
 ## What `check` prints
 
