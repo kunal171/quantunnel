@@ -171,6 +171,14 @@ jobs:
           package="$(scripts/build-rpm.sh "$RUNNER_TEMP/static" "$RUNNER_TEMP/rpm")"
           scripts/rpm-check.sh "$package"
 
+      # The desktop application for RPM systems, from the ordinary build:
+      # installed on a current Fedora, refused where the C library is older.
+      - name: RPM package of the application
+        run: |
+          app="$(scripts/build-app-rpm.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/app-rpm")"
+          rpm -qp --requires "$app"
+          scripts/app-rpm-check.sh "$RUNNER_TEMP"/rpm/quantunnel-*.rpm "$app"
+
       # Real firewalls, opened by the command and then asked with their
       # own tools: saved iptables rules, ufw, firewalld.
       - name: Opening the machine's firewall
@@ -181,4 +189,5 @@ jobs:
       - name: One-line installer
         run: |
           scripts/get-check.sh "$RUNNER_TEMP"/deb/quantunnel_*.deb \
-            "$RUNNER_TEMP"/rpm/quantunnel-*.rpm "$RUNNER_TEMP/static"
+            "$RUNNER_TEMP"/rpm/quantunnel-*.rpm "$RUNNER_TEMP/static" \
+            "$RUNNER_TEMP"/app-rpm/quantunnel-app-*.rpm

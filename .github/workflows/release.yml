@@ -79,15 +79,25 @@ jobs:
           sudo apt-get install -y --no-install-recommends rpm
           package="$(scripts/build-rpm.sh "${static}" .)"
           sha256sum "$(basename "${package}")" > "$(basename "${package}").sha256"
+          # The desktop application for RPM systems, from the ordinary build.
+          package="$(scripts/build-app-rpm.sh "${name}" .)"
+          sha256sum "$(basename "${package}")" > "$(basename "${package}").sha256"
           ls -l quantunnel-*.tar.gz* quantunnel_*.deb* quantunnel-*.rpm*
 
+      # By their full names: quantunnel-*.rpm is both packages.
       - name: Check the RPM package where it is for
-        run: scripts/rpm-check.sh quantunnel-*.rpm
+        run: scripts/rpm-check.sh "quantunnel-${VERSION}-1.$(uname -m).rpm"
+
+      - name: Check the application's RPM package where it is for
+        run: |
+          scripts/app-rpm-check.sh "quantunnel-${VERSION}-1.$(uname -m).rpm" \
+            "quantunnel-app-${VERSION}-1.$(uname -m).rpm"
 
       - name: Check the one-line installer with these files
         run: |
-          scripts/get-check.sh quantunnel_*.deb quantunnel-*.rpm \
-            "quantunnel-${VERSION}-${{ matrix.static }}"
+          scripts/get-check.sh quantunnel_*.deb "quantunnel-${VERSION}-1.$(uname -m).rpm" \
+            "quantunnel-${VERSION}-${{ matrix.static }}" \
+            "quantunnel-app-${VERSION}-1.$(uname -m).rpm"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -146,7 +156,9 @@ jobs:
             "quantunnel-${VERSION}-x86_64-unknown-linux-musl.tar.gz" \
             "quantunnel-${VERSION}-aarch64-unknown-linux-musl.tar.gz" \
             "quantunnel-${VERSION}-1.x86_64.rpm" \
-            "quantunnel-${VERSION}-1.aarch64.rpm"; do
+            "quantunnel-${VERSION}-1.aarch64.rpm" \
+            "quantunnel-app-${VERSION}-1.x86_64.rpm" \
+            "quantunnel-app-${VERSION}-1.aarch64.rpm"; do
             test -s "$file" || { echo "$file is missing" >&2; exit 1; }
           done
 
