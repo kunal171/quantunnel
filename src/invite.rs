@@ -367,6 +367,7 @@ impl Invite {
                     SocketAddr::from(([0_u16; 8], 0))
                 },
                 status_socket: None,
+                mtu: crate::config::DEFAULT_MTU,
             },
             role: RoleConfig::Client(ClientConfig {
                 server: RemoteServer {
