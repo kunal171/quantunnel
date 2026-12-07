@@ -371,7 +371,7 @@ read from it would swallow the rest.
 | Unit | codecs, key schedule, state machines, configuration, rule builders, the daemon's manager on paused time, the application's model and interface | no |
 | Simulated network | client and server state machines with loss, duplication, delay and reordering | no |
 | Loopback sockets | real UDP handshakes and traffic, the control socket, the command line | no |
-| `scripts/e2e.sh` | the real program with TUN interfaces, routes and `nftables` in throwaway network namespaces: tunnels, kill switch, reloads, the daemon, a deleted interface, a server found by name, a server passing traffic to a stand-in internet and judged by the doctor | no, with user namespaces |
+| `scripts/e2e.sh` | the real program with TUN interfaces, routes and `nftables` in throwaway network namespaces: tunnels, kill switch, reloads, the daemon, two networks connected at once, a deleted interface, a server found by name, a server passing traffic to a stand-in internet and judged by the doctor | no, with user namespaces |
 | `scripts/systemd-check.sh` | both units under a real `systemd` with their sandboxes | yes |
 | `scripts/tray-check.sh` | the icon in the panel on a session bus of its own, against a real daemon: read and clicked over D-Bus as a panel does | no |
 | `scripts/install-check.sh`, `scripts/deb-check.sh` | the installer and the package, installed as a person would | yes |
