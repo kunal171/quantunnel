@@ -5,7 +5,7 @@ use std::error::Error;
 use std::future::{Future, pending};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
@@ -17,7 +17,7 @@ use super::queries::{self, QueryHandle};
 use super::status::{
     PeerReport, ServerReport, StatusReport, StatusSocket, TrafficReport, state_label,
 };
-use crate::config::{ClientConfig, Config, InterfaceConfig, RoleConfig};
+use crate::config::{ClientConfig, Config, Expiry, InterfaceConfig, RoleConfig};
 use crate::crypto::identity::{IdentityId, PrivateIdentity, PublicIdentity};
 use crate::net::cidr::IpCidr;
 use crate::net::full_tunnel::FullTunnelPlan;
@@ -167,6 +167,9 @@ pub struct LoadedPeer {
     pub identity: PublicIdentity,
     /// Inner networks that belong to the peer.
     pub allowed_ips: Vec<IpCidr>,
+    /// When a server stops serving the peer; `None` for never, and for a
+    /// client's peer.
+    pub expires: Option<Expiry>,
 }
 
 /// Every key a configuration refers to, loaded and checked.
@@ -193,6 +196,7 @@ pub fn load_keys(config: &Config) -> Result<LoadedKeys, RunError> {
             name: "server".to_owned(),
             identity: load_public_identity(&client.server.public_key)?,
             allowed_ips: client.server.allowed_ips.clone(),
+            expires: None,
         }),
         RoleConfig::Server(server) => {
             for peer in &server.peers {
@@ -200,6 +204,7 @@ pub fn load_keys(config: &Config) -> Result<LoadedKeys, RunError> {
                     name: peer.name.clone(),
                     identity: load_public_identity(&peer.public_key)?,
                     allowed_ips: peer.allowed_ips.clone(),
+                    expires: peer.expires,
                 });
             }
         }
@@ -644,6 +649,17 @@ async fn run_server(
         Instant::now(),
     )?;
     let mut roster = Roster::default();
+    let (peers, expired) = in_time(peers, SystemTime::now());
+
+    for peer in &expired {
+        log::info!(
+            "peer {:?} is not served: its time was up at {}",
+            peer.name,
+            peer.expires
+                .map(|expiry| expiry.to_string())
+                .unwrap_or_default()
+        );
+    }
 
     for peer in peers {
         roster.peers.insert(
@@ -651,6 +667,7 @@ async fn run_server(
             Enrolled {
                 name: peer.name.clone(),
                 allowed_ips: peer.allowed_ips.clone(),
+                expires: peer.expires,
             },
         );
         tunnel
@@ -767,6 +784,27 @@ async fn run_server(
 
             pending().await
         } => unreachable!("waiting for reloads never ends"),
+        () = async {
+            loop {
+                // Looked up each time round: a reload changes it.
+                let next = lock(&roster).next_expiry();
+                let left = next.map(|expiry| expiry.remaining(SystemTime::now()));
+
+                match left {
+                    Some(None) => {
+                        if !expire_peers(&ask, &roster).await {
+                            pending::<()>().await;
+                        }
+
+                        reporter.status(&lock(&roster).summary());
+                    }
+                    // Never long, so that a clock that is set while the
+                    // server runs is noticed.
+                    Some(Some(left)) => tokio::time::sleep(left.min(EXPIRY_CHECK)).await,
+                    None => tokio::time::sleep(EXPIRY_CHECK).await,
+                }
+            }
+        } => unreachable!("waiting for peers to expire never ends"),
     };
 
     reporter.stopping();
@@ -793,6 +831,46 @@ struct Control<S> {
 struct Enrolled {
     name: String,
     allowed_ips: Vec<IpCidr>,
+    expires: Option<Expiry>,
+}
+
+/// How often a server looks whether a peer's time is up, at the longest.
+const EXPIRY_CHECK: Duration = Duration::from_secs(1);
+
+/// Splits peers into those to serve at `now` and those whose time is up.
+fn in_time(peers: Vec<LoadedPeer>, now: SystemTime) -> (Vec<LoadedPeer>, Vec<LoadedPeer>) {
+    peers
+        .into_iter()
+        .partition(|peer| peer.expires.is_none_or(|expiry| !expiry.has_passed(now)))
+}
+
+/// Stops serving every enrolled peer whose time is up. Returns `false` if
+/// the server is stopping and can no longer be changed.
+async fn expire_peers(ask: &QueryHandle<ServerTunnel>, roster: &Mutex<Roster>) -> bool {
+    let due = lock(roster).expired(SystemTime::now());
+    let identities: Vec<IdentityId> = due.iter().map(|(identity, _, _)| *identity).collect();
+    let changed = ask
+        .change(move |server: &mut ServerTunnel| {
+            for identity in &identities {
+                server.remove_peer(identity);
+            }
+        })
+        .await
+        .is_some();
+
+    if !changed {
+        return false;
+    }
+
+    let mut roster = lock(roster);
+
+    for (identity, name, expiry) in due {
+        roster.peers.remove(&identity);
+        roster.connected.remove(&identity);
+        log::info!("peer {name:?} is no longer served: its time was up at {expiry}");
+    }
+
+    true
 }
 
 /// The peers a running server has, and which of them are connected.
@@ -810,6 +888,23 @@ impl Roster {
             self.connected.len(),
             self.peers.len()
         )
+    }
+
+    /// The first moment at which an enrolled peer's time is up.
+    fn next_expiry(&self) -> Option<Expiry> {
+        self.peers.values().filter_map(|peer| peer.expires).min()
+    }
+
+    /// The enrolled peers whose time is up at `now`.
+    fn expired(&self, now: SystemTime) -> Vec<(IdentityId, String, Expiry)> {
+        self.peers
+            .iter()
+            .filter_map(|(identity, peer)| {
+                let expiry = peer.expires.filter(|expiry| expiry.has_passed(now))?;
+
+                Some((*identity, peer.name.clone(), expiry))
+            })
+            .collect()
     }
 
     fn names(&self) -> HashMap<IdentityId, String> {
@@ -837,6 +932,9 @@ struct PeerChanges {
     replaced: Vec<LoadedPeer>,
     /// Peers that only have a new name.
     renamed: Vec<(IdentityId, String)>,
+    /// Peers whose time now ends at another moment, or never. They are
+    /// counted as renamed or unchanged, whichever they also are.
+    retimed: Vec<(IdentityId, Option<Expiry>)>,
     /// Peers that stay exactly as they are.
     unchanged: usize,
 }
@@ -876,6 +974,10 @@ fn peer_changes(current: &HashMap<IdentityId, Enrolled>, wanted: Vec<LoadedPeer>
                 .allowed_ips
                 .iter()
                 .all(|network| peer.allowed_ips.contains(network));
+
+        if same_networks && enrolled.expires != peer.expires {
+            changes.retimed.push((peer.identity.id(), peer.expires));
+        }
 
         if !same_networks {
             changes.replaced.push(peer);
@@ -923,13 +1025,16 @@ async fn reload_peers(
         return Err(format!("peer {:?} has this server's own identity", peer.name).into());
     }
 
-    let changes = peer_changes(&lock(roster).peers, keys.peers);
+    // A peer whose time is up is not served, as if it were not in the file.
+    let (served, _) = in_time(keys.peers, SystemTime::now());
+    let changes = peer_changes(&lock(roster).peers, served);
     let summary = changes.summary();
     let PeerChanges {
         removed,
         added,
         replaced,
         renamed,
+        retimed,
         ..
     } = changes;
 
@@ -944,6 +1049,7 @@ async fn reload_peers(
                 Enrolled {
                     name: peer.name.clone(),
                     allowed_ips: peer.allowed_ips.clone(),
+                    expires: peer.expires,
                 },
             )
         })
@@ -999,6 +1105,12 @@ async fn reload_peers(
         }
     }
 
+    for (identity, expires) in retimed {
+        if let Some(enrolled) = roster.peers.get_mut(&identity) {
+            enrolled.expires = expires;
+        }
+    }
+
     // Validation makes this unreachable; if it happens the roster must
     // still say what the server really has.
     for (identity, name, error) in &refused {
@@ -1046,7 +1158,10 @@ async fn server_report(
 mod tests {
     use std::collections::HashMap;
 
-    use super::{Enrolled, LoadedPeer, PeerChanges, peer_changes};
+    use std::time::{Duration, SystemTime};
+
+    use super::{Enrolled, LoadedPeer, PeerChanges, Roster, in_time, peer_changes};
+    use crate::config::Expiry;
     use crate::crypto::identity::{IdentityId, PrivateIdentity, PublicIdentity};
     use crate::net::cidr::IpCidr;
 
@@ -1063,6 +1178,7 @@ mod tests {
             name: name.to_owned(),
             identity: identity.clone(),
             allowed_ips: networks(allowed_ips),
+            expires: None,
         }
     }
 
@@ -1075,6 +1191,7 @@ mod tests {
                     Enrolled {
                         name: (*name).to_owned(),
                         allowed_ips: networks(allowed_ips),
+                        expires: None,
                     },
                 )
             })
@@ -1097,6 +1214,7 @@ mod tests {
             added,
             replaced,
             renamed,
+            retimed,
             unchanged,
         } = peer_changes(
             &running,
@@ -1108,8 +1226,113 @@ mod tests {
         );
 
         assert!(removed.is_empty() && added.is_empty() && replaced.is_empty());
-        assert!(renamed.is_empty());
+        assert!(renamed.is_empty() && retimed.is_empty());
         assert_eq!(unchanged, 2);
+    }
+
+    fn at(seconds: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn a_peer_whose_time_is_up_is_not_served() {
+        let (laptop, guest, visitor) = (identity(), identity(), identity());
+        let peers = || {
+            let mut ended = loaded("guest", &guest, &["10.210.0.3/32"]);
+            let mut ending = loaded("visitor", &visitor, &["10.210.0.4/32"]);
+
+            ended.expires = Some(Expiry::from_unix(1_000));
+            ending.expires = Some(Expiry::from_unix(1_001));
+
+            vec![loaded("laptop", &laptop, &["10.210.0.2/32"]), ended, ending]
+        };
+        let (served, expired) = in_time(peers(), at(999));
+
+        assert_eq!(names(&served), ["laptop", "guest", "visitor"]);
+        assert!(expired.is_empty());
+
+        // The moment itself is already too late.
+        let (served, expired) = in_time(peers(), at(1_000));
+
+        assert_eq!(names(&served), ["laptop", "visitor"]);
+        assert_eq!(names(&expired), ["guest"]);
+
+        let (served, expired) = in_time(peers(), at(2_000));
+
+        assert_eq!(names(&served), ["laptop"]);
+        assert_eq!(names(&expired), ["guest", "visitor"]);
+    }
+
+    #[test]
+    fn the_roster_knows_whose_time_is_up_and_when_the_next_one_is() {
+        let (laptop, guest, visitor) = (identity(), identity(), identity());
+        let mut roster = Roster {
+            peers: current(&[
+                ("laptop", &laptop, &["10.210.0.2/32"]),
+                ("guest", &guest, &["10.210.0.3/32"]),
+                ("visitor", &visitor, &["10.210.0.4/32"]),
+            ]),
+            ..Roster::default()
+        };
+
+        assert_eq!(roster.next_expiry(), None);
+        assert!(roster.expired(at(u64::from(u32::MAX))).is_empty());
+
+        roster.peers.get_mut(&guest.id()).unwrap().expires = Some(Expiry::from_unix(2_000));
+        roster.peers.get_mut(&visitor.id()).unwrap().expires = Some(Expiry::from_unix(1_000));
+
+        assert_eq!(roster.next_expiry(), Some(Expiry::from_unix(1_000)));
+        assert!(roster.expired(at(999)).is_empty());
+        assert_eq!(
+            roster.expired(at(1_500)),
+            [(visitor.id(), "visitor".to_owned(), Expiry::from_unix(1_000))]
+        );
+        assert_eq!(roster.expired(at(2_000)).len(), 2);
+    }
+
+    #[test]
+    fn a_new_time_for_a_peer_is_taken_without_disturbing_its_session() {
+        let (laptop, guest) = (identity(), identity());
+        let mut running = current(&[
+            ("laptop", &laptop, &["10.210.0.2/32"]),
+            ("guest", &guest, &["10.210.0.3/32"]),
+        ]);
+
+        running.get_mut(&guest.id()).unwrap().expires = Some(Expiry::from_unix(1_000));
+
+        let mut longer = loaded("guest", &guest, &["10.210.0.3/32"]);
+        let mut limited = loaded("laptop", &laptop, &["10.210.0.2/32"]);
+
+        longer.expires = Some(Expiry::from_unix(9_000));
+        limited.expires = Some(Expiry::from_unix(5_000));
+
+        let changes = peer_changes(&running, vec![longer, limited]);
+
+        assert!(changes.removed.is_empty() && changes.added.is_empty());
+        assert!(changes.replaced.is_empty() && changes.renamed.is_empty());
+        assert_eq!(changes.unchanged, 2);
+        assert_eq!(changes.retimed.len(), 2);
+        assert!(
+            changes
+                .retimed
+                .contains(&(guest.id(), Some(Expiry::from_unix(9_000))))
+        );
+        assert!(
+            changes
+                .retimed
+                .contains(&(laptop.id(), Some(Expiry::from_unix(5_000))))
+        );
+
+        // Taking the limit away is a change too.
+        let changes = peer_changes(
+            &running,
+            vec![
+                loaded("guest", &guest, &["10.210.0.3/32"]),
+                loaded("laptop", &laptop, &["10.210.0.2/32"]),
+            ],
+        );
+
+        assert_eq!(changes.retimed, [(guest.id(), None)]);
     }
 
     #[test]
