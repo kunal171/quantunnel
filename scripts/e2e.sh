@@ -890,4 +890,86 @@ SERVER_PID=
 [ "$(forwarding)" = 0 ] || fail "a stopped server left forwarding on"
 pass "a stopped server removes the translation and turns forwarding off again"
 
+# --- IPv6 to the internet through a full tunnel -----------------------------
+
+# The stand-in internet gets an IPv6 address, and again no route to anything
+# but its own network.
+SERVER_UPLINK6=2001:db8:99::1
+INTERNET6=2001:db8:99::2
+SETUP_INNER6=fd00:99::1
+TRAVELLER_INNER6=fd00:99::2
+
+server ip -6 addr add "$SERVER_UPLINK6/64" dev qtun-up-s nodad
+nsenter --net="/run/netns/$INTERNET_NS" ip -6 addr add "$INTERNET6/64" dev qtun-up-i nodad
+
+forwarding6() { server cat /proc/sys/net/ipv6/conf/all/forwarding; }
+listens_to_routers() { server cat /proc/sys/net/ipv6/conf/qtun-up-s/accept_ra; }
+server sh -c 'echo 0 >/proc/sys/net/ipv6/conf/all/forwarding'
+server sh -c 'echo 1 >/proc/sys/net/ipv6/conf/qtun-up-s/accept_ra'
+[ "$(forwarding6)" = 0 ] || fail "IPv6 forwarding could not be turned off for the test"
+
+# Both ends get an IPv6 address by hand, and the device is told that the
+# whole of IPv6 comes from the server.
+sed -i "s|^address .*|&\naddress6    = \"$SETUP_INNER6/64\"|
+        s|^allowed_ips = \[\"\(.*\)\"\]|allowed_ips = [\"\1\", \"$TRAVELLER_INNER6/128\"]|" \
+    "$WORK/setup/e2e.toml"
+sed -i "s|^address .*|&\naddress6    = \"$TRAVELLER_INNER6/64\"|
+        s|^allowed_ips = \[\"\(.*\)\"\]|allowed_ips = [\"\1\", \"::/0\"]|" \
+    "$WORK/traveller/e2e.toml"
+
+printed="$("$BINARY" check "$WORK/traveller/e2e.toml")" ||
+    fail "the device's configuration with IPv6 was refused"
+[[ "$printed" == *"IPv6 through the tunnel"* ]] ||
+    fail "check did not say IPv6 goes through the tunnel:
+$printed"
+pass "a full tunnel whose server sends from all of IPv6 is said to carry IPv6"
+
+nsenter --net="/run/netns/$SERVER_NS" "$BINARY" up "$WORK/setup/e2e.toml" \
+    >"$WORK/nat6-server.log" 2>&1 &
+SERVER_PID=$!
+
+start_client
+wait_for_tunnel "a device connects to the server with IPv6"
+
+[ "$(forwarding6)" = 1 ] || fail "the server did not turn IPv6 forwarding on"
+server nft list table ip6 quantunnel_nat >/dev/null 2>&1 ||
+    fail "the server did not install its IPv6 translation"
+server nft list table ip quantunnel_nat >/dev/null 2>&1 ||
+    fail "the server with IPv6 did not install its IPv4 translation"
+pass "the server turns IPv6 forwarding on and installs a translation for IPv6 too"
+
+[ "$(listens_to_routers)" = 2 ] ||
+    fail "the server's uplink would stop listening to its router: accept_ra is $(listens_to_routers)"
+pass "the server's uplink keeps listening to its router while it forwards"
+
+routes6="$(client ip -6 route show dev qtun0)"
+[[ "$routes6" == *"::/1"* && "$routes6" == *"8000::/1"* ]] ||
+    fail "the device has no IPv6 routes through the tunnel:
+$routes6"
+pass "the device routes all of IPv6 through the tunnel"
+
+reaches "the device reaches the internet over IPv6 through the server" "$INTERNET6"
+reaches "and over IPv4 as before" "$INTERNET"
+blocked "and IPv6 only through the server" "$SERVER_OUTER6"
+
+stop_client TERM
+routes6="$(client ip -6 route show)"
+[[ "$routes6" != *"::/1"* ]] || fail "a stopped device left its IPv6 routes behind:
+$routes6"
+pass "a stopped device takes its IPv6 routes away"
+
+kill -TERM "$SERVER_PID"
+wait_for_exit "$SERVER_PID"
+wait "$SERVER_PID" || fail "the server with IPv6 did not stop cleanly"
+SERVER_PID=
+! server nft list table ip6 quantunnel_nat >/dev/null 2>&1 ||
+    fail "a stopped server left its IPv6 translation behind"
+! server nft list table ip quantunnel_nat >/dev/null 2>&1 ||
+    fail "a stopped server with IPv6 left its IPv4 translation behind"
+[ "$(forwarding6)" = 0 ] || fail "a stopped server left IPv6 forwarding on"
+[ "$(forwarding)" = 0 ] || fail "a stopped server with IPv6 left IPv4 forwarding on"
+[ "$(listens_to_routers)" = 1 ] ||
+    fail "a stopped server did not put accept_ra back: it is $(listens_to_routers)"
+pass "a stopped server puts IPv6 forwarding and its uplink back as they were"
+
 echo "all $CHECKS checks passed"
