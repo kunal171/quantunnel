@@ -7,7 +7,7 @@ the program does, your program can do through the same public API.
 
 ```toml
 [dependencies]
-quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.20.0", default-features = false }
+quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.21.0", default-features = false }
 ```
 
 `default-features = false` leaves out the command-line parser, which only the binary needs.
