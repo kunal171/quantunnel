@@ -129,6 +129,9 @@ How to read it:
   that it does not know: a device invited to another server, or one that was revoked.
 - A device that connects but cannot open any web page is the **passing on** part: the lines
   about traffic between `qtun0` and other networks, forwarding, and translation.
+- A device on which small things work and large ones hang, pages that start to load and stop,
+  has a path that carries less than the tunnel sends: lower its
+  [packet size](configuration.md#packet-size).
 
 Without `sudo` it leaves out this machine's firewall and says so. It never changes anything,
 and asks nobody outside the machine: whether the provider lets the port through is told from

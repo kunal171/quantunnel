@@ -11,6 +11,7 @@ address     = "10.210.0.2/24"    # this host inside the tunnel
 private_key = "client.key"       # relative paths start at this file's directory
 # listen    = "0.0.0.0:0"        # optional; the system picks a port by default
 # status_socket = "/run/quantunnel/qtun0.sock"   # optional; lets `quantunnel status` ask the tunnel
+# mtu = 1380                                     # optional; the largest packet the tunnel carries
 
 [peer]
 public_key  = "server.pub"

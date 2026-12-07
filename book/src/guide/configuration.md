@@ -18,6 +18,7 @@ and
 | `listen` | server | Local UDP address and port. A client may omit it and get a free port. |
 | `name` | no | Interface name; `qtun0` by default |
 | `status_socket` | no | Unix socket on which the running tunnel answers [`quantunnel status`](status.md) |
+| `mtu` | no | The size in bytes of the largest packet the tunnel carries, from `576` to `1440`; `1380` by default. See [Packet size](#packet-size). |
 
 ## `[peer]` on a client, `[[peer]]` on a server
 
@@ -32,6 +33,40 @@ A client has exactly one peer, its server. A server has one `[[peer]]` block per
 
 A server is not told where its peers are. It learns each peer's address when the peer connects
 and follows it when it moves.
+
+## Packet size
+
+Every packet that goes through the tunnel is wrapped: 32 bytes of Quantunnel's own, 8 of UDP,
+and 20 of IPv4 or 40 of IPv6. What is sent has to fit the smallest link on the way to the
+other end, or it is cut into fragments or dropped. Ethernet and most fibre carry 1500 bytes,
+but many connections carry less: PPPoE lines 1492, mobile networks often 1400 to 1480,
+another tunnel underneath less again.
+
+So the tunnel carries packets of at most `1380` bytes unless told otherwise, which makes the
+largest datagram it sends 1440 bytes over IPv4 and 1460 over IPv6. That fits all of the
+above, at a cost of a few percent on a connection that could have carried more. Each end has
+its own setting, and the two need not agree.
+
+```toml
+[interface]
+mtu = 1280
+```
+
+- **Lower it** when small things work through the tunnel and large ones do not: a ping is
+  answered, pages start to load and then hang, uploads stall. `1280` is safe nearly
+  everywhere. Change it in the device's file, `/etc/quantunnel/<network>.toml`, and connect
+  again.
+- **Raise it**, to `1440` at most, only when every link between the two ends carries 1500
+  bytes and the server is reached over IPv4.
+
+To find what a path carries, send packets that may not be fragmented to the server's public
+address from outside the tunnel, and take the largest size that is answered:
+
+```bash
+ping -M do -s 1432 203.0.113.10    # 1432 + 28 = 1460 bytes
+```
+
+The tunnel fits if that works with `mtu + 52` over IPv4.
 
 ## A server found by name
 

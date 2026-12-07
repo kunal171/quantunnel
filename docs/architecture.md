@@ -134,7 +134,7 @@ is half full, and a rate limit per source address.
 
 | Change | Who | Undone |
 |---|---|---|
-| TUN interface with its address | both | always, on any exit |
+| TUN interface with its address and packet size (`interface.mtu`, 1380 unless set) | both | always, on any exit |
 | Routes for a full tunnel | client | always |
 | Resolver policy (`systemd-resolved`) | client with `dns` | always |
 | IPv6 block table | client with a full tunnel and no kill switch | always |
