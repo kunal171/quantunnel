@@ -28,6 +28,9 @@ pub struct App {
     chosen: (Sender<PathBuf>, Receiver<PathBuf>),
     /// How the desktop's password window ended; it blocks too.
     allowed: (Sender<Allowed>, Receiver<Allowed>),
+    /// Where the person chose to save an invite, or that they chose
+    /// nowhere.
+    saved: (Sender<Option<PathBuf>>, Receiver<Option<PathBuf>>),
 }
 
 impl App {
@@ -45,6 +48,7 @@ impl App {
             worker: Worker::start(Socket::new(socket), move || context.request_repaint()),
             chosen: mpsc::channel(),
             allowed: mpsc::channel(),
+            saved: mpsc::channel(),
         }
     }
 
@@ -79,6 +83,26 @@ impl App {
     }
 }
 
+impl App {
+    fn save_invite(&self, file_name: String, context: &egui::Context) {
+        let saved = self.saved.0.clone();
+        let context = context.clone();
+
+        std::thread::spawn(move || {
+            let file = rfd::FileDialog::new()
+                .set_title("Save the invite file")
+                .set_file_name(file_name)
+                .add_filter("Quantunnel invite", &["invite"])
+                .save_file();
+
+            // Also when nothing was chosen: the window is waiting to hear.
+            let _ = saved.send(file);
+
+            context.request_repaint();
+        });
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         for update in self.worker.updates() {
@@ -87,6 +111,10 @@ impl eframe::App for App {
 
         for result in self.allowed.1.try_iter() {
             self.model.allowed(result);
+        }
+
+        for file in self.saved.1.try_iter() {
+            self.model.save_invite(file.as_deref());
         }
 
         let mut actions = Vec::new();
@@ -112,6 +140,10 @@ impl eframe::App for App {
 
         if let Some(user) = outcome.allow {
             self.allow(user, ui.ctx());
+        }
+
+        if let Some(file_name) = outcome.save_invite {
+            self.save_invite(file_name, ui.ctx());
         }
 
         actions.extend(outcome.actions);

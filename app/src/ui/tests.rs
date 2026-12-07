@@ -3,7 +3,11 @@ use egui_kittest::kittest::Queryable;
 use quantunnel::daemon::{NetworkState, Response};
 
 use super::draw;
-use crate::model::tests::{invite_text, network, polled, report};
+use crate::model::tests::{
+    device, holding_an_invite, invite_text, network, polled, report, server, serving,
+};
+#[cfg(feature = "screenshots")]
+use crate::model::tests::{invite_action, invited};
 use crate::model::{Action, Daemon, Model, Update};
 
 /// A window with nothing behind it: what was asked for is collected.
@@ -13,6 +17,7 @@ struct Screen {
     actions: Vec<Action>,
     choose_file: bool,
     allow: Option<String>,
+    save_invite: Option<String>,
 }
 
 fn screen(updates: Vec<Update>) -> Harness<'static, Screen> {
@@ -22,11 +27,21 @@ fn screen(updates: Vec<Update>) -> Harness<'static, Screen> {
 /// The window with `pixels_per_point` pixels to each of its 440 by 620
 /// points.
 fn screen_at(updates: Vec<Update>, pixels_per_point: f32) -> Harness<'static, Screen> {
-    let mut state = Screen::default();
+    let mut model = Model::new();
 
     for update in updates {
-        state.model.apply(update);
+        model.apply(update);
     }
+
+    screen_of(model, pixels_per_point)
+}
+
+/// The window drawing `model`.
+fn screen_of(model: Model, pixels_per_point: f32) -> Harness<'static, Screen> {
+    let state = Screen {
+        model,
+        ..Screen::default()
+    };
 
     let mut harness = Harness::builder()
         .with_size(eframe::egui::vec2(440.0, 620.0))
@@ -40,6 +55,10 @@ fn screen_at(updates: Vec<Update>, pixels_per_point: f32) -> Harness<'static, Sc
 
                 if outcome.allow.is_some() {
                     state.allow = outcome.allow;
+                }
+
+                if outcome.save_invite.is_some() {
+                    state.save_invite = outcome.save_invite;
                 }
             },
             state,
@@ -278,6 +297,156 @@ fn a_network_that_failed_says_why_and_can_be_tried_again() {
     );
 }
 
+#[test]
+fn a_computer_that_runs_no_network_is_not_shown_any() {
+    let harness = screen(vec![polled(Vec::new(), None)]);
+
+    assert!(!shows(&harness, "Networks this computer runs"));
+    assert!(!shows(&harness, "Add a device…"));
+}
+
+#[test]
+fn a_network_this_computer_runs_is_shown_with_its_devices() {
+    let mut phone = device("phone", false);
+
+    phone.seconds_since_received = Some(600);
+
+    let harness = screen(vec![serving(vec![server(
+        "office",
+        true,
+        vec![device("laptop", true), phone],
+    )])]);
+
+    assert!(shows(&harness, "Networks this computer runs"));
+    assert!(shows(&harness, "office"));
+    assert!(shows(&harness, "Running · 1 of 2 devices connected"));
+    assert!(shows(&harness, "laptop"));
+    assert!(shows(&harness, "Connected"));
+    assert!(shows(&harness, "phone"));
+    assert!(shows(&harness, "Last heard 10 minutes ago"));
+    assert!(shows(&harness, "Add a device…"));
+    // What the person joined is still offered above it.
+    assert!(shows(&harness, "Choose an invite file…"));
+}
+
+#[test]
+fn a_device_is_added_by_naming_it() {
+    let mut harness = screen(vec![serving(vec![server("office", true, Vec::new())])]);
+
+    assert!(shows(&harness, "No devices yet."));
+    click(&mut harness, "Add a device…");
+    assert!(shows(&harness, "A name for the device:"));
+    assert!(
+        shows(
+            &harness,
+            "Send all of the device's traffic through this network"
+        ),
+        "the server passes traffic on, so a device may send everything"
+    );
+    assert!(!shows(&harness, "Add a device…"));
+
+    // Without a name there is nothing to add.
+    click(&mut harness, "Add");
+    assert!(harness.state().actions.is_empty());
+
+    harness.state_mut().model.adding.as_mut().unwrap().name = "phone".to_owned();
+    harness.run_steps(2);
+    click(
+        &mut harness,
+        "Send all of the device's traffic through this network",
+    );
+    click(&mut harness, "Add");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::Invite {
+            server: "office".to_owned(),
+            device: "phone".to_owned(),
+            full_tunnel: true,
+        }]
+    );
+    assert!(shows(&harness, "Adding phone to office…"));
+}
+
+#[test]
+fn naming_a_device_can_be_given_up_and_a_server_that_passes_nothing_on_offers_no_full_tunnel() {
+    let mut closed = server("office", true, Vec::new());
+
+    closed.nat = false;
+
+    let mut harness = screen(vec![serving(vec![closed])]);
+
+    click(&mut harness, "Add a device…");
+    assert!(!shows(
+        &harness,
+        "Send all of the device's traffic through this network"
+    ));
+
+    click(&mut harness, "Cancel");
+    assert!(shows(&harness, "Add a device…"));
+    assert!(harness.state().actions.is_empty());
+}
+
+#[test]
+fn a_new_device_s_invite_is_offered_for_saving_until_it_is_saved() {
+    let mut harness = screen_of(holding_an_invite(), 1.0);
+
+    assert!(shows(&harness, "phone was added to office"));
+    assert!(harness.state().save_invite.is_none());
+
+    click(&mut harness, "Save the invite file…");
+    assert_eq!(harness.state().save_invite.as_deref(), Some("phone.invite"));
+    assert!(shows(&harness, "Waiting for the file window…"));
+    assert!(!shows(&harness, "Save the invite file…"));
+
+    // The person closed the file window without choosing.
+    harness.state_mut().model.save_invite(None);
+    harness.run_steps(2);
+    assert!(shows(&harness, "Save the invite file…"));
+
+    // Another device has to wait for this one's file.
+    click(&mut harness, "Add a device…");
+    assert!(!shows(&harness, "A name for the device:"));
+
+    click(&mut harness, "Remove the device again");
+    assert_eq!(
+        harness.state().actions,
+        [Action::Revoke {
+            server: "office".to_owned(),
+            device: "phone".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn removing_a_device_takes_two_clicks() {
+    let mut harness = screen(vec![serving(vec![server(
+        "office",
+        true,
+        vec![device("phone", true)],
+    )])]);
+
+    click(&mut harness, "Remove…");
+    assert!(shows(
+        &harness,
+        "Remove phone? It is cut off, and its invite stops working."
+    ));
+    assert!(harness.state().actions.is_empty());
+
+    click(&mut harness, "Keep");
+    assert!(shows(&harness, "Remove…"));
+
+    click(&mut harness, "Remove…");
+    click(&mut harness, "Yes, remove");
+    assert_eq!(
+        harness.state().actions,
+        [Action::Revoke {
+            server: "office".to_owned(),
+            device: "phone".to_owned(),
+        }]
+    );
+}
+
 /// Renders the window's main states to PNG files, for the book and for
 /// looking at. It needs a graphics adapter, so it runs only when asked:
 ///
@@ -297,7 +466,23 @@ fn screenshots() {
     split.address = Some("10.99.0.4/24".to_owned());
     split.endpoint = Some("198.51.100.20:51820".parse().unwrap());
 
-    let states: [(&str, Vec<Update>); 5] = [
+    let mut phone = device("phone", false);
+
+    phone.addresses = vec!["10.210.0.3".to_owned(), "fd4c:91e2:7a10::3".to_owned()];
+
+    let office = server("office", true, vec![device("laptop", true), phone.clone()]);
+    let before = server("office", true, vec![device("laptop", true)]);
+
+    let states: [(&str, Vec<Update>); 7] = [
+        ("app-server", vec![serving(vec![office.clone()])]),
+        (
+            "app-invite",
+            vec![
+                serving(vec![before]),
+                Update::Finished(invite_action("office", "phone"), invited("office", "phone")),
+                serving(vec![office]),
+            ],
+        ),
         (
             "app-connected",
             vec![polled(
