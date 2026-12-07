@@ -60,6 +60,7 @@ struct RawPeer {
     public_key: PathBuf,
     endpoint: Option<String>,
     allowed_ips: Vec<String>,
+    expires: Option<toml::value::Datetime>,
 }
 
 #[derive(Deserialize)]
@@ -126,6 +127,7 @@ struct ParsedPeer {
     public_key: PathBuf,
     endpoint: Option<ServerAddress>,
     allowed_ips: Vec<crate::net::cidr::IpCidr>,
+    expires: Option<super::Expiry>,
 }
 
 fn parse_peer(prefix: &str, raw: RawPeer, base: &Path) -> Result<ParsedPeer, ConfigError> {
@@ -145,11 +147,21 @@ fn parse_peer(prefix: &str, raw: RawPeer, base: &Path) -> Result<ParsedPeer, Con
         })
         .collect::<Result<_, _>>()?;
 
+    let expires = raw
+        .expires
+        .map(|datetime| {
+            super::Expiry::from_datetime(&datetime).map_err(|error| {
+                ConfigError::invalid(format!("{prefix}.expires"), error.to_string())
+            })
+        })
+        .transpose()?;
+
     Ok(ParsedPeer {
         name: raw.name,
         public_key: resolve(base, raw.public_key),
         endpoint,
         allowed_ips,
+        expires,
     })
 }
 
@@ -174,6 +186,15 @@ fn client_role(
         ));
     };
     let peer = parse_peer("peer", raw, base)?;
+
+    if peer.expires.is_some() {
+        return Err(ConfigError::invalid(
+            "peer.expires",
+            "is for a server to set on its devices; a device cannot end its server's time. \
+             Remove this key",
+        ));
+    }
+
     let endpoint = peer
         .endpoint
         .ok_or_else(|| ConfigError::invalid("peer.endpoint", "is required for a client"))?;
@@ -241,6 +262,7 @@ fn server_role(
                 name,
                 public_key: peer.public_key,
                 allowed_ips: peer.allowed_ips,
+                expires: peer.expires,
             })
         })
         .collect::<Result<_, ConfigError>>()?;

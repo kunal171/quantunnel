@@ -13,7 +13,10 @@ use std::{error::Error, fmt, io};
 use crate::net::cidr::{IpCidr, Ipv4Interface, Ipv6Interface};
 use crate::net::server_address::ServerAddress;
 
+mod expiry;
 mod file;
+
+pub use expiry::{Expiry, ExpiryError};
 
 /// Interface name used when a configuration does not choose one.
 pub const DEFAULT_INTERFACE_NAME: &str = "qtun0";
@@ -211,6 +214,9 @@ pub struct PeerConfig {
     /// Inner networks that belong to this peer, IPv4 or IPv6: it may send
     /// from them, and packets addressed to them are sent to it.
     pub allowed_ips: Vec<IpCidr>,
+    /// When the server stops serving this peer; `None` for never. A peer
+    /// whose time is up stays in the configuration and is not enrolled.
+    pub expires: Option<Expiry>,
 }
 
 /// Rejects an endpoint nobody could send a datagram to.
