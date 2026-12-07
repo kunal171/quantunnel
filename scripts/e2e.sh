@@ -893,14 +893,15 @@ pass "a stopped server removes the translation and turns forwarding off again"
 # --- IPv6 to the internet through a full tunnel -----------------------------
 
 # The stand-in internet gets an IPv6 address, and again no route to anything
-# but its own network.
-SERVER_UPLINK6=2001:db8:99::1
-INTERNET6=2001:db8:99::2
-SETUP_INNER6=fd00:99::1
-TRAVELLER_INNER6=fd00:99::2
+# but its own network. The server's machine reaches all of IPv6 through it,
+# which is what a machine with IPv6 from its provider looks like.
+SERVER_UPLINK6=2a00:99::1
+INTERNET6=2a00:99::2
+NAT6_PORT=51822
 
 server ip -6 addr add "$SERVER_UPLINK6/64" dev qtun-up-s nodad
 nsenter --net="/run/netns/$INTERNET_NS" ip -6 addr add "$INTERNET6/64" dev qtun-up-i nodad
+server ip -6 route add default via "$INTERNET6" dev qtun-up-s
 
 forwarding6() { server cat /proc/sys/net/ipv6/conf/all/forwarding; }
 listens_to_routers() { server cat /proc/sys/net/ipv6/conf/qtun-up-s/accept_ra; }
@@ -908,23 +909,63 @@ server sh -c 'echo 0 >/proc/sys/net/ipv6/conf/all/forwarding'
 server sh -c 'echo 1 >/proc/sys/net/ipv6/conf/qtun-up-s/accept_ra'
 [ "$(forwarding6)" = 0 ] || fail "IPv6 forwarding could not be turned off for the test"
 
-# Both ends get an IPv6 address by hand, and the device is told that the
-# whole of IPv6 comes from the server.
-sed -i "s|^address .*|&\naddress6    = \"$SETUP_INNER6/64\"|
-        s|^allowed_ips = \[\"\(.*\)\"\]|allowed_ips = [\"\1\", \"$TRAVELLER_INNER6/128\"]|" \
-    "$WORK/setup/e2e.toml"
-sed -i "s|^address .*|&\naddress6    = \"$TRAVELLER_INNER6/64\"|
-        s|^allowed_ips = \[\"\(.*\)\"\]|allowed_ips = [\"\1\", \"::/0\"]|" \
-    "$WORK/traveller/e2e.toml"
+# The first server was set up on a machine without IPv6, and got none.
+if grep -q address6 "$WORK/setup/e2e.toml"; then
+    fail "a server on a machine without IPv6 was given an IPv6 address"
+fi
+grep -q '^version = 1$' "$WORK/traveller.invite" ||
+    fail "an invite without IPv6 is not one an older program reads"
+pass "a machine without IPv6 gets a server and invites without it"
 
-printed="$("$BINARY" check "$WORK/traveller/e2e.toml")" ||
+# This one is set up where the machine has IPv6, and is told nothing more.
+printed="$(server "$BINARY" server setup e2e6 --dir "$WORK/setup6" \
+    --endpoint "$SERVER_OUTER" --port "$NAT6_PORT")" ||
+    fail "quantunnel server setup failed on a machine with IPv6"
+network6="$(echo "$printed" | sed -n 's/^IPv6 *devices get addresses from \(fd[0-9a-f:]*\)\/64$/\1/p')"
+[ -n "$network6" ] || fail "server setup did not give the tunnel a private IPv6 network:
+$printed"
+grep -q "^address6 *= *\"${network6}1/64\"$" "$WORK/setup6/e2e6.toml" ||
+    fail "the server's file does not have its IPv6 address:
+$(cat "$WORK/setup6/e2e6.toml")"
+pass "a machine with IPv6 gets a server with a private IPv6 network of its own"
+
+if printed="$("$BINARY" server setup e2e4 --dir "$WORK/setup4" --endpoint "$SERVER_OUTER" \
+    --no-ipv6 --address6 fd00:1::1/64 2>&1)"; then
+    fail "--no-ipv6 and --address6 were accepted together"
+fi
+server "$BINARY" server setup e2e4 --dir "$WORK/setup4" --endpoint "$SERVER_OUTER" \
+    --no-ipv6 >/dev/null || fail "server setup --no-ipv6 failed"
+if grep -q address6 "$WORK/setup4/e2e4.toml"; then
+    fail "--no-ipv6 still gave the server an IPv6 address"
+fi
+pass "and none when it is told not to"
+
+"$BINARY" invite "$WORK/setup6/e2e6.toml" traveller --full-tunnel --kill-switch \
+    --output "$WORK/traveller6.invite" >/dev/null || fail "inviting to the server with IPv6 failed"
+grep -q '^version = 2$' "$WORK/traveller6.invite" ||
+    fail "an invite with IPv6 does not say it is the newer kind"
+"$BINARY" join "$WORK/traveller6.invite" --dir "$WORK/traveller6" >/dev/null
+grep -q "^address6 *= *\"${network6}2/64\"$" "$WORK/traveller6/e2e6.toml" ||
+    fail "the device was not given an IPv6 address:
+$(cat "$WORK/traveller6/e2e6.toml")"
+grep -qF 'allowed_ips = ["0.0.0.0/0", "::/0"]' "$WORK/traveller6/e2e6.toml" ||
+    fail "the device's full tunnel does not take all of IPv6"
+grep -qF "\"${network6}2/128\"" "$WORK/setup6/e2e6.toml" ||
+    fail "the server does not know the device's IPv6 address"
+pass "an invite to it gives the device an IPv6 address and a full tunnel for both"
+
+printed="$("$BINARY" check "$WORK/traveller6/e2e6.toml")" ||
     fail "the device's configuration with IPv6 was refused"
 [[ "$printed" == *"IPv6 through the tunnel"* ]] ||
     fail "check did not say IPv6 goes through the tunnel:
 $printed"
 pass "a full tunnel whose server sends from all of IPv6 is said to carry IPv6"
 
-nsenter --net="/run/netns/$SERVER_NS" "$BINARY" up "$WORK/setup/e2e.toml" \
+sed -i "/^listen /a status_socket = \"$WORK/setup6/e2e6.sock\"" "$WORK/setup6/e2e6.toml"
+doctor() { server "$BINARY" server doctor "$WORK/setup6/e2e6.toml" 2>&1; }
+CLIENT_CONFIG="$WORK/traveller6/e2e6.toml"
+
+nsenter --net="/run/netns/$SERVER_NS" "$BINARY" up "$WORK/setup6/e2e6.toml" \
     >"$WORK/nat6-server.log" 2>&1 &
 SERVER_PID=$!
 
@@ -951,6 +992,20 @@ pass "the device routes all of IPv6 through the tunnel"
 reaches "the device reaches the internet over IPv6 through the server" "$INTERNET6"
 reaches "and over IPv4 as before" "$INTERNET"
 blocked "and IPv6 only through the server" "$SERVER_OUTER6"
+
+doctor_says "ok       Devices' IPv6 traffic is passed on too." \
+    "the doctor sees that IPv6 is passed on"
+doctor >/dev/null || fail "the doctor found a problem with a server that passes IPv6 on:
+$(doctor)"
+server nft delete table ip6 quantunnel_nat
+if printed="$(doctor)"; then
+    fail "the doctor did not notice the missing IPv6 translation:
+$printed"
+fi
+[[ "$printed" == *"problem  The server's IPv6 address translation is gone"* ]] ||
+    fail "the doctor did not name the missing IPv6 translation:
+$printed"
+pass "the doctor notices when the server's IPv6 translation has been removed"
 
 stop_client TERM
 routes6="$(client ip -6 route show)"
