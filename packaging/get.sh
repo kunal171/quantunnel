@@ -12,7 +12,10 @@
 # Options, after `sh -s --` when the script comes through a pipe:
 #
 #   --command-only   the command and the services without the desktop
-#                    application, whatever the system: what a server needs
+#                    application, whatever the system: what a server needs.
+#                    Without it the application comes too where there is a
+#                    package of it for this system: Debian and Ubuntu, and
+#                    RPM systems that have a desktop.
 #   --version X.Y.Z  that release instead of the one this script came with
 #   --from DIRECTORY take the files from a directory instead of downloading
 
@@ -56,14 +59,32 @@ libc_is_new_enough() {
     [ -n "$version" ] && dpkg --compare-versions "$version" ge 2.35
 }
 
-# Which of the release's files suits this system: deb, rpm or archive.
+# The same for the application's RPM package. The command's needs no C
+# library at all.
+rpm_libc_is_new_enough() {
+    version="$(rpm -q --queryformat '%{VERSION}' glibc 2>/dev/null)" || return 1
+    [ -n "$version" ] && [ "$(printf '%s\n%s\n' 2.35 "$version" | sort -V | head -n 1)" = 2.35 ]
+}
+
+# Whether a person can log in to a graphical session here: whether any is
+# listed for the screen that asks who is logging in. The directories alone
+# say nothing; Fedora has them on a server too.
+has_desktop() {
+    for session in /usr/share/wayland-sessions/*.desktop /usr/share/xsessions/*.desktop; do
+        [ ! -f "$session" ] || return 0
+    done
+    return 1
+}
+
+# Which of the release's files suit this system: deb, rpm, rpm with the
+# application's beside it, or archive.
 choose() {
     if [ -n "$COMMAND_ONLY" ]; then
         echo archive
     elif [ -f /etc/debian_version ] && has dpkg && has apt-get; then
         if libc_is_new_enough; then echo deb; else echo archive; fi
     elif has rpm && { has dnf || has yum || has microdnf; }; then
-        echo rpm
+        if has_desktop && rpm_libc_is_new_enough; then echo rpm-app; else echo rpm; fi
     else
         echo archive
     fi
@@ -130,7 +151,8 @@ install_rpm() {
     else
         tool=microdnf
     fi
-    "$tool" install -y "$WORK/$1" </dev/null >"$WORK/log" 2>&1 || {
+    # One package, or the command's and the application's together.
+    "$tool" install -y "$WORK/$1" ${2:+"$WORK/$2"} </dev/null >"$WORK/log" 2>&1 || {
         cat "$WORK/log" >&2
         die "$tool could not install the package"
     }
@@ -196,9 +218,14 @@ main() {
     has sha256sum || has shasum || die "this needs sha256sum to check what it downloads"
 
     kind="$(choose)"
+    app=
     case "$kind" in
         deb) file="quantunnel_${VERSION}_${debian}.deb" ;;
         rpm) file="quantunnel-${VERSION}-1.${machine}.rpm" ;;
+        rpm-app)
+            file="quantunnel-${VERSION}-1.${machine}.rpm"
+            app="quantunnel-app-${VERSION}-1.${machine}.rpm"
+            ;;
         archive) file="quantunnel-${VERSION}-${machine}-unknown-linux-musl.tar.gz" ;;
     esac
 
@@ -214,6 +241,12 @@ main() {
     fetch "$file"
     fetch "$file.sha256"
     verify "$file"
+    if [ -n "$app" ]; then
+        [ -n "$FROM" ] || say "Downloading $app"
+        fetch "$app"
+        fetch "$app.sha256"
+        verify "$app"
+    fi
 
     case "$kind" in
         deb)
@@ -223,6 +256,10 @@ main() {
         rpm)
             say "Installing the RPM package"
             install_rpm "$file"
+            ;;
+        rpm-app)
+            say "Installing the RPM packages: the command and the desktop application"
+            install_rpm "$file" "$app"
             ;;
         archive)
             say "Installing the command and its services"
