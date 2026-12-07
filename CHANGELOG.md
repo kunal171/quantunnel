@@ -4,6 +4,25 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.20.0
+
+### Changed
+
+- The tunnel now carries packets of at most 1380 bytes by default, where it carried 1440.
+  1440 fills a 1500-byte path exactly and so fails on every smaller one: PPPoE lines, mobile
+  networks, a server reached over IPv6. There, pages started to load and hung. Nothing has to
+  be changed on either end: each end has its own size, and an end that is updated works with
+  one that is not.
+- For programs that use the library: `InterfaceConfig` has a new field, `mtu`, and
+  `runtime::TUN_MTU` is gone. `config::DEFAULT_MTU`, `MIN_MTU` and `MAX_MTU` take its place.
+
+### Added
+
+- `mtu` in `[interface]` sets the size, from 576 to 1440. The guide says when to lower it and
+  how to measure what a path carries.
+- The end-to-end test checks the size of the real interface, and that a packet of exactly that
+  size crosses the tunnel unfragmented.
+
 ## 0.19.0
 
 ### Added
