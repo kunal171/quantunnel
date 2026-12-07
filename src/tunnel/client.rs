@@ -10,7 +10,7 @@ use super::traffic::Traffic;
 use super::{Action, Endpoint, Event};
 use crate::crypto::identity::{PrivateIdentity, PublicIdentity};
 use crate::handshake::{EstablishedSession, Initiator, InitiatorEvent};
-use crate::net::cidr::Ipv4Cidr;
+use crate::net::cidr::IpCidr;
 use crate::wire::header::{MessageType, decode_datagram};
 
 /// A handshake that has not yet authenticated the server.
@@ -62,13 +62,13 @@ impl ClientTunnel {
     /// Creates a client whose first handshake starts at `now`.
     ///
     /// `server` is the pinned identity the client will accept. `allowed_ips`
-    /// are the inner source networks the server may send from. Nothing is
+    /// are the inner source networks the server may send from, IPv4 or IPv6. Nothing is
     /// sent yet: [`Endpoint::next_timeout`] returns `now`, and the first
     /// [`Endpoint::handle_timeout`] produces the ClientHello.
     pub fn new(
         identity: Arc<PrivateIdentity>,
         server: Arc<PublicIdentity>,
-        allowed_ips: Vec<Ipv4Cidr>,
+        allowed_ips: Vec<IpCidr>,
         timers: Timers,
         now: Instant,
     ) -> Self {

@@ -26,8 +26,11 @@ the code around it is organised is in [architecture.md](architecture.md).
    fragmentation.
 6. **Rekeying and roaming** fall out of the same handshake instead of being separate mechanisms.
 
-Non-goals for v2: inner IPv6, more than one server per client, a pre-shared-key slot, and
+Non-goals for v2: more than one server per client, a pre-shared-key slot, and
 traffic-analysis resistance.
+
+An inner packet is an IPv4 or an IPv6 packet, told apart by its own version field; the
+protocol does not mark which. Both are held to the same rule about their source address.
 
 ## What v1 got wrong (and v2 fixes)
 

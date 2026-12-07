@@ -22,8 +22,13 @@
 | An icon in the panel that shows the state and connects from its menu | Done |
 | A server found by host name, for one whose address changes | Done |
 | `server doctor`: why a device cannot connect, and what to run | Done |
-| A test between real machines, other platforms | Next |
-| Inner IPv6, other platforms, a network management API | Later |
+| Installing in one line, on any Linux | Done |
+| `server open-firewall`: ufw, firewalld and saved iptables rules opened on request | Done |
+| A packet size that fits smaller paths, and can be set | Done |
+| IPv6 inside the tunnel: the protocol core | Done |
+| IPv6 inside the tunnel: the Linux tunnel, full tunnel, and servers passing it on | Next |
+| A test between real machines | Next |
+| Other platforms, a network management API | Later |
 
 How it is built, and the reasoning behind it, is in
 [architecture.md](https://github.com/kunal171/quantunnel/blob/master/docs/architecture.md).

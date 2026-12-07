@@ -15,8 +15,8 @@ use super::{Action, Event};
 use crate::crypto::identity::{IdentityId, PrivateIdentity, PublicIdentity};
 use crate::handshake::cookie::cookie_reply;
 use crate::handshake::{AcceptError, CookieJar, Responder, ResponderEvent};
-use crate::net::cidr::Ipv4Cidr;
-use crate::net::ipv4::decode_ipv4_header;
+use crate::net::cidr::IpCidr;
+use crate::net::packet;
 use crate::net::routing::RoutingTable;
 use crate::wire::header::{
     HANDSHAKE_COUNTER, Header, MessageType, UNASSIGNED_RECEIVER_ID, decode_datagram,
@@ -65,7 +65,7 @@ pub struct ServerPeer {
     pub identity: PublicIdentity,
     /// Inner networks that belong to this peer: it may send from them, and
     /// packets addressed to them are sent to it.
-    pub allowed_ips: Vec<Ipv4Cidr>,
+    pub allowed_ips: Vec<IpCidr>,
 }
 
 /// Why a peer could not be added to a server.
@@ -77,7 +77,7 @@ pub enum PeerError {
     DuplicateIdentity(IdentityId),
     /// One of the peer's networks already belongs to a peer, or is listed
     /// twice.
-    DuplicateNetwork(Ipv4Cidr),
+    DuplicateNetwork(IpCidr),
 }
 
 impl fmt::Display for PeerError {
@@ -132,7 +132,7 @@ pub enum ServerAction {
 
 struct Peer {
     identity: PublicIdentity,
-    allowed_ips: Vec<Ipv4Cidr>,
+    allowed_ips: Vec<IpCidr>,
     link: Link,
     /// Source address of the newest authenticated frame.
     endpoint: Option<SocketAddr>,
@@ -233,9 +233,9 @@ fn address_actions(
                 None => log::debug!("dropped a datagram for {identity}: no known address"),
             },
             Action::DeliverPacket(packet) => {
-                let owner = decode_ipv4_header(&packet)
+                let owner = packet::addresses(&packet)
                     .ok()
-                    .and_then(|header| routes.lookup(header.source()));
+                    .and_then(|addresses| routes.lookup(addresses.source));
 
                 if owner == Some(&identity) {
                     actions.push(ServerAction::DeliverPacket(packet));
@@ -302,7 +302,7 @@ impl ServerTunnel {
         for (index, network) in peer.allowed_ips.iter().enumerate() {
             if let Err(duplicate) = self.routes.insert(*network, identity) {
                 for added in &peer.allowed_ips[..index] {
-                    self.routes.remove(added);
+                    self.routes.remove(*added);
                 }
 
                 return Err(PeerError::DuplicateNetwork(duplicate.0));
@@ -334,7 +334,7 @@ impl ServerTunnel {
         };
 
         for network in &peer.allowed_ips {
-            self.routes.remove(network);
+            self.routes.remove(*network);
         }
 
         for id in peer.registered.into_iter().flatten() {
@@ -679,8 +679,8 @@ impl ServerTunnel {
     /// no session.
     pub fn handle_inner_packet(&mut self, packet: &[u8], now: Instant) -> Vec<ServerAction> {
         let mut actions = Vec::new();
-        let destination = match decode_ipv4_header(packet) {
-            Ok(header) => header.destination(),
+        let destination = match packet::addresses(packet) {
+            Ok(addresses) => addresses.destination,
             Err(error) => {
                 log::trace!("dropped outbound inner packet: {error}");
                 return actions;

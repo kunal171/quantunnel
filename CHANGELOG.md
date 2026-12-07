@@ -4,6 +4,28 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.21.0
+
+### Added
+
+- The protocol core carries IPv6 packets. A peer's allowed addresses may be IPv6 networks,
+  and an IPv6 packet is held to the same rule as an IPv4 one: it is accepted only from an
+  address its sender is allowed, and a server sends it only to the peer that owns its
+  destination. Nothing changes on the wire, so both ends still speak protocol version 2.
+- In the library: `net::cidr::{Ipv6Cidr, IpCidr}`, `net::ipv6::decode_ipv6_header`, and
+  `net::packet::addresses`, which reads the addresses of a packet of either version.
+  `RoutingTable` holds networks of both families.
+
+### Changed
+
+- For programs that use the library: `ClientTunnel::new` and `ServerPeer::allowed_ips` take
+  `Vec<IpCidr>` where they took `Vec<Ipv4Cidr>`, and `PeerError::DuplicateNetwork` and
+  `routing::DuplicateNetwork` hold an `IpCidr`. Networks written as text and parsed in place
+  compile unchanged; an `Ipv4Cidr` value converts with `.into()`. `CidrError::HostBitsSet`
+  holds an `IpAddr`, and `CidrError` has two new cases for IPv6 text.
+- Not yet in the `quantunnel` command or the configuration file: the Linux tunnel still
+  carries IPv4 and blocks IPv6. That is the next step.
+
 ## 0.20.0
 
 ### Changed
