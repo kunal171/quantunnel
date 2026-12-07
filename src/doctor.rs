@@ -158,11 +158,27 @@ pub struct ServerFacts {
     /// Whether the server's address translation is installed. `None` when
     /// that could not be asked, as without privileges.
     pub translation: Option<bool>,
+    /// The same for IPv6, when the server's tunnel has an IPv6 address.
+    pub ipv6: Option<Ipv6Facts>,
     /// The firewalls found on the machine.
     pub firewalls: Vec<FirewallFacts>,
     /// Whether the facts were gathered with an administrator's privileges.
     /// Without them firewalls cannot be asked.
     pub privileged: bool,
+}
+
+/// What a server whose tunnel has an IPv6 address needs for passing IPv6
+/// on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ipv6Facts {
+    /// Whether the kernel passes IPv6 packets between interfaces. `None`
+    /// when that could not be read.
+    pub forwarding: Option<bool>,
+    /// Whether the server's IPv6 address translation is installed. `None`
+    /// when that could not be asked, as without privileges.
+    pub translation: Option<bool>,
+    /// Whether the machine itself has IPv6 to the internet.
+    pub public: bool,
 }
 
 /// What `examine` needs to know about the traffic, from the report.
@@ -599,7 +615,7 @@ fn passing_on_findings(facts: &ServerFacts, findings: &mut Vec<Finding>) {
                 "IPv4 forwarding is off, so devices' traffic stops at this machine. The \
                  server turned it on when it started; something has turned it off since.",
             )
-            .with([restart]),
+            .with([restart.clone()]),
         ),
         (_, Some(false)) => findings.push(
             Finding::new(
@@ -608,11 +624,45 @@ fn passing_on_findings(facts: &ServerFacts, findings: &mut Vec<Finding>) {
                  without an address the internet can answer. Something has removed the \
                  server's nftables table since it started.",
             )
-            .with([restart]),
+            .with([restart.clone()]),
         ),
         (Some(true), Some(true)) => findings.push(Finding::new(
             Level::Good,
             "Devices' traffic is passed on to the internet under this machine's address.",
+        )),
+        _ => {}
+    }
+
+    let Some(ipv6) = facts.ipv6 else {
+        return;
+    };
+
+    match (ipv6.forwarding, ipv6.translation) {
+        (Some(false), _) => findings.push(
+            Finding::new(
+                Level::Problem,
+                "IPv6 forwarding is off, so devices' IPv6 traffic stops at this machine. The \
+                 server turned it on when it started; something has turned it off since.",
+            )
+            .with([restart]),
+        ),
+        (_, Some(false)) => findings.push(
+            Finding::new(
+                Level::Problem,
+                "The server's IPv6 address translation is gone, so devices' IPv6 traffic \
+                 leaves without an address the internet can answer. Something has removed \
+                 the server's nftables table since it started.",
+            )
+            .with([restart]),
+        ),
+        (Some(true), Some(true)) if ipv6.public => findings.push(Finding::new(
+            Level::Good,
+            "Devices' IPv6 traffic is passed on too.",
+        )),
+        (Some(true), Some(true)) => findings.push(Finding::new(
+            Level::Note,
+            "This machine has no IPv6 to the internet, so devices reach each other over \
+             IPv6 and nothing beyond. Their IPv4 traffic is not affected.",
         )),
         _ => {}
     }
