@@ -35,7 +35,7 @@ Level 1 is Linux only. Levels 2 and 3 use nothing from the operating system: lev
 | `invite` | Adding a device to a network with one file: create, accept, revoke | reads and writes configuration and key files |
 | `wire` | Datagram header and handshake message codecs | no |
 | `handshake` | Client and server handshake state machines, cookies | no |
-| `net` | Inner IPv4 packets, CIDR networks, allowed-IP routing table | no |
+| `net` | Inner IPv4 and IPv6 packets, CIDR networks of both, allowed-IP routing table | no |
 | `tunnel` | `ClientTunnel` and `ServerTunnel`: complete endpoints as state machines | no |
 | `runtime` | `tokio` event loops, the `PacketDevice` trait, key files, `run` | yes |
 | `platform::linux` | TUN interface, routes, DNS policy, firewall | yes |

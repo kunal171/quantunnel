@@ -24,6 +24,10 @@ control plane can enrol and revoke clients without restarting anything.
 - **Outbound:** a packet from the host is sent to the peer whose `allowed_ips` contains its
   destination, choosing the longest matching prefix.
 
+The networks are `IpCidr` values, IPv4 or IPv6, and one peer may have both:
+`"10.210.0.2/32".parse()?` and `"fd00:210::2/128".parse()?`. The two families share the table
+and never match each other's addresses.
+
 ## Removing a peer
 
 `remove_peer` drops the peer's sessions and any handshake in progress at once. Datagrams it

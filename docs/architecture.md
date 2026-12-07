@@ -41,7 +41,7 @@ src/
   wire/            the datagram header and the handshake messages
   crypto/          identities, KEMs, key schedule, packet protection, replay window
   handshake/       initiator, responder, cookies
-  net/             IPv4 parsing, CIDR networks, allowed-address routing, route plans
+  net/             IPv4 and IPv6 parsing, CIDR networks, allowed-address routing, route plans
   tunnel/          a whole client or server endpoint as a state machine
   config/          what one tunnel process is told to do, as a value or from TOML
   runtime/         the event loop, the complete Linux tunnel, key files, status socket,
@@ -337,7 +337,10 @@ families, with formatting, lints with warnings denied, and the documentation bui
 ## Not done
 
 - A test between two real machines over the internet.
-- Inner IPv6, more than one server per client, more than one network connected at a time.
+- Inner IPv6 in the Linux tunnel: the protocol core carries it (`tunnel` takes `IpCidr`
+  networks of either family), but the configuration, the interface, routes, the kill switch
+  and the server's passing on are IPv4 only.
+- More than one server per client, more than one network connected at a time.
 - Platforms other than Linux; a package repository with updates; the desktop application as
   an `.rpm`.
 - The services on an RPM system with SELinux enforcing have not been run.
