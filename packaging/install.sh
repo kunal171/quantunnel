@@ -70,8 +70,11 @@ install -m 0644 "$HERE/sysusers.d/quantunnel.conf" "$SYSUSERS/quantunnel.conf"
 if ! getent group quantunnel >/dev/null; then
     if command -v systemd-sysusers >/dev/null 2>&1; then
         systemd-sysusers "$SYSUSERS/quantunnel.conf"
-    else
+    elif command -v groupadd >/dev/null 2>&1; then
         groupadd --system quantunnel
+    else
+        # BusyBox, as on Alpine.
+        addgroup -S quantunnel
     fi
 fi
 
@@ -80,7 +83,11 @@ user="${SUDO_USER:-}"
 added=
 if [ -n "$user" ] && [ "$user" != root ] && id "$user" >/dev/null 2>&1; then
     if ! id -nG "$user" | tr ' ' '\n' | grep -qx quantunnel; then
-        usermod -aG quantunnel "$user"
+        if command -v usermod >/dev/null 2>&1; then
+            usermod -aG quantunnel "$user"
+        else
+            addgroup "$user" quantunnel
+        fi
         added=yes
     fi
 fi
