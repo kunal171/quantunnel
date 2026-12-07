@@ -446,10 +446,19 @@ async fn run_client(
 
     let mut routes = match physical_route.as_ref() {
         Some(physical_route) => {
-            let plan = FullTunnelPlan::new(endpoint.ip())?;
+            let ipv6 = client.full_tunnel_ipv6(interface);
+            let mut plan = FullTunnelPlan::new(endpoint.ip())?;
+
+            if ipv6 {
+                plan = plan.with_ipv6();
+            }
+
             let routes = InstalledFullTunnelRoutes::install(&plan, physical_route, name)?;
 
-            log::info!("installed IPv4 full-tunnel routes through {name}");
+            log::info!(
+                "installed {} full-tunnel routes through {name}",
+                if ipv6 { "IPv4 and IPv6" } else { "IPv4" }
+            );
 
             Some(routes)
         }
@@ -471,7 +480,9 @@ async fn run_client(
     // The firewall comes last, when everything it would otherwise block
     // from being set up is in place. The kill switch covers IPv6 itself.
     let mut ipv6_block = if client.block_ipv6 && !client.kill_switch {
-        // A tunnel with an IPv6 address carries IPv6 to its own network.
+        // A tunnel with an IPv6 address carries IPv6: to its own network,
+        // or to everywhere when the full tunnel takes IPv6 too. Either way
+        // none may leave by another interface.
         let block = InstalledIpv6Block::install(interface.address6.map(|_| name))?;
 
         log::info!("blocking IPv6 outside the tunnel");
@@ -664,16 +675,26 @@ async fn run_server(
     // changes nothing else. Removed when this function returns, however it
     // returns.
     let mut nat = if nat {
-        let rules = Nat::new(&interface.name, interface.address.network())?;
+        let mut rules = Nat::new(&interface.name, interface.address.network())?;
+        let mut networks = interface.address.network().to_string();
+
+        if let Some(address6) = interface.address6 {
+            rules = rules.with_ipv6(address6.network());
+            networks = format!("{networks} and {}", address6.network());
+        }
+
         let installed = InstalledNat::install(&rules)?;
 
         log::info!(
-            "passing traffic from {} on to other networks under this host's address{}",
-            interface.address.network(),
-            if installed.enabled_forwarding() {
-                "; IPv4 forwarding turned on"
-            } else {
-                ""
+            "passing traffic from {networks} on to other networks under this host's address{}",
+            match (
+                installed.enabled_forwarding(),
+                installed.enabled_ipv6_forwarding()
+            ) {
+                (true, true) => "; IPv4 and IPv6 forwarding turned on",
+                (true, false) => "; IPv4 forwarding turned on",
+                (false, true) => "; IPv6 forwarding turned on",
+                (false, false) => "",
             }
         );
 

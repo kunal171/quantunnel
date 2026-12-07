@@ -441,6 +441,29 @@ fn full_tunnel_requires_an_ipv4_server() {
 }
 
 #[test]
+fn a_full_tunnel_takes_ipv6_only_with_an_address_and_the_whole_of_ipv6() {
+    let full = |text: String| {
+        let config = parse(&format!("{text}\n[client]\nfull_tunnel = true\n")).unwrap();
+
+        client(&config).full_tunnel_ipv6(&config.interface)
+    };
+
+    assert!(!full(CLIENT.to_owned()));
+    // The server's own address is not everywhere.
+    assert!(!full(dual_stack(
+        CLIENT,
+        "fd00:210::2/64",
+        "fd00:210::1/128"
+    )));
+    assert!(full(dual_stack(CLIENT, "fd00:210::2/64", "::/0")));
+
+    // Without a full tunnel nothing is routed, whatever the server may send.
+    let config = parse(&dual_stack(CLIENT, "fd00:210::2/64", "::/0")).unwrap();
+
+    assert!(!client(&config).full_tunnel_ipv6(&config.interface));
+}
+
+#[test]
 fn a_server_can_be_named_instead_of_addressed() {
     let named = CLIENT.replace("203.0.113.10:51820", "VPN.Example.com:51820");
     let config = parse(&named).unwrap();
