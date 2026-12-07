@@ -41,16 +41,20 @@ Click **Connect** beside a network. The top line shows where things are:
 | It says | Meaning |
 |---|---|
 | **Connecting to office…** | Waiting for the network's server to answer. It keeps trying until you click **Cancel**. |
-| **Connected to office** | Working. The line below shows how much has been sent and received. |
+| **Connected to office** | Working. The line below shows how much has been sent and received. With two networks it reads **Connected to home and office**. |
 | **Reconnecting to office…** | The connection was lost, for example because you changed Wi-Fi, or it stopped and is being started again. It comes back by itself; the line below says what happened. |
 | **Not connected** | Nothing is running. |
 
-Click **Disconnect** to stop. One network can be connected at a time.
+Several networks can be connected at once: click **Connect** beside each. Every network has
+a box of its own, with its own **Disconnect** and its own traffic. The exception is a network
+marked *all traffic*, which must be the only one connected; two networks that use the same
+addresses cannot be connected together either. When the window refuses to connect a network
+it says why, and which network to disconnect first.
 
 **Closing the window does not disconnect, and neither does restarting the computer.** The
-background service keeps the connection and makes it again after a reboot, before anyone logs
-in. If the connection stops for any other reason, the service starts it again for as long as
-it takes. It ends when you click **Disconnect**.
+background service keeps every connection and makes it again after a reboot, before anyone
+logs in. If a connection stops for any other reason, the service starts it again for as long
+as it takes. It ends when you click that network's **Disconnect**.
 
 A network marked *all traffic* sends everything through it while connected. One marked
 *kill switch* also blocks all traffic while it is connecting or reconnecting, so nothing leaves
@@ -68,8 +72,9 @@ you log in, and whenever the window is opened.
 | Grey | Not connected. |
 | Red | Something needs you: the service is not running, you are not allowed to use it yet, or a network could not be connected. Open the window for the reason. |
 
-Its menu says the same in words, and has a line for each network: **Connect to office**,
-**Disconnect from office**, or **Stop connecting to office**. **Open Quantunnel** opens the
+Its menu says the same in words, and has an entry of its own for each network, whatever the
+others are doing: **Connect to office**, **Disconnect from office**, or **Stop connecting to
+office**. **Open Quantunnel** opens the
 window, as does a click on the icon itself; if the window is already open it comes to the
 front.
 

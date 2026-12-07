@@ -4,6 +4,36 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.30.0
+
+### Added
+
+- Several networks connected at once. `quantunnel net connect home` no longer needs `office`
+  to be disconnected first: each connected network gets an interface of its own, is started
+  again by itself if it stops, and all of them come back after a reboot. Two things cannot be
+  combined, and the daemon says which network is in the way: a network that takes all of this
+  device's traffic must be the only one connected, and two networks whose address ranges
+  overlap cannot be connected together.
+- `quantunnel net disconnect <network>` disconnects one network, and
+  `quantunnel net status <network>` shows one.
+- In the desktop application every connected network has its own **Disconnect** and its own
+  traffic, the top line names them all, and the icon's menu has an entry for each.
+- In the daemon's protocol: an optional `network` in `status` and in `disconnect`. Without it
+  `status` describes the first connected network by name.
+- A connected network whose interface name is taken by another connected network gets the
+  first free `qtunN`.
+
+### Changed
+
+- `quantunnel net disconnect` without a name, and `{"command":"disconnect"}`, now disconnect
+  every connected network. The answer names a network only when exactly one was disconnected.
+- For programs that use the library: `daemon::Request::Status` and
+  `daemon::Request::Disconnect` are now struct variants with an optional `network`; write
+  `Request::Status { network: None }` for what `Request::Status` was. `Manager::active` and
+  `Manager::retrying` return `Vec<&str>`, and `Manager::restore` returns `Vec<String>`.
+- The daemon's state file lists networks. A file written by an earlier version is still read,
+  so the network that was connected before an upgrade is connected after it.
+
 ## 0.29.0
 
 ### Added

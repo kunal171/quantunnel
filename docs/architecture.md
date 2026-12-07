@@ -19,7 +19,7 @@ How Quantunnel is put together, and why. The wire protocol has its own document,
                    on a Unix socket, no privileges
                                │
                        quantunnel daemon          holds CAP_NET_ADMIN
-                               │                  one tunnel at a time
+                               │                  one tunnel per connected network
                                ▼
      quantunnel up <file>  ─▶  runtime  ─▶  tunnel  ─▶  handshake, crypto, wire
      (client or server)        tokio,       state        no I/O at all
@@ -235,20 +235,38 @@ the privileges live in a small service, and everything else talks to it.
   server: a running server watches its file. The answer to `invite` carries the only copy of
   the device's private key, in a type that is not printed and is erased when dropped.
 - **`Manager`** does the work and has no socket, so a program can drive it directly and tests
-  give it tunnels that need no privileges. It runs at most one network at a time. Each real
-  tunnel gets a thread and an event loop of its own, so traffic is never held up by a request.
+  give it tunnels that need no privileges. It keeps two maps by network name: the tunnels
+  that are running, and the networks waiting to be started again. Each real tunnel gets a
+  thread and an event loop of its own, so traffic is never held up by a request or by another
+  network.
+- **Which networks may be connected together.** Any that do not get in each other's way, and
+  `connect` checks two things against every network that is running or waiting. A full tunnel
+  must be the only one: it owns the default routes, the DNS policy and the kill switch, and
+  those are host-wide, so a second network beside it would either leak past them or be cut
+  off by them. And two networks whose inner address ranges overlap are not connected
+  together, because a route for the shared addresses can lead into only one of them. The
+  daemon refuses the newcomer with a sentence that names the network in the way, and never
+  disconnects one network to make room for another: which of the two matters more is the
+  person's to say.
+- **Interface names.** Each connected network has an interface of its own. It is the name in
+  its configuration, or the first free `qtunN` when another connected network has that name,
+  which is the usual case because `qtun0` is the default. The file is not rewritten; the name
+  is chosen each time the tunnel is started.
 - **Who may use it.** With a group configured, anyone may connect to the socket and the daemon
   decides per connection: the kernel says which user is at the other end, and root, the
   daemon's own user, and members of the group according to `/etc/passwd` and `/etc/group` *as
   they are at that moment* are admitted. Being added to the group therefore works at once,
   with no new login. It is the user that counts, not the groups a process runs with.
-- **A connection is a wish that lasts.** The network a person connected is recorded in a state
-  file and connected again when the daemon starts, so it survives a reboot. A tunnel that ends
-  by itself is started again after one second, then two, four, and so on up to a minute
-  between attempts, with the network shown as `reconnecting` and the reason. Only
-  `disconnect` ends that, and it also removes a kill switch a failed tunnel left.
-- **The manager has no task of its own.** `attention()` completes when the tunnel has ended or
-  an attempt is due, and `tend()` acts on it. The socket's serve loop selects between the next
+- **A connection is a wish that lasts.** The networks a person connected are one remembered
+  set, recorded in a state file and all connected again when the daemon starts, so they
+  survive a reboot. A state file written by a version that knew one network is still read. A
+  tunnel that ends by itself is started again after one second, then two, four, and so on up
+  to a minute between attempts, with the network shown as `reconnecting` and the reason; each
+  network has its own count and the others carry on. Only `disconnect` ends that, for the
+  network it names or for all of them, and it also removes a kill switch a failed tunnel
+  left. There is at most one, because a kill switch belongs to a full tunnel.
+- **The manager has no task of its own.** `attention()` completes when any tunnel has ended or
+  any attempt is due, and `tend()` acts on it. The socket's serve loop selects between the next
   connection and `attention()`, so the daemon wakes only when there is something to do.
 
 ## The desktop application
@@ -371,7 +389,7 @@ families, with formatting, lints with warnings denied, and the documentation bui
 - A test between two real machines over the internet.
 - `server open-firewall` with saved `iptables` rules opens IPv4 only; `ip6tables` rules that
   reject forwarded packets are the administrator's to open.
-- More than one server per client, more than one network connected at a time.
+- More than one server per client. A full tunnel connected beside another network.
 - Platforms other than Linux; a package repository with updates.
 - The application's `.rpm` has been installed in containers only: its window and its icon
   have not been looked at on a Fedora desktop.

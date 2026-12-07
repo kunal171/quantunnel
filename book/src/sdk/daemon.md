@@ -25,9 +25,11 @@ $ echo '{"command":"networks"}' | nc -U /run/quantunnel-daemon/control.sock
 | Request | Answer |
 |---|---|
 | `{"command":"networks"}` | `{"result":"networks","networks":[…]}` |
-| `{"command":"status"}` | `{"result":"status","network":{…},"report":{…}}`; both members are absent when idle |
+| `{"command":"status"}` | `{"result":"status","network":{…},"report":{…}}` for the first connected network by name; both members are absent when idle |
+| `{"command":"status","network":"office"}` | The same for that network |
 | `{"command":"connect","network":"office"}` | `{"result":"done","network":"office"}` |
-| `{"command":"disconnect"}` | `{"result":"done","network":"office"}`, or `{"result":"done"}` if nothing was connected |
+| `{"command":"disconnect","network":"office"}` | `{"result":"done","network":"office"}` |
+| `{"command":"disconnect"}` | Disconnects every connected network: `{"result":"done","network":"office"}` if that was exactly one, `{"result":"done"}` otherwise |
 | `{"command":"join","invite":"<text of an invite file>"}` | `{"result":"done","network":"office"}` |
 | `{"command":"leave","network":"office"}` | `{"result":"done","network":"office"}` |
 | `{"command":"servers"}` | `{"result":"servers","servers":[…]}` |
@@ -56,6 +58,23 @@ A network is:
 `report` in a status answer is the tunnel's own
 [status report](../guide/status.md): the peer's state, its traffic counters, and how long ago
 it was heard from.
+
+### Several networks at once
+
+Any number of networks can be connected together, and `networks` gives the state of each. A
+`connect` is refused, with the other networks left as they were, in two cases:
+
+- one of the two networks is a full tunnel. A network that takes all of the device's traffic
+  must be the only one connected;
+- the two use overlapping address ranges inside.
+
+The refusal is an `error` whose message names the network in the way, such as
+`office is connected and uses 10.210.0.0/24 too; disconnect it before connecting home`.
+
+Each connected network has an interface of its own: the name in its configuration, or the
+first free `qtunN` when another connected network already has that name. Since `name` is
+`qtun0` unless a configuration says otherwise, expect the second network on `qtun1`; the
+`interface` member of its status report says which it got.
 
 ### Servers and their devices
 
@@ -107,8 +126,14 @@ Things to rely on:
   `networks` or `status` to follow it from `connecting` to `connected`; once a second is
   plenty. A tunnel that cannot start at all, for example because a key file is missing, fails
   the `connect` itself with the reason.
-- `connect` to the network that is already connected succeeds, and so does `disconnect` when
+- `connect` to a network that is already connected succeeds, and so does `disconnect` when
   nothing is connected, so a retry is always safe.
+- `connect` never disconnects anything. A network that cannot be connected beside the ones
+  that are is refused, and it is for the person to disconnect one.
+- `disconnect` without `network` disconnects everything. A client written when one network
+  was the most there could be still does what it meant.
+- `status` without `network` describes one network, the first connected one by name. To show
+  all of them, ask for `networks` and then for `status` with each name.
 - `invite` with a name the server already has is refused, and `revoke` of a name it does not
   have is too, so neither can be repeated blindly; ask for `servers` to see what is there.
 - A client has two seconds to send its request, and a request line may be at most 64 KiB.
@@ -144,18 +169,25 @@ without privileges, and how you would start tunnels on your own device and socke
 {{#include ../../../examples/daemon_control.rs:launcher}}
 ```
 
-Call `Manager::shutdown` before your process exits. It stops the connected tunnel and waits
-until its routes and firewall rules are gone.
+Call `Manager::shutdown` before your process exits. It stops every connected tunnel and waits
+until their routes and firewall rules are gone.
 
-`Manager::remembering(path)` makes a manager record the connected network in a file, and
-`Manager::restore` connects it again after a restart. A `Request::Disconnect` forgets it;
-`Manager::shutdown` does not, which is the difference between the person's wish and a reboot.
+`Manager::active` returns the names of the networks that are connected or connecting, and
+`Manager::retrying` those whose tunnel ended by itself and is waiting to be started again;
+both are a `Vec<&str>` with every such network in it.
+
+`Manager::remembering(path)` makes a manager record the connected networks in a file, and
+`Manager::restore` connects all of them again after a restart and returns their names. A
+`Request::Disconnect` forgets the network it disconnects, or all of them without a name;
+`Manager::shutdown` forgets none, which is the difference between the person's wish and a
+reboot.
 
 ### Staying connected
 
 A network that was connected stays wanted until a `Request::Disconnect`. When its tunnel ends
 by itself, the manager starts it again: after one second, then two, four, and so on up to a
-minute, starting over once a tunnel has held for a minute. `Manager::with_retry_pauses(first,
+minute, starting over once a tunnel has held for a minute. Each network has its own count, and
+the others are not touched. `Manager::with_retry_pauses(first,
 longest)` changes the two numbers.
 
 The manager has no task of its own, so something has to give it the chance.
@@ -164,17 +196,19 @@ beside your own work:
 
 ```rust,ignore
 loop {
-    manager.attention().await; // the tunnel ended, or it is time to try again
+    manager.attention().await; // a tunnel ended, or it is time to try one again
     manager.tend().await;      // notice it, or start it
 }
 ```
 
 `attention` can be dropped at any point, so it fits in a `select!` with whatever else you
-wait for. `Manager::retrying` names the network that is waiting for its next attempt; in the
-list it is `reconnecting`, with the reason in `error`.
+wait for, and it wakes for any of the networks. `Manager::retrying` names the networks that
+are waiting for their next attempt; in the list each is `reconnecting`, with the reason in
+`error`.
 
 A tunnel with a kill switch leaves it in place when it ends with an error. That is what keeps
-the device closed between attempts. `Manager::with_release` gives the manager the function
+the device closed between attempts. A kill switch belongs to a full tunnel, which is always
+the only network connected, so there is never more than one to remove. `Manager::with_release` gives the manager the function
 that removes it, which it calls once the network is no longer wanted: on disconnect, when a
 connection that was asked for could not start, and when the network has been removed.
 `Manager::linux` sets it up.
