@@ -175,3 +175,22 @@ allowed_ips = ["10.210.0.0/24"]
 `quantunnel id <public-key-file>` prints a key's identity ID on either machine, so two people
 can read it to each other and know the key arrived unchanged. Every key is described in the
 [Configuration reference](configuration.md).
+
+## Generate the key on the device
+
+Use this flow when the device should generate its own private key.
+
+1. On the device, run `quantunnel keygen laptop.key laptop.pub`. Keep `laptop.key` on the device
+   and send only `laptop.pub` to the server administrator. Verify the identity shown by
+   `quantunnel id laptop.pub` with the administrator before they enroll it.
+2. On the server, run
+   `sudo quantunnel invite office laptop --public-key laptop.pub --output laptop.enroll`
+   and send `laptop.enroll` back. The file carries public keys and settings only. Send it through
+   a channel that lets the device verify it came from the server administrator.
+3. On the device, run `sudo quantunnel join laptop.enroll --private-key laptop.key`.
+   Joining checks that the key matches, then installs a protected copy under the network's name.
+   Use `quantunnel net connect office` if the daemon is running, or run
+   `sudo quantunnel up /etc/quantunnel/office.toml`.
+
+The direct `join` command handles this enrollment format. Existing invites written without
+`--public-key` still work with the desktop application and `quantunnel net join`.

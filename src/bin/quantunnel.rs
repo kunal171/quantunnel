@@ -15,10 +15,10 @@ use quantunnel::config::{Config, Expiry, RoleConfig};
 use quantunnel::crypto::identity::PrivateIdentity;
 use quantunnel::daemon::{self, NetworkInfo, NetworkState, Request, Response, ServerInfo};
 use quantunnel::doctor::{self, EndpointFacts, FirewallFacts, Ipv6Facts, ServerFacts, Service};
-use quantunnel::invite::{self, Invite, InviteOptions};
+use quantunnel::invite::{self, Enrollment, Invite, InviteOptions};
 use quantunnel::net::server_address::ServerAddress;
 use quantunnel::platform::linux::firewall::{NAT_TABLE, remove_kill_switch};
-use quantunnel::runtime::key_files::{load_public_identity, write_identity};
+use quantunnel::runtime::key_files::{load_private_identity, load_public_identity, write_identity};
 use quantunnel::runtime::{self, RunError, StatusReport, shutdown};
 use quantunnel::setup::{self, HostFirewall, ServerSetup};
 
@@ -162,14 +162,20 @@ enum Command {
         /// file's name by default.
         #[arg(long, value_name = "NAME")]
         network: Option<String>,
+        /// Enroll a public key generated on the device.
+        #[arg(long, value_name = "FILE")]
+        public_key: Option<PathBuf>,
         /// Where to write the invite; <name>.invite by default.
         #[arg(long, short, value_name = "FILE")]
         output: Option<PathBuf>,
     },
     /// On a device: turn an invite into a configuration and keys.
     Join {
-        /// The invite file written by `quantunnel invite`.
+        /// The invite or enrollment file written by `quantunnel invite`.
         invite: PathBuf,
+        /// The private key kept on this device, for a public enrollment.
+        #[arg(long, value_name = "FILE")]
+        private_key: Option<PathBuf>,
         /// Where to write the configuration and keys.
         #[arg(long, value_name = "DIRECTORY", default_value = "/etc/quantunnel")]
         dir: PathBuf,
@@ -512,6 +518,7 @@ fn invite(
     name: &str,
     options: &InviteOptions,
     output: Option<&Path>,
+    public_key: Option<&Path>,
 ) -> Result<(), RunError> {
     let output = match output {
         Some(output) => output.to_owned(),
@@ -524,32 +531,50 @@ fn invite(
         return Err(format!("{} already exists", output.display()).into());
     }
 
-    let invite = invite::create(config, name, options)?;
-
-    if let Err(error) = invite.save(&output) {
-        // Without its invite the device could never connect.
+    let (saved, address, address6, identity) = if let Some(key) = public_key {
+        let enrollment =
+            invite::create_enrollment(config, name, options, load_public_identity(key)?)?;
+        (
+            enrollment.save(&output),
+            enrollment.address,
+            enrollment.address6,
+            enrollment.identity.id(),
+        )
+    } else {
+        let invite = invite::create(config, name, options)?;
+        (
+            invite.save(&output),
+            invite.address,
+            invite.address6,
+            invite.identity.public().id(),
+        )
+    };
+    if let Err(error) = saved {
         let _ = invite::revoke(config, name);
-
         return Err(error.into());
     }
 
     println!("added      {name} to {}", config.display());
-    println!("address    {}", invite.address);
+    println!("address    {address}");
 
-    if let Some(address6) = invite.address6 {
+    if let Some(address6) = address6 {
         println!("IPv6       {address6}");
     }
 
-    println!("identity   {}", invite.identity.public().id());
+    println!("identity   {identity}");
 
     if let Some(expiry) = options.expires {
         println!("expires    {expiry}; the server stops serving it then");
     }
 
-    println!(
-        "invite     {} (contains a private key: treat it like a password)",
-        output.display()
-    );
+    if public_key.is_some() {
+        println!("enrollment {} (public settings and keys)", output.display());
+    } else {
+        println!(
+            "invite     {} (contains a private key: treat it like a password)",
+            output.display()
+        );
+    }
     println!();
 
     match reload_service(config) {
@@ -570,11 +595,18 @@ fn invite(
         "1. Send {} to the device over a channel you trust.",
         output.display()
     );
-    println!(
-        "2. On the device: open Quantunnel and choose the file, or run\n   quantunnel net join {}",
-        output.display()
-    );
-    println!("3. Delete the invite file on both sides.");
+    if public_key.is_some() {
+        println!(
+            "2. On the device, verify the server identity and run:\n   sudo quantunnel join {} --private-key <local-private-key>",
+            output.display()
+        );
+    } else {
+        println!(
+            "2. On the device: open Quantunnel and choose the file, or run\n   quantunnel net join {}",
+            output.display()
+        );
+        println!("3. Delete the invite file on both sides.");
+    }
 
     Ok(())
 }
@@ -1238,8 +1270,11 @@ fn server_doctor(given: &Path) -> Result<(), RunError> {
     Ok(())
 }
 
-fn join(path: &Path, directory: &Path) -> Result<(), RunError> {
-    let invite = Invite::load(path)?;
+fn join(path: &Path, directory: &Path, private_key: Option<&Path>) -> Result<(), RunError> {
+    let invite = match private_key {
+        Some(key) => Enrollment::load(path)?.bind(load_private_identity(key)?)?,
+        None => Invite::load(path)?,
+    };
     let files = invite::accept(&invite, directory)?;
     let network = &invite.network;
 
@@ -1262,10 +1297,12 @@ fn join(path: &Path, directory: &Path) -> Result<(), RunError> {
         println!("Or as a service:     sudo systemctl enable --now quantunnel@{network}");
     }
 
-    println!(
-        "Then delete {}; it contains this device's private key.",
-        path.display()
-    );
+    if private_key.is_none() {
+        println!(
+            "Then delete {}; it contains this device's private key.",
+            path.display()
+        );
+    }
 
     Ok(())
 }
@@ -1800,6 +1837,7 @@ fn execute(cli: &Cli) -> Result<(), RunError> {
             expires,
             network,
             output,
+            public_key,
         } => invite(
             &server_config(config),
             name,
@@ -1812,8 +1850,13 @@ fn execute(cli: &Cli) -> Result<(), RunError> {
                 expires: expires.map(|lifetime| Expiry::after(SystemTime::now(), lifetime)),
             },
             output.as_deref(),
+            public_key.as_deref(),
         ),
-        Command::Join { invite, dir } => join(invite, dir),
+        Command::Join {
+            invite,
+            dir,
+            private_key,
+        } => join(invite, dir, private_key.as_deref()),
         Command::Revoke { config, name } => revoke(&server_config(config), name),
         Command::Server {
             action:
