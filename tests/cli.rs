@@ -1328,3 +1328,58 @@ fn connecting_without_privileges_fails_with_the_reason_and_is_remembered() {
     assert_eq!(daemon.succeed(&["status"]).trim(), "not connected");
     assert!(daemon.stop());
 }
+
+#[test]
+fn device_generated_key_stays_on_the_device() {
+    let directory = TempDir::new();
+    let server = empty_server(&directory);
+    let enrollment = directory.file("laptop.enroll");
+    let private = directory.file("laptop.key");
+    let public = directory.file("laptop.pub");
+    let wrong = directory.file("wrong.key");
+    let device = directory.file("device");
+
+    succeed(&["keygen", text(&private), text(&public)]);
+    succeed(&["keygen", text(&wrong), text(&directory.file("wrong.pub"))]);
+    succeed(&[
+        "invite",
+        text(&server),
+        "laptop",
+        "--endpoint",
+        "203.0.113.10:51820",
+        "--public-key",
+        text(&public),
+        "--output",
+        text(&enrollment),
+    ]);
+    let document = fs::read_to_string(&enrollment).unwrap();
+    assert!(document.contains("device_public_key = "));
+    assert!(!document.lines().any(|line| line.starts_with("private_key")));
+
+    let error = fail(&[
+        "join",
+        text(&enrollment),
+        "--private-key",
+        text(&wrong),
+        "--dir",
+        text(&device),
+    ]);
+    assert!(error.contains("does not match this enrollment"), "{error}");
+    assert!(!device.exists());
+
+    succeed(&[
+        "join",
+        text(&enrollment),
+        "--private-key",
+        text(&private),
+        "--dir",
+        text(&device),
+    ]);
+    let id = succeed(&["id", text(&public)]);
+    assert!(succeed(&["check", text(&server)]).contains(id.trim()));
+    assert!(succeed(&["check", text(&device.join("office.toml"))]).contains(id.trim()));
+    assert_eq!(
+        fs::read(&private).unwrap(),
+        fs::read(device.join("office.key")).unwrap()
+    );
+}

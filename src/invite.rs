@@ -19,9 +19,8 @@
 //! An invite contains the device's private identity, so **whoever holds the
 //! file can connect as that device**, and whoever created it has seen the
 //! key. Treat it like a password: send it over a channel you trust, and
-//! delete it once it has been used. A device that must hold a key nobody
-//! else has ever seen should create its own with `quantunnel keygen` and be
-//! added to the server by hand.
+//! delete it once it has been used. For a key generated on the device, use
+//! [`Enrollment`](crate::invite::Enrollment) to exchange only the public identities and configuration.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -36,9 +35,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::config::{
     ClientConfig, Config, ConfigError, Expiry, InterfaceConfig, RemoteServer, RoleConfig,
 };
-use crate::crypto::identity::{
-    PRIVATE_IDENTITY_LENGTH, PUBLIC_IDENTITY_LENGTH, PrivateIdentity, PublicIdentity,
-};
+use crate::crypto::identity::{PRIVATE_IDENTITY_LENGTH, PrivateIdentity, PublicIdentity};
 use crate::net::cidr::{IpCidr, Ipv4Cidr, Ipv4Interface, Ipv6Cidr, Ipv6Interface};
 use crate::net::server_address::ServerAddress;
 use crate::runtime::key_files::{
@@ -55,6 +52,9 @@ pub const INVITE_VERSION: u32 = 2;
 
 /// The invite format that carries IPv4 only, which every version reads.
 pub const IPV4_INVITE_VERSION: u32 = 1;
+
+/// File format for enrollment using a device-generated key.
+pub const ENROLLMENT_VERSION: u32 = 3;
 
 /// Directory, beside a server's configuration, that holds the public keys of
 /// invited devices.
@@ -159,7 +159,7 @@ pub struct InviteOptions {
 }
 
 /// Everything one device needs to join a network.
-pub struct Invite {
+pub struct Invite<I = PrivateIdentity> {
     /// The network's name on the device.
     pub network: String,
     /// The device's name on the server.
@@ -181,8 +181,19 @@ pub struct Invite {
     pub kill_switch: bool,
     /// The server's public identity, which the device pins.
     pub server: PublicIdentity,
-    /// The device's private identity.
-    pub identity: PrivateIdentity,
+    /// The device identity carried in the file.
+    pub identity: I,
+}
+
+/// Client settings and public identities for a key generated on the device.
+pub struct Enrollment(Invite<PublicIdentity>);
+
+impl std::ops::Deref for Enrollment {
+    type Target = Invite<PublicIdentity>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 #[derive(Deserialize)]
@@ -203,7 +214,8 @@ struct RawInvite {
     #[serde(default)]
     kill_switch: bool,
     server_public_key: String,
-    private_key: String,
+    private_key: Option<String>,
+    device_public_key: Option<String>,
 }
 
 impl Drop for RawInvite {
@@ -263,10 +275,10 @@ fn quoted_list<T: fmt::Display>(items: &[T]) -> String {
         .join(", ")
 }
 
-impl Invite {
-    /// The format this invite is written in: [`IPV4_INVITE_VERSION`] unless
+impl<I> Invite<I> {
+    /// The legacy invite format this invite is written in: [`IPV4_INVITE_VERSION`] unless
     /// it carries anything of IPv6.
-    pub fn version(&self) -> u32 {
+    fn legacy_version(&self) -> u32 {
         let ipv6 = self.address6.is_some()
             || self
                 .allowed_ips
@@ -280,12 +292,13 @@ impl Invite {
         }
     }
 
-    /// The invite as the text of an invite file.
-    ///
-    /// The text contains the device's private identity. It erases itself
-    /// when dropped; whatever it is written to does not.
-    pub fn to_text(&self) -> Zeroizing<String> {
-        let private = Zeroizing::new(hex(&*self.identity.to_bytes()));
+    fn render(
+        &self,
+        version: u32,
+        instructions: &str,
+        key_name: &str,
+        key: &str,
+    ) -> Zeroizing<String> {
         let address6 = self
             .address6
             .map(|address6| format!("address6 = \"{address6}\"\n"))
@@ -294,10 +307,7 @@ impl Invite {
         Zeroizing::new(format!(
             "# Quantunnel invite for \"{name}\" to join \"{network}\".\n\
              #\n\
-             # This file contains a private key: whoever has it can connect as this device.\n\
-             # Send it over a channel you trust and delete it once it has been used.\n\
-             #\n\
-             # On the device:  sudo quantunnel join <this file>\n\
+             {instructions}\n\
              \n\
              version = {version}\n\
              network = \"{network}\"\n\
@@ -309,8 +319,7 @@ impl Invite {
              dns = [{dns}]\n\
              kill_switch = {kill_switch}\n\
              server_public_key = \"{server}\"\n\
-             private_key = \"{private}\"\n",
-            version = self.version(),
+             {key_name} = \"{key}\"\n",
             name = self.name,
             network = self.network,
             address = self.address,
@@ -320,93 +329,23 @@ impl Invite {
             dns = quoted_list(&self.dns),
             kill_switch = self.kill_switch,
             server = hex(&self.server.to_bytes()),
-            private = private.as_str(),
         ))
     }
 
-    /// Reads an invite from the text of an invite file.
-    pub fn from_text(text: &str) -> Result<Self, InviteError> {
-        let mut raw: RawInvite = toml::from_str(text)
-            .map_err(|error| InviteError::Format(error.message().to_owned()))?;
-
-        if !(IPV4_INVITE_VERSION..=INVITE_VERSION).contains(&raw.version) {
-            return Err(InviteError::Format(format!(
-                "it is version {}, and this program reads up to version {INVITE_VERSION}; \
-                 update Quantunnel on this device",
-                raw.version
-            )));
+    fn with_identity<T>(self, identity: T) -> Invite<T> {
+        Invite {
+            network: self.network,
+            name: self.name,
+            address: self.address,
+            address6: self.address6,
+            endpoint: self.endpoint,
+            allowed_ips: self.allowed_ips,
+            full_tunnel: self.full_tunnel,
+            dns: self.dns,
+            kill_switch: self.kill_switch,
+            server: self.server,
+            identity,
         }
-
-        validate_name("network", &raw.network).map_err(format_error)?;
-        validate_name("name", &raw.name).map_err(format_error)?;
-
-        let server_bytes: [u8; PUBLIC_IDENTITY_LENGTH] =
-            unhex("server_public_key", &raw.server_public_key)?;
-        let server = PublicIdentity::from_bytes(&server_bytes)
-            .map_err(|error| InviteError::Format(format!("server_public_key: {error}")))?;
-        let mut private_bytes: Zeroizing<[u8; PRIVATE_IDENTITY_LENGTH]> =
-            Zeroizing::new(unhex("private_key", &raw.private_key)?);
-
-        let address6 = raw
-            .address6
-            .as_deref()
-            .map(|text| parse_field("address6", text))
-            .transpose()?;
-        let allowed_ips: Vec<IpCidr> = raw
-            .allowed_ips
-            .iter()
-            .map(|text| parse_field("allowed_ips", text))
-            .collect::<Result<_, _>>()?;
-        let invite = Self {
-            address: parse_field("address", &raw.address)?,
-            address6,
-            endpoint: parse_field("endpoint", &raw.endpoint)?,
-            allowed_ips,
-            dns: raw
-                .dns
-                .iter()
-                .map(|text| parse_field("dns", text))
-                .collect::<Result<_, _>>()?,
-            network: std::mem::take(&mut raw.network),
-            name: std::mem::take(&mut raw.name),
-            full_tunnel: raw.full_tunnel,
-            kill_switch: raw.kill_switch,
-            server,
-            identity: PrivateIdentity::from_bytes(&mut private_bytes),
-        };
-
-        // What a version 1 reader would refuse must not be called version 1.
-        if raw.version < invite.version() {
-            return Err(InviteError::Format(format!(
-                "it says version {} and carries IPv6, which is version {INVITE_VERSION}",
-                raw.version
-            )));
-        }
-
-        Ok(invite)
-    }
-
-    /// Reads an invite file.
-    pub fn load(path: &Path) -> Result<Self, InviteError> {
-        let text = Zeroizing::new(fs::read_to_string(path).map_err(io_error(path))?);
-
-        Self::from_text(&text)
-    }
-
-    /// Writes the invite to a new file that only its owner can read.
-    ///
-    /// Fails if the file exists.
-    pub fn save(&self, path: &Path) -> Result<(), InviteError> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(io_error(path))?;
-
-        file.write_all(self.to_text().as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(io_error(path))
     }
 
     /// The client configuration this invite describes, with its key files
@@ -441,6 +380,174 @@ impl Invite {
                 allow_lan: false,
             }),
         }
+    }
+}
+
+impl RawInvite {
+    fn parse(text: &str) -> Result<Self, InviteError> {
+        toml::from_str(text).map_err(|error| InviteError::Format(error.message().to_owned()))
+    }
+
+    fn settings(mut self) -> Result<Invite<()>, InviteError> {
+        validate_name("network", &self.network).map_err(format_error)?;
+        validate_name("name", &self.name).map_err(format_error)?;
+        let invite = Invite {
+            address: parse_field("address", &self.address)?,
+            address6: self
+                .address6
+                .as_deref()
+                .map(|text| parse_field("address6", text))
+                .transpose()?,
+            endpoint: parse_field("endpoint", &self.endpoint)?,
+            allowed_ips: self
+                .allowed_ips
+                .iter()
+                .map(|text| parse_field("allowed_ips", text))
+                .collect::<Result<_, _>>()?,
+            dns: self
+                .dns
+                .iter()
+                .map(|text| parse_field("dns", text))
+                .collect::<Result<_, _>>()?,
+            network: std::mem::take(&mut self.network),
+            name: std::mem::take(&mut self.name),
+            full_tunnel: self.full_tunnel,
+            kill_switch: self.kill_switch,
+            server: decode_public_key("server_public_key", &self.server_public_key)?,
+            identity: (),
+        };
+        if self.version < invite.legacy_version() {
+            return Err(InviteError::Format(format!(
+                "it says version {} and carries IPv6, which is version {INVITE_VERSION}",
+                self.version
+            )));
+        }
+        Ok(invite)
+    }
+}
+
+fn decode_public_key(field: &str, value: &str) -> Result<PublicIdentity, InviteError> {
+    PublicIdentity::from_bytes(&unhex(field, value)?)
+        .map_err(|error| InviteError::Format(format!("{field}: {error}")))
+}
+
+fn save_text(path: &Path, text: &str) -> Result<(), InviteError> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(io_error(path))?;
+    let result = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all());
+    if let Err(error) = result {
+        let _ = fs::remove_file(path);
+        return Err(io_error(path)(error));
+    }
+    Ok(())
+}
+
+impl Invite {
+    /// The legacy invite format, version 1 for IPv4 or version 2 for IPv6.
+    pub fn version(&self) -> u32 {
+        self.legacy_version()
+    }
+
+    /// Serializes a legacy invite. The text contains the private key and is
+    /// erased on drop.
+    pub fn to_text(&self) -> Zeroizing<String> {
+        let private = Zeroizing::new(hex(&*self.identity.to_bytes()));
+        self.render(
+            self.version(),
+            "# This file contains a private key: treat it like a password.\n# On the device: sudo quantunnel join <this file>",
+            "private_key",
+            &private,
+        )
+    }
+
+    /// Reads a legacy invite containing the device's private key.
+    pub fn from_text(text: &str) -> Result<Self, InviteError> {
+        let raw = RawInvite::parse(text)?;
+        if !(IPV4_INVITE_VERSION..=INVITE_VERSION).contains(&raw.version) {
+            return Err(InviteError::Format(format!(
+                "it is version {}; a legacy invite must be version 1 or 2. For enrollment with a device-generated key use join --private-key",
+                raw.version
+            )));
+        }
+        if raw.device_public_key.is_some() {
+            return Err(InviteError::Format(
+                "a legacy invite cannot carry device_public_key".into(),
+            ));
+        }
+        let private = raw
+            .private_key
+            .as_deref()
+            .ok_or_else(|| InviteError::Format("missing private_key".into()))?;
+        let mut key = Zeroizing::new(unhex::<PRIVATE_IDENTITY_LENGTH>("private_key", private)?);
+        Ok(raw
+            .settings()?
+            .with_identity(PrivateIdentity::from_bytes(&mut key)))
+    }
+
+    /// Reads an invite file.
+    pub fn load(path: &Path) -> Result<Self, InviteError> {
+        let text = Zeroizing::new(fs::read_to_string(path).map_err(io_error(path))?);
+        Self::from_text(&text)
+    }
+
+    /// Saves a legacy invite as a new owner-only file.
+    pub fn save(&self, path: &Path) -> Result<(), InviteError> {
+        save_text(path, &self.to_text())
+    }
+}
+
+impl Enrollment {
+    /// Serializes the public enrollment file.
+    pub fn to_text(&self) -> Zeroizing<String> {
+        self.render(
+            ENROLLMENT_VERSION,
+            "# Verify the server identity before joining.\n# On the device: sudo quantunnel join <this file> --private-key <local key>",
+            "device_public_key",
+            &hex(&self.identity.to_bytes()),
+        )
+    }
+
+    /// Reads enrollment settings for a device-generated key.
+    pub fn from_text(text: &str) -> Result<Self, InviteError> {
+        let raw = RawInvite::parse(text)?;
+        if raw.version != ENROLLMENT_VERSION || raw.private_key.is_some() {
+            return Err(InviteError::Format(
+                "expected a version 3 enrollment without a private key".into(),
+            ));
+        }
+        let public = raw
+            .device_public_key
+            .as_deref()
+            .ok_or_else(|| InviteError::Format("missing device_public_key".into()))?;
+        let identity = decode_public_key("device_public_key", public)?;
+        Ok(Self(raw.settings()?.with_identity(identity)))
+    }
+
+    /// Reads the public enrollment file.
+    pub fn load(path: &Path) -> Result<Self, InviteError> {
+        let text = Zeroizing::new(fs::read_to_string(path).map_err(io_error(path))?);
+        Self::from_text(&text)
+    }
+
+    /// Saves the enrollment as a new file.
+    pub fn save(&self, path: &Path) -> Result<(), InviteError> {
+        save_text(path, &self.to_text())
+    }
+
+    /// Pairs the settings with the matching private key on the device.
+    pub fn bind(self, identity: PrivateIdentity) -> Result<Invite, InviteError> {
+        if identity.public() != &self.identity {
+            return Err(refused(
+                "the local private key does not match this enrollment",
+            ));
+        }
+        Ok(self.0.with_identity(identity))
     }
 }
 
@@ -592,6 +699,18 @@ pub fn create(
     name: &str,
     options: &InviteOptions,
 ) -> Result<Invite, InviteError> {
+    let identity = PrivateIdentity::generate().map_err(InviteError::Random)?;
+    let settings = create_enrollment(config_path, name, options, identity.public().clone())?;
+    Ok(settings.0.with_identity(identity))
+}
+
+/// Enrolls a device using the public half of a key generated on that device.
+pub fn create_enrollment(
+    config_path: &Path,
+    name: &str,
+    options: &InviteOptions,
+    identity: PublicIdentity,
+) -> Result<Enrollment, InviteError> {
     validate_name("device name", name)?;
 
     let (config, original) = load_server(config_path)?;
@@ -698,8 +817,20 @@ pub fn create(
         dns: options.dns.clone(),
         kill_switch: options.kill_switch,
         server: server_identity.public().clone(),
-        identity: PrivateIdentity::generate().map_err(InviteError::Random)?,
+        identity,
     };
+
+    if invite.server == invite.identity {
+        return Err(refused("the server cannot be enrolled as its own peer"));
+    }
+    for peer in &server.peers {
+        if load_public_identity(&peer.public_key)? == invite.identity {
+            return Err(refused(format!(
+                "{} already uses this public key",
+                peer.name
+            )));
+        }
+    }
 
     // The device's side must be a configuration it can actually run.
     invite.client_config(Path::new("")).validate()?;
@@ -709,7 +840,7 @@ pub fn create(
     let public_key = peers_directory.join(format!("{name}.pub"));
 
     fs::create_dir_all(&peers_directory).map_err(io_error(&peers_directory))?;
-    write_public_identity(invite.identity.public(), &public_key)?;
+    write_public_identity(&invite.identity, &public_key)?;
 
     let separator = if original.is_empty() || original.ends_with("\n\n") {
         ""
@@ -745,7 +876,7 @@ pub fn create(
         return Err(error);
     }
 
-    Ok(invite)
+    Ok(Enrollment(invite))
 }
 
 /// Splits configuration text into the part before the first table that
@@ -916,6 +1047,8 @@ impl JoinedFiles {
 /// If a step fails, the files already written are removed. The returned
 /// configuration has been loaded and checked together with its keys.
 pub fn accept(invite: &Invite, directory: &Path) -> Result<JoinedFiles, InviteError> {
+    validate_name("network", &invite.network)?;
+    validate_name("device", &invite.name)?;
     let files = JoinedFiles::new(directory, &invite.network);
 
     invite.client_config(directory).validate()?;

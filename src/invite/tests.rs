@@ -825,3 +825,36 @@ fn a_device_invited_for_a_limited_time_carries_the_limit_in_the_server_s_file() 
     assert!(!text.contains("expires"), "{text}");
     assert_eq!(peer_names(&config), ["laptop"]);
 }
+
+#[test]
+fn public_enrollment_requires_the_original_device_key() {
+    use super::{Enrollment, create_enrollment};
+
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+    let device = PrivateIdentity::generate().unwrap();
+    let public = device.public().clone();
+    let enrollment = create_enrollment(&config, "laptop", &endpoint(), public.clone()).unwrap();
+    let text = enrollment.to_text();
+
+    assert!(!text.lines().any(|line| line.starts_with("private_key")));
+    assert!(Invite::from_text(&text).is_err());
+    assert!(
+        Enrollment::from_text(&text)
+            .unwrap()
+            .bind(PrivateIdentity::generate().unwrap())
+            .is_err()
+    );
+    assert_eq!(
+        load_public_identity(&config.parent().unwrap().join("peers/laptop.pub")).unwrap(),
+        public,
+    );
+    assert!(create_enrollment(&config, "duplicate", &endpoint(), public.clone()).is_err());
+    let bound = Enrollment::from_text(&text).unwrap().bind(device).unwrap();
+    let client = TempDir::new();
+    let files = accept(&bound, &client.0).unwrap();
+    assert_eq!(
+        load_private_identity(&files.private_key).unwrap().public(),
+        &public
+    );
+}
