@@ -20,7 +20,7 @@
 //! file can connect as that device**, and whoever created it has seen the
 //! key. Treat it like a password: send it over a channel you trust, and
 //! delete it once it has been used. For a key generated on the device, use
-//! [`Enrollment`] to exchange only the public identities and configuration.
+//! [`Enrollment`](crate::invite::Enrollment) to exchange only the public identities and configuration.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
