@@ -225,6 +225,10 @@ pass "both configurations pass quantunnel check"
 reaches "IPv4 to the server's outer address works before the tunnel" "$SERVER_OUTER"
 reaches "IPv6 to the server's outer address works before the tunnel" "$SERVER_OUTER6"
 
+# The server already has an administrator-supplied host route. Connecting
+# and disconnecting must leave it intact.
+client ip -4 route add "$SERVER_OUTER/32" dev qtun-veth-c proto static
+
 nsenter --net="/run/netns/$SERVER_NS" "$BINARY" up "$WORK/server.toml" \
     >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
@@ -318,6 +322,9 @@ reaches "IPv4 works again after a clean stop" "$SERVER_OUTER"
 reaches "IPv6 works again after a clean stop" "$SERVER_OUTER6"
 client ip route show | grep -q "0.0.0.0/1" && fail "a clean stop left full-tunnel routes behind"
 pass "a clean stop removes the full-tunnel routes"
+client ip -4 route show exact "$SERVER_OUTER/32" proto static | grep -q "dev qtun-veth-c" ||
+    fail "a clean stop removed the pre-existing server route"
+pass "a clean stop preserves the pre-existing server route"
 [ -e "$WORK/client-status.sock" ] && fail "a clean stop left the status socket behind"
 pass "a clean stop removes the status socket"
 

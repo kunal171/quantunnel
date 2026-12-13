@@ -2559,3 +2559,37 @@ async fn a_tunnel_that_stops_badly_is_reported_once_every_tunnel_is_stopped() {
     assert!(manager.active().is_empty());
     assert_eq!(released(), 1);
 }
+
+#[tokio::test]
+async fn a_partial_request_does_not_delay_a_complete_request() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixStream;
+
+    let directory = TempDir::new();
+    let mut manager = manager(&directory, &Tunnels::new());
+    let path = directory.0.join("control.sock");
+    let socket = ControlSocket::bind(&path, None).unwrap();
+    let serving = tokio::spawn(async move { socket.serve(&mut manager).await });
+
+    let mut partial = UnixStream::connect(&path).await.unwrap();
+    partial.write_all(b"{").await.unwrap();
+
+    let answer = tokio::time::timeout(Duration::from_secs(1), ask(&path, Request::Networks))
+        .await
+        .expect("a complete request should not wait for the partial one")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(answer, Response::Networks { .. }));
+
+    partial
+        .write_all(b"\"command\":\"networks\"}\n")
+        .await
+        .unwrap();
+    let mut response = String::new();
+    partial.read_to_string(&mut response).await.unwrap();
+    assert!(matches!(
+        serde_json::from_str::<Response>(&response).unwrap(),
+        Response::Networks { .. }
+    ));
+    serving.abort();
+}

@@ -20,12 +20,16 @@ The server must forward and translate that traffic; see [Running a server](serve
 ## `full_tunnel`
 
 Installs two routes that together cover every IPv4 address (`0.0.0.0/1` and `128.0.0.0/1`)
-through the tunnel, and one route that keeps the encrypted datagrams to the server on the
-physical interface. Your existing default route is not modified, and everything is removed when
-the tunnel stops.
+through the tunnel, and a host route that keeps the VPN server reachable on the physical
+interface. Quantunnel adds its own routes and removes those routes when it stops.
 
-The routes stay in place while the client reconnects, so traffic is dropped, not sent around the
-tunnel.
+An existing, more specific route, such as a route to the local subnet, can still win. Enable
+`kill_switch` to block traffic Linux routes outside the tunnel, subject to the exceptions
+described below. If a destination needs to go through the tunnel but a more specific route
+sends it elsewhere, remove or reconfigure the competing route. The same precedence applies to
+the IPv6 routes when IPv6 is tunneled.
+
+The tunnel routes stay in place while the client reconnects.
 
 ## `dns`
 

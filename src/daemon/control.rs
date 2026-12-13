@@ -8,6 +8,7 @@ use std::{fmt, fs};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::task::JoinSet;
 use zeroize::Zeroizing;
 
 use super::{Manager, Request, Response};
@@ -18,6 +19,9 @@ use crate::runtime::{Notifier, RunError};
 /// The longest request line accepted. An invite, which is the largest
 /// thing a request carries, is about 8 KiB.
 const MAX_REQUEST_LENGTH: usize = 64 * 1024;
+
+/// Maximum number of connections transferring requests or replies.
+const MAX_TRANSFERS: usize = 16;
 
 /// The longest response a client reads.
 const MAX_RESPONSE_LENGTH: u64 = 16 * 1024 * 1024;
@@ -34,8 +38,8 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 ///
 /// The protocol is one exchange per connection: the client sends one line
 /// of JSON, a [`Request`], and receives one line of JSON, a [`Response`];
-/// then the daemon closes the connection. Requests are carried out one at a
-/// time, in the order they arrive.
+/// then the daemon closes the connection. Complete requests are carried out
+/// one at a time, while other connections can transfer data.
 ///
 /// Dropping the value removes the socket file.
 pub struct ControlSocket {
@@ -152,33 +156,52 @@ impl ControlSocket {
     /// Dropping this future between requests loses nothing; dropped during
     /// one, the manager still knows about any tunnel it started.
     pub async fn serve(&self, manager: &mut Manager) {
+        let mut transfers = JoinSet::new();
         loop {
-            // Between requests the manager's own work is done: a tunnel
-            // that ended by itself is noticed and started again.
-            let accepted = tokio::select! {
-                accepted = self.listener.accept() => accepted,
-                () = manager.attention() => {
-                    manager.tend().await;
-                    continue;
+            tokio::select! {
+                accepted = self.listener.accept(), if transfers.len() < MAX_TRANSFERS => {
+                    match accepted {
+                        Ok((mut stream, _)) if self.admits(&stream) => {
+                            transfers.spawn(async move {
+                                let reading = tokio::time::timeout(
+                                    TRANSFER_TIMEOUT, read_line(&mut stream)
+                                ).await;
+                                Some((stream, reading))
+                            });
+                        }
+                        Ok((mut stream, _)) => {
+                            let refusal = self.refusal.clone();
+                            transfers.spawn(async move {
+                                if let Err(error) = refuse(&mut stream, &refusal).await {
+                                    log::debug!("control socket: {error}");
+                                }
+                                None
+                            });
+                        }
+                        Err(error) => {
+                            log::debug!("control socket: could not accept a connection: {error}");
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                    }
                 }
-            };
-            let mut stream = match accepted {
-                Ok((stream, _)) => stream,
-                Err(error) => {
-                    log::debug!("control socket: could not accept a connection: {error}");
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    continue;
+                Some(finished) = transfers.join_next(), if !transfers.is_empty() => {
+                    match finished {
+                        Ok(Some((mut stream, reading))) => match answer(&stream, manager, reading).await {
+                            Ok(response) => {
+                                transfers.spawn(async move {
+                                    if let Err(error) = send(&mut stream, &response).await {
+                                        log::debug!("control socket: {error}");
+                                    }
+                                    None
+                                });
+                            }
+                            Err(error) => log::debug!("control socket: {error}"),
+                        },
+                        Ok(None) => {}
+                        Err(error) => log::debug!("control socket transfer: {error}"),
+                    }
                 }
-            };
-
-            let answered = if self.admits(&stream) {
-                answer(&mut stream, manager).await
-            } else {
-                refuse(&mut stream, &self.refusal).await
-            };
-
-            if let Err(error) = answered {
-                log::debug!("control socket: {error}");
+                () = manager.attention() => manager.tend().await,
             }
         }
     }
@@ -235,25 +258,25 @@ async fn read_line(stream: &mut UnixStream) -> io::Result<Zeroizing<Vec<u8>>> {
 
         let received = &chunk[..length];
 
-        if let Some(end) = received.iter().position(|&byte| byte == b'\n') {
-            line.extend_from_slice(&received[..end]);
+        let end = received.iter().position(|&byte| byte == b'\n');
+        let count = end.unwrap_or(received.len());
 
-            return Ok(line);
-        }
-
-        line.extend_from_slice(received);
-
-        if line.len() > MAX_REQUEST_LENGTH {
+        if line.len() + count > MAX_REQUEST_LENGTH {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "the request is too long",
             ));
         }
+        line.extend_from_slice(&received[..count]);
+        if end.is_some() {
+            return Ok(line);
+        }
     }
 }
 
 async fn send(stream: &mut UnixStream, response: &Response) -> io::Result<()> {
-    let mut document = serde_json::to_string(response).expect("a response always serialises");
+    let mut document =
+        Zeroizing::new(serde_json::to_string(response).expect("a response always serialises"));
 
     document.push('\n');
 
@@ -281,8 +304,11 @@ async fn refuse(stream: &mut UnixStream, refusal: &str) -> io::Result<()> {
     .await
 }
 
-async fn answer(stream: &mut UnixStream, manager: &mut Manager) -> io::Result<()> {
-    let reading = tokio::time::timeout(TRANSFER_TIMEOUT, read_line(stream)).await;
+async fn answer(
+    stream: &UnixStream,
+    manager: &mut Manager,
+    reading: Result<io::Result<Zeroizing<Vec<u8>>>, tokio::time::error::Elapsed>,
+) -> io::Result<Response> {
     let response = match reading {
         Err(_) => return Err(io::Error::other("a client did not send its request")),
         Ok(Err(error)) if error.kind() == io::ErrorKind::InvalidData => Response::Error {
@@ -316,7 +342,7 @@ async fn answer(stream: &mut UnixStream, manager: &mut Manager) -> io::Result<()
             },
         },
     };
-    send(stream, &response).await
+    Ok(response)
 }
 
 /// Sends one request to the daemon listening on `socket` and returns its
@@ -336,7 +362,7 @@ pub fn request(socket: &Path, request: &Request) -> io::Result<Response> {
     stream.set_read_timeout(Some(ANSWER_TIMEOUT))?;
     stream.write_all(line.as_bytes())?;
 
-    let mut text = String::new();
+    let mut text = Zeroizing::new(String::new());
 
     stream.take(MAX_RESPONSE_LENGTH).read_to_string(&mut text)?;
 

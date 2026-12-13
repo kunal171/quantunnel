@@ -59,8 +59,26 @@ impl ReplayWindow {
         self.highest
     }
 
+    /// Checks freshness without advancing the window.
+    pub(crate) fn check(&self, counter: u64) -> Result<(), ReplayError> {
+        let Some(distance) = self
+            .highest
+            .and_then(|highest| highest.checked_sub(counter))
+        else {
+            return Ok(());
+        };
+        if distance >= REPLAY_WINDOW_SIZE {
+            return Err(ReplayError::TooOld);
+        }
+        if self.seen & (1_u64 << distance) != 0 {
+            return Err(ReplayError::Duplicate);
+        }
+        Ok(())
+    }
+
     /// Checks whether `counter` is fresh and records it atomically when accepted.
     pub fn check_and_record(&mut self, counter: u64) -> Result<(), ReplayError> {
+        self.check(counter)?;
         let Some(highest) = self.highest else {
             // The first packet becomes bit 0 and establishes the reference point.
             self.highest = Some(counter);
@@ -86,17 +104,7 @@ impl ReplayWindow {
         // Older packets are allowed when their corresponding bit is still in range.
         let distance = highest - counter;
 
-        if distance >= REPLAY_WINDOW_SIZE {
-            return Err(ReplayError::TooOld);
-        }
-
-        let counter_bit = 1_u64 << distance;
-
-        if self.seen & counter_bit != 0 {
-            return Err(ReplayError::Duplicate);
-        }
-
-        self.seen |= counter_bit;
+        self.seen |= 1_u64 << distance;
 
         Ok(())
     }

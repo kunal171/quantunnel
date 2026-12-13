@@ -1,6 +1,6 @@
 //! The server end of the tunnel for any number of peers, without I/O.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,7 +21,7 @@ use crate::net::routing::RoutingTable;
 use crate::wire::header::{
     HANDSHAKE_COUNTER, Header, MessageType, UNASSIGNED_RECEIVER_ID, decode_datagram,
 };
-use crate::wire::messages::ClientHello;
+use crate::wire::messages::{CLIENT_HELLO_LENGTH, ClientHello};
 
 /// Bounds on what clients that have not yet proven anything can make a
 /// server spend.
@@ -152,6 +152,9 @@ impl Peer {
 struct Pending {
     responder: Responder,
     created: Instant,
+    source: SocketAddr,
+    hello: Arc<[u8]>,
+    confirmation: Option<(Instant, SocketAddr)>,
 }
 
 /// Answers handshakes from its configured peers and carries their traffic.
@@ -182,6 +185,10 @@ pub struct ServerTunnel {
     routes: RoutingTable<IdentityId>,
     /// Handshakes that have not yet produced a session, by receiver ID.
     pending: HashMap<u32, Pending>,
+    pending_hellos: HashMap<Arc<[u8]>, u32>,
+    pending_expiry: BTreeSet<(Instant, u32)>,
+    awaiting_auth: BTreeSet<(Instant, u32)>,
+    awaiting_confirmation: BTreeSet<(Instant, u32)>,
     cookies: CookieJar,
     limiter: HelloLimiter,
     /// Every datagram that has arrived, whoever sent it.
@@ -273,6 +280,10 @@ impl ServerTunnel {
             sessions: HashMap::new(),
             routes: RoutingTable::new(),
             pending: HashMap::new(),
+            pending_hellos: HashMap::new(),
+            pending_expiry: BTreeSet::new(),
+            awaiting_auth: BTreeSet::new(),
+            awaiting_confirmation: BTreeSet::new(),
             cookies: CookieJar::new(now)?,
             limiter: HelloLimiter::new(
                 limits.hello_burst,
@@ -388,11 +399,37 @@ impl ServerTunnel {
         self.pending.len().saturating_mul(2) > self.limits.max_pending_handshakes
     }
 
-    fn expire_pending(&mut self, now: Instant) {
-        let lifetime = self.timers.pending_handshake_lifetime;
+    fn remove_pending(&mut self, id: u32) {
+        if let Some(pending) = self.pending.remove(&id) {
+            self.pending_hellos.remove(&pending.hello);
+            self.pending_expiry.remove(&(pending.created, id));
+            if let Some((since, _)) = pending.confirmation {
+                self.awaiting_confirmation.remove(&(since, id));
+            } else {
+                self.awaiting_auth.remove(&(pending.created, id));
+            }
+        }
+    }
 
-        self.pending
-            .retain(|_, pending| now.saturating_duration_since(pending.created) < lifetime);
+    fn expire_pending(&mut self, now: Instant) {
+        while let Some(&(created, id)) = self.pending_expiry.first() {
+            if now.saturating_duration_since(created) < self.timers.pending_handshake_lifetime {
+                break;
+            }
+            self.remove_pending(id);
+        }
+    }
+
+    /// Keep a short window for each handshake to progress before it can be
+    /// displaced. Prefer replacing one that has not sent ClientAuth, but that
+    /// message alone does not prove ownership of the claimed identity.
+    fn eviction_candidate(&self, now: Instant) -> Option<u32> {
+        let minimum_age = self.timers.handshake_retransmit_initial;
+        [&self.awaiting_auth, &self.awaiting_confirmation]
+            .into_iter()
+            .filter_map(|entries| entries.first())
+            .find(|(since, _)| now.saturating_duration_since(*since) >= minimum_age)
+            .map(|(_, id)| *id)
     }
 
     fn handle_client_hello(
@@ -423,14 +460,14 @@ impl ServerTunnel {
             }
         };
 
-        // A repeated hello gets the reply it got before instead of a second
-        // handshake. The reply is no larger than the hello, so answering a
-        // forged source address amplifies nothing.
-        if let Some(pending) = self
-            .pending
-            .values_mut()
-            .find(|pending| pending.responder.started_by(datagram))
-        {
+        // The cookie is not part of the handshake identity. Answer a retry
+        // only at the address that started it.
+        let hello_key = &payload[..CLIENT_HELLO_LENGTH];
+        if let Some(id) = self.pending_hellos.get(hello_key) {
+            let pending = self.pending.get_mut(id).expect("indexed pending handshake");
+            if pending.source != source {
+                return;
+            }
             match pending.responder.handle_datagram(datagram, |_| None) {
                 ResponderEvent::Send(server_hello) => actions.push(ServerAction::SendDatagram {
                     destination: source,
@@ -462,11 +499,14 @@ impl ServerTunnel {
             }
         }
 
-        if self.pending.len() >= self.limits.max_pending_handshakes {
-            log::debug!("dropped ClientHello from {source}: too many pending handshakes");
-            return;
-        }
-
+        let evict = if self.pending.len() >= self.limits.max_pending_handshakes {
+            let Some(id) = self.eviction_candidate(now) else {
+                return;
+            };
+            Some(id)
+        } else {
+            None
+        };
         if !self.limiter.allow(source.ip(), now) {
             log::debug!("dropped ClientHello from {source}: too many handshakes from this address");
             return;
@@ -483,11 +523,22 @@ impl ServerTunnel {
                     return;
                 }
 
+                if let Some(evicted) = evict {
+                    self.remove_pending(evicted);
+                }
+
+                let hello = Arc::<[u8]>::from(hello_key);
+                self.pending_hellos.insert(Arc::clone(&hello), id);
+                self.pending_expiry.insert((now, id));
+                self.awaiting_auth.insert((now, id));
                 self.pending.insert(
                     id,
                     Pending {
                         responder,
                         created: now,
+                        source,
+                        hello,
+                        confirmation: None,
                     },
                 );
                 actions.push(ServerAction::SendDatagram {
@@ -510,6 +561,7 @@ impl ServerTunnel {
         &mut self,
         source: SocketAddr,
         receiver_id: u32,
+        message_type: MessageType,
         datagram: &[u8],
         now: Instant,
         actions: &mut Vec<ServerAction>,
@@ -517,6 +569,18 @@ impl ServerTunnel {
         let Some(pending) = self.pending.get_mut(&receiver_id) else {
             return false;
         };
+        if now.saturating_duration_since(pending.created) >= self.timers.pending_handshake_lifetime
+        {
+            self.remove_pending(receiver_id);
+            return false;
+        }
+        if message_type == MessageType::ClientAuth
+            && pending
+                .confirmation
+                .is_some_and(|(_, original)| original != source)
+        {
+            return true;
+        }
         let peers = &self.peers;
         let event = pending.responder.handle_datagram(datagram, |claimed| {
             peers.get(claimed).map(|peer| &peer.identity)
@@ -528,6 +592,11 @@ impl ServerTunnel {
                 return true;
             }
             ResponderEvent::Send(reply) => {
+                if pending.confirmation.is_none() {
+                    self.awaiting_auth.remove(&(pending.created, receiver_id));
+                    self.awaiting_confirmation.insert((now, receiver_id));
+                    pending.confirmation = Some((now, source));
+                }
                 actions.push(ServerAction::SendDatagram {
                     destination: source,
                     datagram: reply,
@@ -541,7 +610,7 @@ impl ServerTunnel {
             } => (session, message_type, plaintext),
         };
 
-        self.pending.remove(&receiver_id);
+        self.remove_pending(receiver_id);
 
         let identity = session.peer;
         let Some(peer) = self.peers.get_mut(&identity) else {
@@ -644,20 +713,31 @@ impl ServerTunnel {
         };
         let receiver_id = header.receiver_id();
 
-        self.expire_pending(now);
-
         let handled = match header.message_type() {
             MessageType::ClientHello => {
+                self.expire_pending(now);
                 self.handle_client_hello(source, &header, payload, datagram, now, &mut actions);
                 true
             }
             message_type if message_type.is_traffic() => {
                 self.handle_session_traffic(source, &header, payload, now, &mut actions)
-                    || self.handle_pending(source, receiver_id, datagram, now, &mut actions)
+                    || self.handle_pending(
+                        source,
+                        receiver_id,
+                        header.message_type(),
+                        datagram,
+                        now,
+                        &mut actions,
+                    )
             }
-            MessageType::ClientAuth => {
-                self.handle_pending(source, receiver_id, datagram, now, &mut actions)
-            }
+            MessageType::ClientAuth => self.handle_pending(
+                source,
+                receiver_id,
+                header.message_type(),
+                datagram,
+                now,
+                &mut actions,
+            ),
             // Messages only a server sends.
             _ => false,
         };
@@ -743,9 +823,10 @@ impl ServerTunnel {
     pub fn next_timeout(&self) -> Option<Instant> {
         let lifetime = self.timers.pending_handshake_lifetime;
 
-        self.pending
-            .values()
-            .map(|pending| pending.created + lifetime)
+        self.pending_expiry
+            .first()
+            .into_iter()
+            .map(|(created, _)| *created + lifetime)
             .chain(
                 self.peers
                     .values()
