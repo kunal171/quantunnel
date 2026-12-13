@@ -892,11 +892,37 @@ fn pending_handshakes_are_bounded_even_for_clients_with_cookies() {
         [MessageType::ServerHello]
     );
 
+    // Once stalled entries are eligible for replacement, a real client
+    // can establish a session without waiting for the table to drain.
+    net.now += net.timers.handshake_retransmit_initial;
+    let client = net.add_client(&["10.210.0.2/32"], Ipv4Addr::new(10, 210, 0, 2));
+    net.start(client);
+    net.pump();
+    assert_eq!(net.server_state(client), TunnelState::Established);
+    assert_eq!(net.server.pending_handshakes(), 3);
+    net.assert_traffic_flows(client);
+
     net.advance(seconds(10));
 
     assert_eq!(net.server.pending_handshakes(), 0);
     assert!(!net.server.is_under_load());
-    assert_eq!(net.server.next_timeout(), None);
+}
+
+#[test]
+fn cached_hello_replies_stay_at_the_original_address() {
+    let mut net = Net::new(Limits::default());
+    let (_, hello) = stranger_hello(&net);
+    let original = address("192.0.2.10:40000");
+    let elsewhere = address("192.0.2.10:40001");
+
+    let reply = net.server_receives(original, &hello);
+    assert_eq!(sent_types(&reply), [MessageType::ServerHello]);
+    assert!(net.server_receives(elsewhere, &hello).is_empty());
+    assert_eq!(
+        sent_types(&net.server_receives(original, &hello)),
+        [MessageType::ServerHello]
+    );
+    assert_eq!(net.server.pending_handshakes(), 1);
 }
 
 #[test]

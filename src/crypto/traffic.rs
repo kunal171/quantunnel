@@ -46,7 +46,7 @@ pub enum TrafficError {
     },
     /// The payload did not authenticate under this session's key.
     AuthenticationFailed,
-    /// The datagram authenticated but its counter was already accepted.
+    /// The counter was already accepted or is too old.
     Replayed(ReplayError),
 }
 
@@ -173,7 +173,7 @@ impl TrafficReceiver {
         self.window.highest()
     }
 
-    /// Authenticates, replay-checks, and decrypts one decoded datagram.
+    /// Replay-checks, authenticates, and decrypts one decoded datagram.
     ///
     /// The counter is recorded only after authentication succeeds, so forged
     /// datagrams cannot advance the replay window.
@@ -188,6 +188,10 @@ impl TrafficReceiver {
                 expected: self.local_receiver_id,
             });
         }
+
+        self.window
+            .check(header.counter())
+            .map_err(TrafficError::Replayed)?;
 
         let plaintext = decrypt_packet(&self.key, header.counter(), payload, &header.encode())
             .map_err(|_| TrafficError::AuthenticationFailed)?;
@@ -292,9 +296,11 @@ mod tests {
     #[test]
     fn replayed_datagram_is_rejected() {
         let ((mut client_tx, _), (_, mut server_rx)) = pairs();
-        let datagram = client_tx.seal(MessageType::Data, b"once").unwrap();
+        let mut datagram = client_tx.seal(MessageType::Data, b"once").unwrap();
 
         assert!(open(&mut server_rx, &datagram).is_ok());
+        // Once accepted, the counter is rejected before checking the tag.
+        *datagram.last_mut().unwrap() ^= 1;
         assert_eq!(
             open(&mut server_rx, &datagram),
             Err(TrafficError::Replayed(ReplayError::Duplicate))

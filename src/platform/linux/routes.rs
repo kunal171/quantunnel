@@ -9,6 +9,10 @@ use crate::{
 };
 use std::{net::Ipv4Addr, process::Command};
 
+// A dedicated protocol identifies routes Quantunnel can safely reuse after a crash.
+const ROUTE_PROTOCOL: &str = "242";
+const BYPASS_METRIC: u64 = 42760;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RouteSpec {
     /// `-4` or `-6`, as `ip` takes it.
@@ -16,6 +20,7 @@ struct RouteSpec {
     destination: String,
     gateway: Option<Ipv4Addr>,
     interface: String,
+    bypass: bool,
 }
 
 impl RouteSpec {
@@ -34,6 +39,10 @@ impl RouteSpec {
 
         arguments.push("dev".to_owned());
         arguments.push(self.interface.clone());
+        arguments.extend(["proto".to_owned(), ROUTE_PROTOCOL.to_owned()]);
+        if self.bypass {
+            arguments.extend(["metric".to_owned(), BYPASS_METRIC.to_string()]);
+        }
 
         arguments
     }
@@ -49,6 +58,7 @@ fn route_specs(
         destination: format!("{}/32", plan.peer_bypass()),
         gateway: physical_route.gateway(),
         interface: physical_route.interface().to_owned(),
+        bypass: true,
     }];
 
     routes.extend(plan.tunnel_routes().iter().map(|route| RouteSpec {
@@ -56,6 +66,7 @@ fn route_specs(
         destination: route.to_string(),
         gateway: None,
         interface: tunnel_interface.to_owned(),
+        bypass: false,
     }));
     routes.extend(
         plan.ipv6_routes()
@@ -66,6 +77,7 @@ fn route_specs(
                 destination: route.to_string(),
                 gateway: None,
                 interface: tunnel_interface.to_owned(),
+                bypass: false,
             }),
     );
 
@@ -87,6 +99,43 @@ fn run_route_command(action: &str, route: &RouteSpec) -> Result<(), LinuxRouteEr
     Ok(())
 }
 
+fn route_operation(action: &str, route: &RouteSpec) -> Result<(), LinuxRouteError> {
+    let result = run_route_command(action, route);
+    if result.is_ok() || action != "add" || !route.bypass {
+        return result;
+    }
+
+    // Only adopt a leftover bypass with our protocol, metric, device and
+    // gateway. In particular, never replace a route configured by the user.
+    let output = Command::new("ip")
+        .args([
+            "-j",
+            route.family,
+            "route",
+            "show",
+            "exact",
+            &route.destination,
+            "proto",
+            ROUTE_PROTOCOL,
+        ])
+        .output()?;
+    if output.status.success() {
+        let entries = serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout);
+        let gateway = route.gateway.map(|address| address.to_string());
+        if entries.is_ok_and(|entries| {
+            entries.iter().any(|entry| {
+                entry["dev"].as_str() == Some(route.interface.as_str())
+                    && entry["gateway"].as_str() == gateway.as_deref()
+                    && entry["metric"].as_u64() == Some(BYPASS_METRIC)
+                    && entry.get("nexthops").is_none()
+            })
+        }) {
+            return Ok(());
+        }
+    }
+    result
+}
+
 fn apply_with<F>(routes: Vec<RouteSpec>, mut execute: F) -> Result<Vec<RouteSpec>, LinuxRouteError>
 where
     F: FnMut(&str, &RouteSpec) -> Result<(), LinuxRouteError>,
@@ -94,9 +143,7 @@ where
     let mut installed = Vec::new();
 
     for route in routes {
-        // `replace` rather than `add`: a client that was killed leaves its
-        // peer bypass behind, and the next start must not fail on it.
-        if let Err(error) = execute("replace", &route) {
+        if let Err(error) = execute("add", &route) {
             for installed_route in installed.iter().rev() {
                 let _ = execute("del", installed_route);
             }
@@ -151,7 +198,7 @@ impl InstalledFullTunnelRoutes {
         tunnel_interface: &str,
     ) -> Result<Self, LinuxRouteError> {
         let routes = route_specs(plan, physical_route, tunnel_interface);
-        let routes = apply_with(routes, run_route_command)?;
+        let routes = apply_with(routes, route_operation)?;
 
         Ok(Self { routes })
     }
@@ -185,13 +232,13 @@ mod tests {
         let commands = |plan: &FullTunnelPlan| -> Vec<String> {
             route_specs(plan, &physical, "qtun0")
                 .iter()
-                .map(|route| route.arguments("replace").join(" "))
+                .map(|route| route.arguments("add").join(" "))
                 .collect()
         };
         let ipv4 = [
-            "-4 route replace 203.0.113.10/32 via 192.168.1.1 dev wlan0",
-            "-4 route replace 0.0.0.0/1 dev qtun0",
-            "-4 route replace 128.0.0.0/1 dev qtun0",
+            "-4 route add 203.0.113.10/32 via 192.168.1.1 dev wlan0 proto 242 metric 42760",
+            "-4 route add 0.0.0.0/1 dev qtun0 proto 242",
+            "-4 route add 128.0.0.0/1 dev qtun0 proto 242",
         ];
 
         assert_eq!(commands(&plan), ipv4);
@@ -202,8 +249,8 @@ mod tests {
         assert_eq!(
             with_ipv6[3..],
             [
-                "-6 route replace ::/1 dev qtun0",
-                "-6 route replace 8000::/1 dev qtun0"
+                "-6 route add ::/1 dev qtun0 proto 242",
+                "-6 route add 8000::/1 dev qtun0 proto 242"
             ]
         );
     }
@@ -216,18 +263,21 @@ mod tests {
                 destination: "203.0.113.10/32".to_owned(),
                 gateway: Some(Ipv4Addr::new(192, 168, 1, 1)),
                 interface: "wlan0".to_owned(),
+                bypass: true,
             },
             RouteSpec {
                 family: "-4",
                 destination: "0.0.0.0/1".to_owned(),
                 gateway: None,
                 interface: "qtun0".to_owned(),
+                bypass: false,
             },
             RouteSpec {
                 family: "-4",
                 destination: "128.0.0.0/1".to_owned(),
                 gateway: None,
                 interface: "qtun0".to_owned(),
+                bypass: false,
             },
         ];
 
@@ -237,7 +287,7 @@ mod tests {
         let result = apply_with(routes, |action, route| {
             calls.push((action.to_owned(), route.destination.clone()));
 
-            if action == "replace" {
+            if action == "add" {
                 additions += 1;
 
                 if additions == 3 {
@@ -254,9 +304,9 @@ mod tests {
         assert_eq!(
             calls,
             vec![
-                ("replace".to_owned(), "203.0.113.10/32".to_owned()),
-                ("replace".to_owned(), "0.0.0.0/1".to_owned()),
-                ("replace".to_owned(), "128.0.0.0/1".to_owned()),
+                ("add".to_owned(), "203.0.113.10/32".to_owned()),
+                ("add".to_owned(), "0.0.0.0/1".to_owned()),
+                ("add".to_owned(), "128.0.0.0/1".to_owned()),
                 ("del".to_owned(), "0.0.0.0/1".to_owned()),
                 ("del".to_owned(), "203.0.113.10/32".to_owned()),
             ],
@@ -271,12 +321,14 @@ mod tests {
                 destination: "203.0.113.10/32".to_owned(),
                 gateway: None,
                 interface: "eth0".to_owned(),
+                bypass: true,
             },
             RouteSpec {
                 family: "-4",
                 destination: "0.0.0.0/1".to_owned(),
                 gateway: None,
                 interface: "qtun0".to_owned(),
+                bypass: false,
             },
         ];
         let mut deleted = Vec::new();
