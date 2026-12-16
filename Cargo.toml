@@ -48,3 +48,7 @@ zeroize = { version = "1.9.1", features = ["zeroize_derive"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
+
+[[bench]]
+name = "tunnel"
+harness = false
