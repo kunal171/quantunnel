@@ -1,0 +1,47 @@
+name: Fuzz
+
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'fuzz/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/fuzz.yml'
+  schedule:
+    - cron: '23 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Exercise wire, invite, and handshake inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install fuzz tooling
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Build and run fuzz targets
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          budget=30
+          if [ "$EVENT_NAME" = schedule ]; then budget=300; fi
+          for target in wire invite handshake; do
+            corpus="$RUNNER_TEMP/fuzz-$target"
+            mkdir -p "$corpus"
+            cp fuzz/seeds/"$target"/* "$corpus/"
+            limit=8192
+            case "$target" in
+              wire) limit=4096 ;;
+              handshake) limit=64 ;;
+            esac
+            cargo +nightly fuzz run "$target" "$corpus" -- \
+              -max_len="$limit" -max_total_time="$budget" -print_final_stats=1
+          done
+          git diff --exit-code -- fuzz/Cargo.lock
