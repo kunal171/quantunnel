@@ -860,23 +860,15 @@ impl Manager {
             connected: &self.wanted,
         })
         .expect("the record always serialises");
-        let mut temporary = path.as_os_str().to_owned();
-
-        temporary.push(".tmp");
-
-        let temporary = PathBuf::from(temporary);
-        // Written whole and moved into place, so a crash leaves the old
-        // record or the new one.
-        let written = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&temporary, text))
-            .and_then(|()| std::fs::rename(&temporary, path));
+        let directory = crate::persistence::directory_of(path);
+        let written = std::fs::create_dir_all(directory)
+            .and_then(|()| crate::persistence::replace(path, &text, 0o600))
+            .and_then(|()| crate::persistence::sync_directory(directory));
 
         if let Err(error) = written {
             log::warn!(
-                "could not record the connections in {}: {error}; they will not be restored \
-                 after a restart",
+                "could not record the connections in {}: {error}; restoring them \
+                 after a restart may fail",
                 path.display()
             );
         }

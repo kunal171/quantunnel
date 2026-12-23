@@ -2593,3 +2593,20 @@ async fn a_partial_request_does_not_delay_a_complete_request() {
     ));
     serving.abort();
 }
+
+#[tokio::test]
+async fn remembered_networks_are_private_and_ignore_an_existing_temporary_file() {
+    let directory = TempDir::new();
+    let state = directory.0.join("state/daemon.json");
+    let stale = directory.0.join("state/daemon.json.tmp");
+    fs::create_dir_all(state.parent().unwrap()).unwrap();
+    fs::write(&stale, "unrelated").unwrap();
+    let tunnels = Tunnels::new();
+    let mut manager = remembering(&directory, &tunnels);
+    join(&mut manager, "office").await;
+    manager.handle(connect("office")).await;
+    assert_eq!(fs::metadata(&state).unwrap().mode() & 0o777, 0o600);
+    assert_eq!(fs::read_to_string(stale).unwrap(), "unrelated");
+    assert!(super::recall(&state).contains("office"));
+    manager.shutdown().await;
+}

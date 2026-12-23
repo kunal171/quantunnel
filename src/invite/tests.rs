@@ -858,3 +858,56 @@ fn public_enrollment_requires_the_original_device_key() {
         &public
     );
 }
+
+#[test]
+fn competing_peer_edits_are_refused_until_the_directory_unlocks() {
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+    create(&config, "laptop", &endpoint()).unwrap();
+    let before = fs::read(&config).unwrap();
+
+    let lock = fs::File::open(&directory.0).unwrap();
+    lock.try_lock().unwrap();
+    let error = create(&config, "phone", &endpoint()).err().unwrap();
+    assert!(refusal(error).contains("busy"));
+    assert!(refusal(revoke(&config, "laptop").unwrap_err()).contains("busy"));
+    assert_eq!(fs::read(&config).unwrap(), before);
+    assert!(directory.file("peers/laptop.pub").exists());
+    assert!(!directory.file("peers/phone.pub").exists());
+
+    drop(lock);
+    revoke(&config, "laptop").unwrap();
+    create(&config, "phone", &endpoint()).unwrap();
+    assert_eq!(peer_names(&config), ["phone"]);
+}
+
+#[test]
+fn a_failed_invite_save_rolls_back_and_releases_the_lock() {
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+    create(&config, "laptop", &endpoint()).unwrap();
+    let output = directory.file("missing/phone.invite");
+    let result = super::create_and_save(&config, "phone", &endpoint(), None, &output);
+    assert!(matches!(result, Err(InviteError::Io { path, .. }) if path == output));
+    assert_eq!(peer_names(&config), ["laptop"]);
+    assert!(!directory.file("peers/phone.pub").exists());
+    create(&config, "phone", &endpoint()).unwrap();
+    assert_eq!(peer_names(&config), ["laptop", "phone"]);
+}
+
+#[test]
+fn config_updates_ignore_stale_temporary_names_and_retain_private_permissions() {
+    let directory = TempDir::new();
+    let config = server(&directory, SERVER);
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    let stale = directory.file(&format!("office.toml.{}.tmp", std::process::id()));
+    fs::write(&stale, "unrelated").unwrap();
+
+    create(&config, "laptop", &endpoint()).unwrap();
+    revoke(&config, "laptop").unwrap();
+    assert_eq!(fs::read_to_string(stale).unwrap(), "unrelated");
+    assert_eq!(
+        fs::metadata(config).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}

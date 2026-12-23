@@ -531,28 +531,16 @@ fn invite(
         return Err(format!("{} already exists", output.display()).into());
     }
 
-    let (saved, address, address6, identity) = if let Some(key) = public_key {
-        let enrollment =
-            invite::create_enrollment(config, name, options, load_public_identity(key)?)?;
-        (
-            enrollment.save(&output),
-            enrollment.address,
-            enrollment.address6,
-            enrollment.identity.id(),
-        )
-    } else {
-        let invite = invite::create(config, name, options)?;
-        (
-            invite.save(&output),
-            invite.address,
-            invite.address6,
-            invite.identity.public().id(),
-        )
-    };
-    if let Err(error) = saved {
-        let _ = invite::revoke(config, name);
-        return Err(error.into());
-    }
+    let enrollment = invite::create_and_save(
+        config,
+        name,
+        options,
+        public_key.map(load_public_identity).transpose()?,
+        &output,
+    )?;
+    let address = enrollment.address;
+    let address6 = enrollment.address6;
+    let identity = enrollment.identity.id();
 
     println!("added      {name} to {}", config.display());
     println!("address    {address}");

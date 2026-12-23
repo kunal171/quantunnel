@@ -91,6 +91,23 @@ blocked() {
     pass "$1"
 }
 
+# Count DNS packets at the far end of the physical link. A send error
+# alone cannot tell us whether anything actually crossed the link.
+check_outer_dns() {
+    local expected="$1" description="$2" rules
+    # A query for the A record of probe.test, sent directly to the host
+    # whose UDP tunnel port must remain reachable through the kill switch.
+    client bash -c 'printf "\x01\x02\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05probe\x04test\x00\x00\x01\x00\x01" >"/dev/udp/$1/53"' \
+        bash "$SERVER_OUTER" 2>/dev/null || [ "$expected" = blocked ] || fail "$description: send failed"
+    sleep 0.2
+    rules="$(server nft list chain inet dns_probe incoming)"
+    # The initial control query is the only packet until the final control.
+    local count=1
+    if [ "$expected" = after ]; then count=2; fi
+    [[ "$rules" == *"counter packets $count bytes "* ]] || fail "$description: $rules"
+    pass "$description"
+}
+
 # Waits until the tunnel carries a packet, or fails.
 wait_for_tunnel() {
     for _ in $(seq 1 40); do
@@ -225,6 +242,16 @@ pass "both configurations pass quantunnel check"
 reaches "IPv4 to the server's outer address works before the tunnel" "$SERVER_OUTER"
 reaches "IPv6 to the server's outer address works before the tunnel" "$SERVER_OUTER6"
 
+server nft -f - <<EOF
+table inet dns_probe {
+    chain incoming {
+        type filter hook input priority 0; policy accept;
+        iifname "qtun-veth-s" ip daddr $SERVER_OUTER udp dport 53 counter
+    }
+}
+EOF
+check_outer_dns before "a DNS query crosses the physical link before connecting"
+
 # The server already has an administrator-supplied host route. Connecting
 # and disconnecting must leave it intact.
 client ip -4 route add "$SERVER_OUTER/32" dev qtun-veth-c proto static
@@ -302,16 +329,19 @@ status_says server.toml "^           sent [1-9][0-9]* packets* (.*), received [1
 pass "quantunnel status --json prints JSON"
 blocked "the kill switch blocks IPv4 outside the tunnel" "$SERVER_OUTER"
 blocked "the kill switch blocks IPv6" "$SERVER_OUTER6"
+check_outer_dns blocked "direct DNS is blocked while connected"
 
 stop_client KILL
 has_table quantunnel_killswitch || fail "the kill switch disappeared with the killed client"
 pass "the kill switch survives SIGKILL"
 blocked "IPv4 stays blocked after the client is killed" "$SERVER_OUTER"
 blocked "IPv6 stays blocked after the client is killed" "$SERVER_OUTER6"
+check_outer_dns blocked "direct DNS stays blocked after SIGKILL"
 
 start_client
 wait_for_tunnel "a new client replaces the stale kill switch and reconnects"
 blocked "IPv4 outside the tunnel is still blocked" "$SERVER_OUTER"
+check_outer_dns blocked "direct DNS stays blocked after reconnecting"
 status_says client.toml "^role       client$" \
     "a new client replaces the stale status socket of the killed one"
 
@@ -320,6 +350,8 @@ has_table quantunnel_killswitch && fail "a clean stop left the kill switch behin
 pass "a clean stop removes the kill switch"
 reaches "IPv4 works again after a clean stop" "$SERVER_OUTER"
 reaches "IPv6 works again after a clean stop" "$SERVER_OUTER6"
+check_outer_dns after "direct DNS works after a clean stop"
+server nft delete table inet dns_probe
 client ip route show | grep -q "0.0.0.0/1" && fail "a clean stop left full-tunnel routes behind"
 pass "a clean stop removes the full-tunnel routes"
 client ip -4 route show exact "$SERVER_OUTER/32" proto static | grep -q "dev qtun-veth-c" ||

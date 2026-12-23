@@ -40,6 +40,7 @@ pub mod invite;
 pub mod learning;
 /// Inner IPv4 packets, CIDR networks, and route planning.
 pub mod net;
+mod persistence;
 /// Operating-system integration: the TUN interface, routes, and resolver policy.
 pub mod platform;
 /// The event loop and the complete Linux tunnel built on it.

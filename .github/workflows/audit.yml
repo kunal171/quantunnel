@@ -1,0 +1,32 @@
+name: Dependency audit
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+
+      - name: Check workspace and fuzz dependencies against RustSec
+        run: |
+          status=0
+          for lockfile in Cargo.lock fuzz/Cargo.lock; do
+            cargo audit --file "$lockfile" --deny yanked --deny unsound || status=1
+          done
+          exit "$status"
