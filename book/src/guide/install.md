@@ -46,6 +46,29 @@ networks in `/etc/quantunnel` are left alone. To remove Quantunnel, use what ins
 
 The rest of this page is the same thing by hand.
 
+## Verify a release before installing
+
+For releases with GitHub build attestations, download the file you plan to use
+and check its provenance before running it or installing it as root. Use a
+[GitHub CLI with attestation support](https://cli.github.com/manual/gh_attestation_verify).
+Set `tag` to the exact release tag you intend to install. Version 0.30.0
+and earlier only provide checksums.
+
+```bash
+tag="$(gh release view --repo kunal171/quantunnel --json tagName --jq .tagName)"
+file="get.sh"
+gh release download "$tag" --repo kunal171/quantunnel --pattern "$file" &&
+  gh attestation verify "$file" --repo kunal171/quantunnel \
+    --signer-workflow kunal171/quantunnel/.github/workflows/release.yml \
+    --source-ref "refs/tags/$tag"
+```
+
+Run this in an empty directory. To verify a package or archive, set `file` to
+its exact release filename. Each check applies only to that file. The installer
+checks subsequent downloads with SHA-256. For provenance verification of the
+package itself, verify the package separately and install the verified local
+copy using the instructions below. If verification fails, stop before installing.
+
 ## Which file
 
 Each [release](https://github.com/kunal171/quantunnel/releases) has these, for 64-bit Intel

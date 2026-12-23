@@ -38,6 +38,7 @@ use crate::config::{
 use crate::crypto::identity::{PRIVATE_IDENTITY_LENGTH, PrivateIdentity, PublicIdentity};
 use crate::net::cidr::{IpCidr, Ipv4Cidr, Ipv4Interface, Ipv6Cidr, Ipv6Interface};
 use crate::net::server_address::ServerAddress;
+use crate::persistence::{self, directory_of};
 use crate::runtime::key_files::{
     KeyFileError, load_private_identity, load_public_identity, write_identity,
     write_public_identity,
@@ -632,42 +633,28 @@ pub fn next_free_address6(
         })
 }
 
-/// The directory a configuration file is in; `.` for a bare file name.
-fn directory_of(path: &Path) -> &Path {
-    match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    }
+// A rename replaces the configuration inode. Lock the stable directory
+// instead, which also covers the peers/ directory shared by these servers.
+// Never block the daemon's request loop waiting on another administrator.
+fn lock_directory(path: &Path) -> Result<fs::File, InviteError> {
+    let directory = directory_of(path);
+    let lock = fs::File::open(directory).map_err(io_error(directory))?;
+    lock.try_lock().map_err(|error| match error {
+        fs::TryLockError::WouldBlock => refused(format!(
+            "{} is busy with another edit, retry the request",
+            directory.display()
+        )),
+        fs::TryLockError::Error(source) => io_error(directory)(source),
+    })?;
+    Ok(lock)
 }
 
-/// Replaces `path` with `text` in one step, keeping the file's permissions.
 fn replace_file(path: &Path, text: &str) -> Result<(), InviteError> {
     let mode = fs::metadata(path)
         .map_err(io_error(path))?
         .permissions()
         .mode();
-    let mut temporary = path.as_os_str().to_owned();
-
-    temporary.push(format!(".{}.tmp", std::process::id()));
-
-    let temporary = PathBuf::from(temporary);
-    let written = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(mode & 0o777)
-        .open(&temporary)
-        .and_then(|mut file| {
-            file.write_all(text.as_bytes())?;
-            file.sync_all()
-        })
-        .and_then(|()| fs::rename(&temporary, path));
-
-    written.map_err(|source| {
-        let _ = fs::remove_file(&temporary);
-
-        io_error(path)(source)
-    })
+    persistence::replace(path, text, mode).map_err(io_error(path))
 }
 
 fn load_server(config_path: &Path) -> Result<(Config, String), InviteError> {
@@ -710,6 +697,55 @@ pub fn create_enrollment(
     name: &str,
     options: &InviteOptions,
     identity: PublicIdentity,
+) -> Result<Enrollment, InviteError> {
+    let lock = lock_directory(config_path)?;
+    enroll_locked(config_path, name, options, identity, &lock)
+}
+
+/// Enroll a device and save its file under one directory lock. A supplied
+/// public key produces a public enrollment, otherwise a legacy invite.
+/// If saving fails, remove the new peer before another edit can start.
+pub fn create_and_save(
+    config_path: &Path,
+    name: &str,
+    options: &InviteOptions,
+    public_key: Option<PublicIdentity>,
+    output: &Path,
+) -> Result<Enrollment, InviteError> {
+    let lock = lock_directory(config_path)?;
+    let (saved, enrollment) = match public_key {
+        Some(key) => {
+            let enrollment = enroll_locked(config_path, name, options, key, &lock)?;
+            (enrollment.save(output), enrollment)
+        }
+        None => {
+            let private = PrivateIdentity::generate().map_err(InviteError::Random)?;
+            let public = private.public().clone();
+            let settings = enroll_locked(config_path, name, options, public.clone(), &lock)?;
+            let invite = settings.0.with_identity(private);
+            (
+                invite.save(output),
+                Enrollment(invite.with_identity(public)),
+            )
+        }
+    };
+    if let Err(error) = saved {
+        if let Err(rollback) = revoke_locked(config_path, name, &lock) {
+            return Err(refused(format!(
+                "{error}. Check device {name} because rollback failed: {rollback}"
+            )));
+        }
+        return Err(error);
+    }
+    Ok(enrollment)
+}
+
+fn enroll_locked(
+    config_path: &Path,
+    name: &str,
+    options: &InviteOptions,
+    identity: PublicIdentity,
+    lock: &fs::File,
 ) -> Result<Enrollment, InviteError> {
     validate_name("device name", name)?;
 
@@ -866,8 +902,10 @@ pub fn create_enrollment(
     );
 
     // Checked before it replaces the file the server starts from.
-    let checked = Config::from_toml(&updated, directory)
-        .map_err(InviteError::from)
+    let checked = persistence::sync_directory(&peers_directory)
+        .map_err(io_error(&peers_directory))
+        .and_then(|()| lock.sync_all().map_err(io_error(directory)))
+        .and_then(|()| Config::from_toml(&updated, directory).map_err(InviteError::from))
         .and_then(|_| replace_file(config_path, &updated));
 
     if let Err(error) = checked {
@@ -876,6 +914,14 @@ pub fn create_enrollment(
         return Err(error);
     }
 
+    // The new configuration already names this key. A late sync failure
+    // cannot be handled by deleting it or discarding the device's invite.
+    if let Err(error) = lock.sync_all() {
+        log::warn!(
+            "{} updated, durability uncertain: {error}",
+            config_path.display()
+        );
+    }
     Ok(Enrollment(invite))
 }
 
@@ -960,6 +1006,11 @@ fn without_peer(text: &str, name: &str) -> Option<String> {
 /// other line of the file is kept. A running server keeps serving the peer
 /// until it is reloaded.
 pub fn revoke(config_path: &Path, name: &str) -> Result<(), InviteError> {
+    let lock = lock_directory(config_path)?;
+    revoke_locked(config_path, name, &lock)
+}
+
+fn revoke_locked(config_path: &Path, name: &str, lock: &fs::File) -> Result<(), InviteError> {
     let (config, original) = load_server(config_path)?;
     let RoleConfig::Server(server) = &config.role else {
         unreachable!("load_server returns only server configurations");
@@ -992,11 +1043,21 @@ pub fn revoke(config_path: &Path, name: &str) -> Result<(), InviteError> {
     }
 
     replace_file(config_path, &updated)?;
+    // Keep the key until the configuration that removed it is durable.
+    lock.sync_all().map_err(|error| {
+        refused(format!(
+            "{name} removed from {}, durability uncertain, public key retained: {error}",
+            config_path.display()
+        ))
+    })?;
 
     // Only a key this module put there is removed with the peer.
     if peer.public_key.parent() == Some(directory.join(PEERS_DIRECTORY).as_path()) {
         match fs::remove_file(&peer.public_key) {
-            Ok(()) => {}
+            Ok(()) => {
+                let peers = directory.join(PEERS_DIRECTORY);
+                persistence::sync_directory(&peers).map_err(io_error(&peers))?;
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(io_error(&peer.public_key)(error)),
         }

@@ -29,7 +29,9 @@ jobs:
             target: aarch64-unknown-linux-gnu
             static: aarch64-unknown-linux-musl
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install stable Rust
         run: |
@@ -99,7 +101,7 @@ jobs:
             "quantunnel-${VERSION}-${{ matrix.static }}" \
             "quantunnel-app-${VERSION}-1.$(uname -m).rpm"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages-${{ matrix.target }}
           path: |
@@ -117,10 +119,14 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: packages-*
           merge-multiple: true
@@ -161,6 +167,20 @@ jobs:
             "quantunnel-app-${VERSION}-1.aarch64.rpm"; do
             test -s "$file" || { echo "$file is missing" >&2; exit 1; }
           done
+
+      - name: Attest release files before publishing
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          create-storage-record: false
+          subject-path: |
+            quantunnel-*.tar.gz
+            quantunnel-*.tar.gz.sha256
+            quantunnel_*.deb
+            quantunnel_*.deb.sha256
+            quantunnel-*.rpm
+            quantunnel-*.rpm.sha256
+            get.sh
+            get.sh.sha256
 
       - name: Publish
         run: |
