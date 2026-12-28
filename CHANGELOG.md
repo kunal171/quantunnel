@@ -4,6 +4,38 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.31.0
+
+### Security
+
+- Updated the desktop application's D-Bus dependencies to `zbus` and `zbus_macros` 5.19.1
+  to address [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html).
+  An unknown message header could disconnect an affected application from D-Bus.
+- Updated `curve25519-dalek` to 5.1.0 and `serde_json` to 1.0.157 in the workspace lockfile.
+  CI now checks the workspace and fuzz dependencies against RustSec.
+- Enrollment and revocation now lock the configuration directory during edits.
+  If another edit is in progress, retry the request. Peer configuration and daemon
+  state use atomic file replacement and directory syncing.
+- Release archives, packages, the installer and their checksums now have GitHub
+  build attestations. See the [verification instructions](https://github.com/kunal171/quantunnel/blob/v0.31.0/book/src/guide/install.md#verify-a-release-before-installing).
+
+### Added
+
+- Devices can generate their own keys. Administrators enroll a public key with
+  `quantunnel invite --public-key` and the device pairs the enrollment file with its
+  local key using `quantunnel join --private-key`. Existing invites still work.
+- The Rust SDK exposes `Enrollment`, `create_enrollment` and `create_and_save`.
+- Added fuzz targets, tunnel benchmarks, and a Linux test for direct DNS traffic
+  across client termination and reconnection.
+
+### Fixed
+
+- Disconnecting a full tunnel preserves existing routes to the server.
+- An incomplete control request can no longer stall all other daemon clients.
+- The server recovers capacity from stalled handshake attempts and binds cached
+  replies to their original addresses. Duplicate and stale packet counters are
+  rejected before decryption.
+
 ## 0.30.0
 
 ### Added
