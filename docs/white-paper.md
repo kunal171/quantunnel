@@ -2,9 +2,9 @@
 
 *A self-hosted Linux VPN and embeddable Rust tunnel*
 
-**Technical white paper · Draft 0.3 · December 2026**
+**Technical white paper · Draft 0.4 · December 2026**
 
-The baseline is [commit 87ae421](https://github.com/kunal171/quantunnel/commit/87ae42188e010b5b16c2cbad79ce16edcd8c3e30). Section 6 covers the peer management changes and local experiments included with this draft.
+The historical deployment baseline is [commit 87ae421](https://github.com/kunal171/quantunnel/commit/87ae42188e010b5b16c2cbad79ce16edcd8c3e30). Sections 6–10 distinguish the deployment observations from the later SDK experiments and identify the exact replication snapshot.
 
 ### Abstract
 
@@ -40,6 +40,38 @@ In the device-generated enrollment workflow, the device generates its private ke
 
 The security design assumes trusted endpoints, correct initial identity pinning and a trusted server operator. An active server impersonator can learn the connecting device’s identity ID. Resolving a server hostname before connection can also disclose that name to the DNS resolver. In full-tunnel mode, the server forwards traffic after removing tunnel encryption. Application protocols such as HTTPS still determine protection beyond the VPN server. The security of the custom protocol remains subject to independent review. [Security properties and limits](../book/src/reference/security.md)
 
+### 3.1 Threat model
+
+Let C be an enrolled client and S its pinned server. A second enrolled client B may be malicious. The network adversary can observe both paths, record ciphertext for future analysis, originate traffic, impersonate addresses, and delay, drop, modify, duplicate or reorder packets. B knows its own keys and can choose inner addresses. The assets are the contents of inner packets between C and S, private keys, the binding between an identity and its allowed addresses, and the integrity of local routing policy.
+
+We assume uncompromised C and S, trusted administrators, an authenticated enrollment channel, correct pins and address assignments, a working system random source, and correct platform and cryptographic implementations. The host OS and privileged daemon enforce policy. A hostile resolver may observe or redirect a lookup. An address returned by DNS supplies no identity assurance.
+
+An adversary controlling delivery can prevent progress indefinitely. We make no guarantee against endpoint compromise, implementation side channels, operator inspection of forwarded traffic, traffic analysis or cross-path correlation. **An active server impersonator can learn the connecting device's identity ID. Preconnection DNS resolution can reveal the server hostname.** The second route can also link two network addresses to one device.
+
+### 3.2 Security properties and evidence
+
+| Intended property | Evidence available | Limit of that evidence |
+|---|---|---|
+| Only enrolled peers should exchange protected inner packets | The client pins S, the server checks enrollment, and both perform confirmation. [Handshake code](../src/handshake/) | No published proof of mutual authentication or identity privacy for this handshake. |
+| A packet delivered under B's identity should have a source in B's allowed networks | [Server tests](../src/tunnel/server_tests.rs) exercise address ownership and delayed or replayed frames | Selected executions cannot cover every interleaving, policy error or implementation defect. |
+| Session traffic should remain confidential against later analysis of recordings | Hybrid key establishment is a design goal. [Protocol description](protocol.md) | Passing tests cannot establish post-quantum confidentiality, forward secrecy or the security of the composition. |
+| User data and confirmation should stay on the primary during planned renewal | [UDP loopback tests](../tests/tunnel_loopback.rs) check socket sources and the server endpoint | Separate ports do not establish physical interface separation or operating-system leak protection. |
+| Selected traffic should stay inside the tunnel during failure | Section 6 reports one direct DNS experiment | The result applies to the tested rule set, traffic type and observation windows. |
+
+No security property of the complete protocol is claimed as formally established. Section 9 describes a narrower result about scheduling.
+
+### 3.3 Protocol comparison
+
+| Design | Key establishment and deployment | Comparison with this work |
+|---|---|---|
+| [WireGuard](https://www.wireguard.com/protocol/) | Noise-based handshake with Curve25519 and an optional preshared key for an IP tunnel | Roaming and periodic key replacement already exist. |
+| [Rosenpass with WireGuard](https://rosenpass.eu/about/) | A separate key exchange supplies preshared keys to WireGuard | Quantunnel carries hybrid establishment inside its own handshake. |
+| [Hybrid TLS 1.3](https://www.rfc-editor.org/rfc/rfc10024.html) | X25519MLKEM768 is a hybrid key agreement group. TLS authenticates peers separately. | The primitive pairing has precedent. TLS protects a connection and leaves IP routing to the embedding system. |
+| [IPsec with IKEv2](https://www.rfc-editor.org/rfc/rfc9370.html) | Multiple exchanges can establish keys. [IKE fragmentation](https://www.rfc-editor.org/rfc/rfc7383.html) addresses large messages. | Quantunnel schedules intact exchanges across sockets. |
+| Quantunnel v2 | Pinned identities, a custom hybrid exchange and encrypted IP traffic over UDP | The experiment measures secondary payload cost when the server may request a cookie. |
+
+This is a comparison of architecture. No cross-protocol security ranking, latency benchmark or claim of first use follows from it.
+
 ## 4. Deployment and traffic policy
 
 A split tunnel routes selected address ranges into the private network. A full tunnel installs routes covering IPv4, subject to more specific routes on the host. When configured, the DNS policy directs `systemd-resolved` to use the specified resolvers through the tunnel. Without that policy, the system retains its existing resolver settings.
@@ -57,7 +89,7 @@ Operators can run the service through systemd with readiness notifications and a
 | Fuzz workflow | Bounded runs for wire decoding, invite parsing and round trips, and handshake behavior under simulated delivery and timer changes. |
 | In-process benchmark | Measures handshake and rekey processing time and packet throughput in memory. WAN throughput and latency require separate measurements. |
 
-For the baseline, the [workspace CI](https://github.com/kunal171/quantunnel/actions/runs/49773700275) and [fuzz workflow](https://github.com/kunal171/quantunnel/actions/runs/49773700410) passed. For this draft, local runs of `cargo test --workspace --locked` and `scripts/e2e.sh target/debug/quantunnel` passed 661 tests and 203 checks respectively. The latter uses isolated Linux network namespaces. The project has yet to document an independent security assessment or publish real-world performance results.
+For the baseline, the [workspace CI](https://github.com/kunal171/quantunnel/actions/runs/49773700275) and [fuzz workflow](https://github.com/kunal171/quantunnel/actions/runs/49773700410) passed. For the earlier deployment study, local runs of `cargo test --workspace --locked` and `scripts/e2e.sh target/debug/quantunnel` passed 661 tests and 203 checks respectively. The latter uses isolated Linux network namespaces. The project has yet to document an independent security assessment or publish real-world performance results.
 
 ## 6. Research applied to the Linux implementation
 
@@ -99,8 +131,98 @@ The [Linux integration test](../scripts/e2e.sh) uses two network namespaces link
 
 The two positive controls show that the receiver could observe a query when direct traffic was permitted. The blocked states showed no arrivals on this path. The test bypasses the system resolver. Resolver selection, TCP DNS, encrypted DNS, IPv6 and short transition windows require separate measurements.
 
-## 7. Next milestone
+### Receive-only clients changing networks
 
-The [roadmap](../book/src/reference/status.md) marks a real-machine deployment as next. As a proposed acceptance test, run a public Linux server and connect a Linux client from a separate network. Record whether device-generated enrollment succeeds, whether IPv4 and DNS use the intended exit, whether IPv6 follows the configured policy, and whether the tunnel recovers after a network change or interruption. Capture observations on both endpoints and record the version, platform, and configuration so the results can be reproduced.
+A [follow-up SDK experiment](mobility.md) examines a client that moves while the server is sending and the client has no application data to send. It compares six policies across 3,000 simulated trials. With a 500 ms outage and one queued packet from the previous socket, the 95th percentile time to fresh delivery fell from 10.2 seconds to 1 second using bounded probes that stop on delivery on the new socket. With a 3.5 second outage, the probes added traffic without improving recovery. This opt-in experiment extends the baseline described above. Physical network validation remains open.
 
-The roadmap places other operating systems later. The [architecture notes](architecture.md#not-done) also track Fedora desktop and SELinux-enforcing deployment checks, plus an independent audit.
+### Renewing over two routes
+
+A second [SDK study](renewal.md) found a condition where a live session carries small packets and an ordinary renewal fits, yet a cookie challenge pushes the repeated hello over the uplink limit. The experimental client planner can put the hello exchange on a second authorized socket while keeping confirmation and user data on the primary. Across 504 boundary tests it used 21.8% fewer secondary UDP payload bytes than moving both exchanges whenever the primary could not accommodate a challenge. Both policies completed all 126 cases with a working secondary route. A Linux loopback filter reproduced the size boundary. A dead secondary can make the conservative planner worse than using the primary alone. This experiment leaves the wire format and cryptographic protocol unchanged.
+
+## 7. Multipath renewal algorithm
+
+Use directional UDP payload capacities in bytes, excluding IP and UDP headers. For path p, define fit(p, u, d) to mean that the uplink carries at least u and the downlink at least d. The caller supplies these estimates. The planner does not discover the path MTU.
+
+1. Require fit(primary, 32, 32) for protected confirmation. Check the application packet size separately.
+2. Choose the primary for the hello exchange if fit(primary, 1268, 1140). Otherwise require the same fit on an authorized secondary. Keep the initial 1,236-byte hello and any cookie retry on the same socket.
+3. Apply the same preference independently to authentication with limits (1152, 1120). If either exchange has no suitable path, return no guaranteed plan.
+4. Retain the assignments during retransmissions. Send confirmation and data on the primary. A timed-out attempt ends before the experimental driver starts a fresh primary attempt.
+
+The [planner](../src/tunnel/renewal.rs) takes constant time and space for two paths and two exchanges. It minimizes secondary UDP payload for fixed assignments under accurate static limits, a working secondary, no loss and a requirement to fit either load state. It does not minimize elapsed time, billing or energy.
+
+## 8. Experimental methodology and statistical analysis
+
+The replication host ran Ubuntu 26.04.1 LTS, Linux 7.0.0-48-generic on an AMD Ryzen 5 5600X with 12 logical CPUs and approximately 30 GiB RAM. The experiments used Rust 1.100.0, Cargo 1.100.0, a locked release build and default tunnel timers. The server load fixture limits pending sessions to four. The grids use a virtual clock and zero propagation delay. No random network seed is used. The protocol obtains fresh keys from system randomness. No private keys are retained for replication.
+
+Each grid cell has one observation per run. Two successive verification runs reproduced every stored row. Repetitions check determinism and do not add independent network samples. Earlier enrollment and DNS observations in section 6 are separate single-host trials. Their hardware and raw traces were not recorded here.
+
+### Delivery distribution
+
+Each condition covers 100 equally weighted move times from 0 through 9,900 ms at 100 ms intervals for each of six policies. The server offers a fresh packet every 100 ms. The endpoint must deliver the new payload. An old queued packet is excluded. Each triplet below gives the median, 95th percentile and maximum in seconds using nearest ranks 50, 95 and 100.
+
+| Outage | Default | Bounded recovery |
+|---|---|---|
+| None | 5.0 / 9.5 / 10.0 | 0 / 0 / 0 |
+| 0.5 s | 5.4 / 9.9 / 10.4 | 1 / 1 / 1 |
+| 0.5 s with delayed old delivery | 10.2 / 10.2 / 10.2 | 1 / 1 / 1 |
+| 1.5 s | 6.4 / 10.9 / 11.4 | 3 / 3 / 3 |
+| 3.5 s | 8.4 / 12.9 / 13.4 | 8.4 / 12.9 / 13.4 |
+
+A zero means the same simulation tick. Delivery is observed at 100 ms intervals. These measurements cannot resolve sub-tick timing or predict the distribution of physical handovers.
+
+### Renewal distribution and uncertainty
+
+Each policy faces the same 9 uplink limits × 7 downlink limits × 2 load states. Completion means both endpoints renewed before a timer retry. In 58 of 126 paired conditions the planner saved 2,272 secondary bytes against conditional whole-handshake migration. The other 68 tied. The median saving per condition is zero. Aggregate savings are 131,776 of 604,884 bytes, or 21.8%. They change to 24.9% for quiet cases alone and 19.4% for challenged cases alone. These figures describe sensitivity to the workload mix. Total handshake payload on both paths combined was unchanged for successful exchanges under the same load.
+
+The grids deliberately oversample size boundaries. There is no sampling model for field frequencies, so a population confidence interval would be misleading. Future field tests should pair policies on the same device and route pair, randomize their order, retain failures and estimate uncertainty across independent sessions.
+
+### Negative results
+
+At 3.5 seconds of outage, all extra recovery probes missed. The client spent 96 more bytes without improving recovery. On a quiet server a 1,252-byte uplink can renew directly, while a planner using an unavailable secondary can stall. When neither route accommodates a challenged hello, splitting cannot help. A fallback attempt may still miss hard expiry. The tests do not establish continuous availability.
+
+## 9. Formal verification status
+
+The published [finite scheduling model and exhaustive test](../src/tunnel/server_tests/renewal.rs#L310) enumerate all four assignments of hello and authentication to two paths. The representatives for uplink capacity are {0, 32, 1152, 1236, 1268} and for downlink {0, 32, 1120, 1140}. Fit predicates stay constant between thresholds. This gives 20 path classes and 400 ordered pairs. Each pair is checked under both hello cost schedules.
+
+For each feasible assignment, secondary cost is the sum of the exchanges assigned there. Hello costs 2,376 or 3,692 bytes and authentication costs 2,272. Every exchange that cannot fit the primary must contribute its cost. The planner moves exactly those exchanges, attaining this lower bound. The test compares the returned cost or absence of a plan with enumeration. Packet routing is tested separately.
+
+This bounded argument covers the stated cost model only. It excludes timers, loss, adversarial input, cryptographic operations and OS routing. No machine-checked security proof of the handshake is available. Independent review and a separate protocol model remain open.
+
+## 10. Reproducibility
+
+The [replication snapshot](https://github.com/kunal171/quantunnel/tree/4a3580a88e854db9579dc50610636992297b34a8) adds per-phase reporting to the [SDK implementation](https://github.com/kunal171/quantunnel/commit/f183d784eddbcf48f22214e12a5ae525c67ace09). For the historical experiment, use the snapshot in a separate checkout. Use the current branch for deployment and dependency updates.
+
+- [Mobility observations](mobility-trials.csv), [summary](mobility-results.csv) and [test harness](../src/tunnel/server_tests/mobility.rs)
+- [Renewal observations](renewal-results.csv), [test harness](../src/tunnel/server_tests/renewal.rs) and [Linux UDP lab](../scripts/renewal-lab.sh)
+
+Run from the repository root with Bash and Rust. The last command also needs Linux network namespaces, iproute2 and nftables.
+
+```bash
+scripts/reproduce-studies.sh
+cargo test --locked --lib planner_matches_exhaustive_assignment_at_every_size_threshold
+cargo test --locked --test tunnel_loopback renewal_
+scripts/renewal-lab.sh
+```
+
+The [replication script](../scripts/reproduce-studies.sh) compares generated CSVs with the stored observations. The UDP lab uses two loopback addresses and a kernel size filter. It does not emulate radio transitions.
+
+## 11. Cryptographic agility
+
+Version 2 fixes the algorithms and message encodings. Operators cannot replace a primitive through configuration. A proposed migration would assign an incompatible suite a new version, document identity and enrollment changes, publish interoperability vectors and require independent review before deployment. Operators would provision supported versions explicitly, test coexistence and retirement, and reject silent fallback. The migration mechanism has not been implemented.
+
+## 12. Application integration
+
+An embedded telemetry gateway can route IP packets from a userspace network stack through a [custom packet device](../examples/custom_device.rs). The application supplies the device, socket, allowed networks, pinned identities and shutdown signal. It retains responsibility for routing, DNS, firewall rules and recovery after local errors. An application exchanging arbitrary records needs its own framing above IP.
+
+The [in-memory example](../examples/in_memory.rs) demonstrates a transport-independent event loop. The [two-socket guide](../book/src/sdk/event-loops.md#experimental-two-socket-renewal) describes how to opt into planned renewal. Both sockets must reach the same server, which can associate their addresses.
+
+## 13. Research roadmap
+
+| Status | Scope |
+|---|---|
+| Implemented | Linux tunnel, enrolled peers, automatic rekeying, routing controls and single-socket SDK |
+| Experimental | Bounded recovery after a local path change, selective renewal, two-socket Tokio driver and controlled experiments |
+| Next implementation | Opt-in Linux route binding, kill-switch enforcement on both routes, secondary byte counters and fallback diagnostics |
+| Proposed research | Paired physical network trials, a protocol model, independent security review and version migration exercises |
+
+The [roadmap](../book/src/reference/status.md) prioritizes selective multipath rekeying for Linux. For field validation, connect a Linux client on two independent networks to a public test server. Measure first fresh delivery and rekey completion before expiry. Record software versions, routes, DNS and IPv6 behavior, fallback events, and traffic observed on both interfaces. Include loss of each route and verify where application packets travel.

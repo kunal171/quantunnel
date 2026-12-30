@@ -15,8 +15,9 @@ use tokio::net::UdpSocket;
 use super::device::PacketDevice;
 use super::queries::Queries;
 use crate::crypto::identity::IdentityId;
-use crate::tunnel::{Action, Endpoint, Event, ServerAction, ServerTunnel};
-use crate::wire::header::MAX_DATAGRAM_SIZE;
+use crate::tunnel::renewal::{Path, RenewalPlan};
+use crate::tunnel::{Action, ClientTunnel, Endpoint, Event, ServerAction, ServerTunnel};
+use crate::wire::header::{MAX_DATAGRAM_SIZE, MessageType, decode_datagram};
 
 /// The largest possible IPv4 packet: its total-length field is 16 bits.
 const PACKET_BUFFER_SIZE: usize = 65_535;
@@ -67,8 +68,120 @@ pub async fn drive_with_queries<E, D>(
     socket: &UdpSocket,
     device: &mut D,
     shutdown: impl Future<Output = ()>,
+    on_event: impl FnMut(Event),
+    queries: Queries<E>,
+) -> io::Result<()>
+where
+    E: Endpoint,
+    D: PacketDevice,
+{
+    drive_inner(endpoint, socket, device, shutdown, on_event, queries, None).await
+}
+
+/// Drives a client with an optional second route for key renewal.
+///
+/// Connect both sockets to the same server on distinct local endpoints. The
+/// caller must authorize both routes, including any firewall exceptions.
+/// The server can associate both addresses with this client. The first
+/// handshake stays on the primary. Planning starts after an establishment
+/// or rekey event observed by this driver, so attaching mid-attempt never
+/// redirects a retransmission. After a timeout the next fresh attempt uses
+/// the primary until a session is confirmed. An auxiliary receive error
+/// disables that socket for the rest of this run. Data always uses the primary.
+pub async fn drive_with_renewal<D: PacketDevice>(
+    client: &mut ClientTunnel,
+    primary: &UdpSocket,
+    auxiliary: &UdpSocket,
+    plan: RenewalPlan,
+    device: &mut D,
+    shutdown: impl Future<Output = ()>,
+    on_event: impl FnMut(Event),
+) -> io::Result<()> {
+    if primary.peer_addr()? != auxiliary.peer_addr()?
+        || primary.local_addr()? == auxiliary.local_addr()?
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "renewal needs distinct local sockets connected to the same server",
+        ));
+    }
+    let route = RenewalRoute {
+        socket: auxiliary,
+        plan,
+        armed: false,
+        active: false,
+        failed: false,
+    };
+    drive_inner(
+        client,
+        primary,
+        device,
+        shutdown,
+        on_event,
+        Queries::none(),
+        Some(route),
+    )
+    .await
+}
+
+struct RenewalRoute<'a> {
+    socket: &'a UdpSocket,
+    plan: RenewalPlan,
+    armed: bool,
+    active: bool,
+    failed: bool,
+}
+
+impl RenewalRoute<'_> {
+    fn event(&mut self, event: Event) {
+        match event {
+            Event::Established { .. } | Event::Rekeyed => {
+                self.active = false;
+                self.armed = !self.failed;
+            }
+            Event::HandshakeTimedOut => {
+                self.active = false;
+                self.armed = false;
+            }
+            // A pending attempt can outlive the previous session. Keep its
+            // socket choices until it succeeds or times out.
+            Event::SessionExpired | Event::PeerUnreachable => self.armed = false,
+            Event::Roamed { .. } => {}
+        }
+    }
+
+    fn use_auxiliary(&mut self, bytes: &[u8]) -> bool {
+        let Ok((header, _)) = decode_datagram(bytes) else {
+            return false;
+        };
+        let kind = header.message_type();
+        if self.armed && kind == MessageType::ClientHello {
+            self.active = true;
+        }
+        self.active && self.plan.outbound(kind) == Path::Auxiliary
+    }
+
+    fn accepts(&self, bytes: &[u8]) -> bool {
+        let Ok((header, _)) = decode_datagram(bytes) else {
+            return false;
+        };
+        let request = match header.message_type() {
+            MessageType::CookieReply | MessageType::ServerHello => MessageType::ClientHello,
+            MessageType::ServerAuth => MessageType::ClientAuth,
+            _ => return false,
+        };
+        self.active && self.plan.outbound(request) == Path::Auxiliary
+    }
+}
+
+async fn drive_inner<E, D>(
+    endpoint: &mut E,
+    socket: &UdpSocket,
+    device: &mut D,
+    shutdown: impl Future<Output = ()>,
     mut on_event: impl FnMut(Event),
     mut queries: Queries<E>,
+    mut renewal: Option<RenewalRoute<'_>>,
 ) -> io::Result<()>
 where
     E: Endpoint,
@@ -78,6 +191,10 @@ where
     // seen as oversized instead of being silently truncated to a valid size.
     let mut datagram = vec![0_u8; MAX_DATAGRAM_SIZE + 1];
     let mut packet = vec![0_u8; PACKET_BUFFER_SIZE];
+    let mut reply = renewal
+        .as_ref()
+        .map(|_| vec![0; MAX_DATAGRAM_SIZE + 1])
+        .unwrap_or_default();
 
     tokio::pin!(shutdown);
 
@@ -96,6 +213,25 @@ where
                 Err(error) => return Err(error),
             },
 
+            received = async {
+                match renewal.as_ref() {
+                    Some(route) if route.active && !route.failed => route.socket.recv(&mut reply).await,
+                    _ => pending().await,
+                }
+            } => {
+                let route = renewal.as_mut().expect("only a configured route can receive");
+                match received {
+                    Ok(n) if route.accepts(&reply[..n]) => endpoint.handle_datagram(&reply[..n], Instant::now()),
+                    Ok(_) => continue,
+                    Err(error) => {
+                        log::warn!("auxiliary receive failed, using primary on the next attempt: {error}");
+                        route.failed = true;
+                        route.armed = false;
+                        continue;
+                    }
+                }
+            }
+
             read = device.recv(&mut packet) => {
                 let length = read?;
 
@@ -113,7 +249,18 @@ where
         for action in actions {
             match action {
                 Action::SendDatagram(bytes) => {
-                    if let Err(error) = socket.send(&bytes).await {
+                    let outbound = if let Some(route) = &mut renewal
+                        && route.use_auxiliary(&bytes)
+                    {
+                        // Never move an in-flight exchange across sockets.
+                        if route.failed {
+                            continue;
+                        }
+                        route.socket
+                    } else {
+                        socket
+                    };
+                    if let Err(error) = outbound.send(&bytes).await {
                         log::debug!("could not send a datagram: {error}");
                     }
                 }
@@ -123,6 +270,9 @@ where
                     }
                 }
                 Action::Event(event) => {
+                    if let Some(route) = &mut renewal {
+                        route.event(event);
+                    }
                     log::info!("{event}");
                     on_event(event);
                 }

@@ -24,6 +24,7 @@ fn address(text: &str) -> SocketAddr {
 
 struct Client {
     tunnel: ClientTunnel,
+    recovery: Option<super::PathRecovery<SocketAddr>>,
     identity: Arc<PrivateIdentity>,
     /// The UDP address this client's datagrams leave from and arrive at.
     address: SocketAddr,
@@ -106,6 +107,7 @@ impl Net {
             .unwrap();
         self.clients.push(Client {
             tunnel: self.new_tunnel(&identity),
+            recovery: None,
             identity,
             address: address(&format!("198.51.100.{}:40000", 10 + index)),
             inner,
@@ -219,6 +221,9 @@ impl Net {
                         .tunnel
                         .handle_datagram(&datagram, self.now);
 
+                    if let Some(recovery) = &mut self.clients[index].recovery {
+                        recovery.observe(&destination, &actions);
+                    }
                     self.apply_client(index, actions);
                 }
             } else {
@@ -1311,3 +1316,89 @@ fn the_two_families_share_a_table_without_colliding() {
     assert!(actions.is_empty());
     net.assert_traffic_flows(0);
 }
+
+#[test]
+fn a_path_hint_moves_a_silent_client_only_after_delivery() {
+    let mut net = Net::connected(1);
+    let old = net.clients[0].address;
+    let new = address("203.0.113.10:53000");
+    net.clients[0].address = new;
+    let client = &mut net.clients[0].tunnel;
+    let deadline = client.next_timeout();
+    let traffic = client.traffic();
+    let actions = client.notify_path_change(net.now);
+    assert!(matches!(actions.as_slice(), [Action::SendDatagram(_)]));
+    for offset in 0..1000 {
+        assert!(
+            client
+                .notify_path_change(net.now + Duration::from_millis(offset))
+                .is_empty()
+        );
+    }
+    assert_eq!(client.next_timeout(), deadline);
+    assert_eq!(client.traffic(), traffic);
+    assert_eq!(net.server_endpoint(0), Some(old));
+    // Lose the first announcement, then retry on the new path.
+    net.advance(seconds(1));
+    let retry = net.clients[0].tunnel.notify_path_change(net.now);
+    assert_ne!(actions, retry);
+    net.apply_client(0, retry);
+    net.pump();
+    assert_eq!(net.server_endpoint(0), Some(new));
+    net.server_sends(net.clients[0].inner, b"push");
+    assert_eq!(net.clients[0].delivered.len(), 1);
+}
+
+#[test]
+fn path_hints_do_not_keep_an_offline_session_alive() {
+    let mut net = Net::connected(1);
+    net.clients[0].offline = true;
+    for _ in 0..40 {
+        let actions = net.clients[0].tunnel.notify_path_change(net.now);
+        net.apply_client(0, actions);
+        net.advance(seconds(1));
+    }
+    assert!(net.clients[0].events.contains(&Event::PeerUnreachable));
+    assert!(net.clients[0].tunnel.notify_path_change(net.now).is_empty());
+}
+
+#[test]
+fn a_path_hint_leaves_due_timers_and_expiry_to_the_event_loop() {
+    let mut net = Net::connected(1);
+    let client = &mut net.clients[0].tunnel;
+    assert!(
+        client
+            .notify_path_change(net.now + net.timers.keepalive_interval)
+            .is_empty()
+    );
+    let now = net.now + net.timers.session_hard_expiry;
+    assert!(client.notify_path_change(now).is_empty());
+    assert!(
+        client
+            .handle_timeout(now)
+            .contains(&Action::Event(Event::SessionExpired))
+    );
+}
+
+mod mobility;
+
+#[test]
+fn path_change_during_rekey_keeps_downlink_working_before_the_retry() {
+    let mut net = Net::connected(1);
+    net.clients[0].offline = true;
+    net.now += net.timers.rekey_after;
+    let actions = net.clients[0].tunnel.handle_timeout(net.now);
+    net.apply_client(0, actions);
+    net.clients[0].offline = false;
+    net.clients[0].address = address("203.0.113.10:53000");
+    let actions = net.clients[0].tunnel.notify_path_change(net.now);
+    net.apply_client(0, actions);
+    net.pump();
+    net.server_sends(net.clients[0].inner, b"before rekey");
+    assert_eq!(net.clients[0].delivered.len(), 1);
+    assert_eq!(net.clients[0].tunnel.traffic().rekeys, 0);
+    net.advance(seconds(1));
+    assert_eq!(net.clients[0].tunnel.traffic().rekeys, 1);
+    net.assert_traffic_flows(0);
+}
+mod renewal;

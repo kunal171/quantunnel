@@ -35,8 +35,31 @@
 | Devices added and removed by clicking, in the desktop application | Done |
 | A device for a limited time, which the server cuts off by itself | Done |
 | Several networks connected at once | Done |
-| A test between real machines | Next |
+| Selective multipath rekeying in the Linux client | Next · SDK driver in testing |
+| A test between real machines, including two independent routes | Field validation |
 | Other platforms | Later |
+
+## Next implementation · Selective multipath rekeying
+
+Let an operator authorize a second route to the same server for key renewal.
+Keep application packets and confirmation on the primary route. Existing
+single-route configurations must continue to work unchanged.
+
+- [x] Choose each exchange using the UDP payload limit in both directions,
+  including the larger hello a busy server can request.
+- [x] Drive two connected sockets in the [experimental SDK](../sdk/event-loops.md#experimental-two-socket-renewal).
+  Test renewal, retransmission and fallback on loopback.
+- [ ] Add opt-in Linux client configuration and daemon support. Bind each
+  socket to the authorized route and enforce the kill switch on both.
+- [ ] Report the selected route, secondary byte counts and fallback events.
+- [ ] Run a public server and a client on two independent networks. Check
+  endpoint stability, key renewal before expiry, and recovery when either
+  route disappears. Verify that the secondary carries no application frames.
+
+The [renewal study](https://github.com/kunal171/quantunnel/blob/master/docs/renewal.md)
+and [mobility study](https://github.com/kunal171/quantunnel/blob/master/docs/mobility.md)
+cover separate questions. A client can resume receiving packets and still
+have too little capacity for a key renewal.
 
 How it is built, and the reasoning behind it, is in
 [architecture.md](https://github.com/kunal171/quantunnel/blob/master/docs/architecture.md).

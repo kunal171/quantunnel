@@ -26,6 +26,8 @@ mod link;
 /// Bounded tracking of unanswered keepalive probes.
 pub mod liveness;
 mod rate_limit;
+mod recovery;
+pub mod renewal;
 /// The server end of the tunnel, for any number of peers.
 pub mod server;
 mod sessions;
@@ -36,6 +38,7 @@ pub mod traffic;
 
 pub use client::ClientTunnel;
 pub use lifecycle::TunnelState;
+pub use recovery::PathRecovery;
 pub use server::{Limits, PeerError, PeerStatus, ServerAction, ServerPeer, ServerTunnel};
 pub use timers::Timers;
 pub use traffic::Traffic;
