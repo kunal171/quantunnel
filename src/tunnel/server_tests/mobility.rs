@@ -113,6 +113,7 @@ fn mobility_sweep() {
             let mut bytes = 0;
             for phase in (0..10000).step_by(100) {
                 let (time, sent) = trial(policy, phase, outage, delayed);
+                println!("phase,{outage},{delayed},{policy:?},{phase},{time},{sent}");
                 times.push(time);
                 bytes += sent;
             }
