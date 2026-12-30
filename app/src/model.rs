@@ -351,15 +351,8 @@ impl Model {
             return;
         };
         // The desktop has already asked whether to replace a file.
-        let cleared = match std::fs::remove_file(path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.to_string()),
-            _ => Ok(()),
-        };
-        let saved = cleared.and_then(|()| {
-            Invite::from_text(unsaved.text.as_str())
-                .and_then(|invite| invite.save(path))
-                .map_err(|error| error.to_string())
-        });
+        let saved =
+            Invite::from_text(unsaved.text.as_str()).and_then(|invite| invite.save_replacing(path));
 
         match saved {
             Ok(()) => {
