@@ -384,6 +384,14 @@ read from it would swallow the rest.
 CI runs all of it on every change, on the newest Ubuntu and on Ubuntu 22.04 for both processor
 families, with formatting, lints with warnings denied, and the documentation build.
 
+## Next implementation
+
+The [two-socket SDK driver](../book/src/sdk/event-loops.md#experimental-two-socket-renewal)
+uses the same client state machine and one pinned server. The next Linux
+client change is to supply operator-approved routes and directional limits,
+retain firewall protection on both paths and report renewal outcomes. See
+the [acceptance checklist](../book/src/reference/status.md).
+
 ## Not done
 
 - A test between two real machines over the internet.

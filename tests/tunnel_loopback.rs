@@ -14,7 +14,8 @@ use quantunnel::crypto::identity::{IdentityId, PrivateIdentity};
 use quantunnel::runtime::queries::{self, Queries};
 use quantunnel::runtime::{PacketDevice, drive, drive_with_queries, serve_with_queries};
 use quantunnel::tunnel::{
-    ClientTunnel, Endpoint, Event, Limits, ServerPeer, ServerTunnel, Timers, TunnelState,
+    Action, ClientTunnel, Endpoint, Event, Limits, PathRecovery, ServerPeer, ServerTunnel, Timers,
+    TunnelState,
 };
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot};
@@ -563,6 +564,15 @@ async fn one_server_socket_carries_several_clients_at_once() {
 
 #[tokio::test]
 async fn client_that_changes_its_udp_address_keeps_its_session() {
+    change_socket(false).await;
+}
+
+#[tokio::test]
+async fn a_silent_client_can_receive_on_a_new_udp_socket() {
+    change_socket(true).await;
+}
+
+async fn change_socket(silent: bool) {
     let identities = Identities::generate(2);
     let (mut client_sockets, server_socket) = sockets(2).await;
     let server_address = server_socket.local_addr().unwrap();
@@ -599,6 +609,17 @@ async fn client_that_changes_its_udp_address_keeps_its_session() {
     assert_ne!(moved_to, first_socket.local_addr().unwrap());
     second_socket.connect(server_address).await.unwrap();
     drop(first_socket);
+    if silent {
+        // Lose the first probe, then drive the retry on a real timer.
+        let mut recovery = PathRecovery::new(moved_to, Instant::now());
+        assert_eq!(recovery.poll(&mut roaming, Instant::now()).len(), 1);
+        tokio::time::sleep_until(recovery.next_timeout().unwrap().into()).await;
+        let actions = recovery.poll(&mut roaming, Instant::now());
+        let [Action::SendDatagram(probe)] = actions.as_slice() else {
+            panic!("expected one path announcement");
+        };
+        second_socket.send(probe).await.unwrap();
+    }
 
     let events_tx = wiring.events_tx;
     let stopped = wiring.stopped;
@@ -626,7 +647,9 @@ async fn client_that_changes_its_udp_address_keeps_its_session() {
     };
 
     // The same session, from a new address, with no handshake in between.
-    assert_traffic_flows(&mut client, 0, &mut server, b"moved").await;
+    if !silent {
+        assert_traffic_flows(&mut client, 0, &mut server, b"moved").await;
+    }
     assert_eq!(
         server
             .wait_for(|(_, event)| matches!(event, Event::Roamed { .. }))
@@ -636,6 +659,11 @@ async fn client_that_changes_its_udp_address_keeps_its_session() {
             Event::Roamed { endpoint: moved_to }
         )
     );
+    if silent {
+        let push = ipv4_packet(SERVER_INNER, client_inner(0), b"push");
+        server.inject.send(push.clone()).await.unwrap();
+        assert_eq!(client.next_delivered().await, push);
+    }
     assert!(client.events.try_recv().is_err());
     assert_traffic_flows(&mut other, 1, &mut server, b"unaffected").await;
 
@@ -851,4 +879,160 @@ async fn peers_are_added_and_removed_while_the_server_runs() {
     first.stop().await;
     late.stop().await;
     server.stop().await;
+}
+
+#[tokio::test]
+async fn renewal_routes_only_the_selected_exchange_over_the_auxiliary_socket() {
+    exercise_renewal(false, false).await;
+    exercise_renewal(false, true).await;
+}
+
+#[tokio::test]
+async fn renewal_retries_on_the_primary_only_after_a_fresh_attempt() {
+    exercise_renewal(true, false).await;
+}
+
+async fn exercise_renewal(lose_auxiliary: bool, move_auth: bool) {
+    use quantunnel::runtime::drive_with_renewal;
+    use quantunnel::tunnel::ServerAction;
+    use quantunnel::tunnel::renewal::{Capacity, RenewalPlan};
+    use quantunnel::wire::header::{MessageType, decode_datagram};
+
+    let ids = Identities::generate(1);
+    let (mut sockets, remote) = sockets(2).await;
+    let primary = sockets.pop().unwrap();
+    let auxiliary = sockets.pop().unwrap();
+    let home = primary.local_addr().unwrap();
+    let other = auxiliary.local_addr().unwrap();
+    let timers = Timers {
+        handshake_attempt_limit: Duration::from_secs(2),
+        ..rekey_timers()
+    };
+    let mut server = ServerTunnel::new(
+        ids.server.clone(),
+        timers,
+        Limits::default(),
+        Instant::now(),
+    )
+    .unwrap();
+    server
+        .add_peer(ServerPeer {
+            identity: ids.clients[0].public().clone(),
+            allowed_ips: vec!["10.210.0.2/32".parse().unwrap()],
+        })
+        .unwrap();
+    let mut client = ClientTunnel::new(
+        ids.clients[0].clone(),
+        Arc::new(ids.server.public().clone()),
+        vec!["10.210.0.1/32".parse().unwrap()],
+        timers,
+        Instant::now(),
+    );
+    let plan = RenewalPlan::choose(
+        Capacity {
+            up: if move_auth { 1100 } else { 1252 },
+            down: 1252,
+        },
+        Some(Capacity {
+            up: 1452,
+            down: 1452,
+        }),
+    )
+    .unwrap();
+    let mut io = wiring::<Event>();
+    let wrong_peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    wrong_peer.connect(home).await.unwrap();
+    for invalid in [&primary, &wrong_peer] {
+        let result = drive_with_renewal(
+            &mut client,
+            &primary,
+            invalid,
+            plan,
+            &mut io.device,
+            async {},
+            |_| {},
+        )
+        .await;
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+    let driver = drive_with_renewal(
+        &mut client,
+        &primary,
+        &auxiliary,
+        plan,
+        &mut io.device,
+        async {
+            let _ = io.stopped.await;
+        },
+        |event| io.events_tx.send(event).unwrap(),
+    );
+    let exchange = async {
+        let mut buf = [0; 2048];
+        let mut connected = false;
+        let mut assisted = 0;
+        let mut assisted_auth = false;
+        let mut delivered = false;
+        let mut timed_out = false;
+        let mut renewed = false;
+        let packet = ipv4_packet(client_inner(0), SERVER_INNER, b"while renewing");
+        while !renewed || !delivered {
+            tokio::select! {
+                Some(event) = io.events.recv() => match event {
+                    Event::HandshakeTimedOut => timed_out = true,
+                    Event::Rekeyed => renewed = true,
+                    _ => {}
+                },
+                received = remote.recv_from(&mut buf) => {
+                    let (len,source) = received.unwrap();
+                    let kind = decode_datagram(&buf[..len]).unwrap().0.message_type();
+                    if source == other {
+                        assert!(connected);
+                        if kind == MessageType::ClientAuth {
+                            assert!(move_auth);
+                            assisted_auth = true;
+                        } else {
+                            assert_eq!(kind, MessageType::ClientHello);
+                        }
+                        assisted += 1;
+                        if assisted == 1 {
+                            io.inject.send(packet.clone()).await.unwrap();
+                        }
+                        if lose_auxiliary { continue; }
+                    } else {
+                        assert_eq!(source, home);
+                        if connected && kind == MessageType::ClientHello {
+                            assert!(lose_auxiliary && assisted > 0);
+                        }
+                    }
+                    for action in server.handle_datagram(source,&buf[..len],Instant::now()) {
+                        match action {
+                            ServerAction::SendDatagram{destination,datagram} => {
+                                remote.send_to(&datagram,destination).await.unwrap();
+                            }
+                            ServerAction::DeliverPacket(data) => {
+                                assert_eq!(data,packet);
+                                delivered = true;
+                            }
+                            ServerAction::Event{event,..} => match event {
+                                Event::Established{..} => connected = true,
+                                Event::Roamed{..} => panic!("data endpoint moved"),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(assisted > 0);
+        assert_eq!(assisted_auth, move_auth);
+        assert_eq!(timed_out, lose_auxiliary);
+        assert_eq!(server.peer(&ids.client_id(0)).unwrap().endpoint, Some(home));
+        io.stop.send(()).unwrap();
+    };
+    timeout(STEP_LIMIT, async {
+        let (result, ()) = tokio::join!(driver, exchange);
+        result.unwrap();
+    })
+    .await
+    .unwrap();
 }

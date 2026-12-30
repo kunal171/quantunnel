@@ -222,6 +222,17 @@ impl Link {
         }
     }
 
+    /// An extra outbound probe is neither evidence of life nor a missed reply.
+    pub(crate) fn probe_path(&mut self, now: Instant, actions: &mut Vec<Action>) -> bool {
+        // Leave expiry (including the loss event) to handle_timeout.
+        self.next_probe.is_some_and(|due| now < due)
+            && self
+                .slots
+                .current_age(now)
+                .is_some_and(|age| age < self.timers.session_hard_expiry)
+            && self.send(MessageType::Keepalive, &[], now, actions)
+    }
+
     /// Expires sessions and probes a quiet peer. Reports the loss of the
     /// link's sessions so the owner can react.
     pub(crate) fn handle_timeout(

@@ -22,8 +22,9 @@ the code around it is organised is in [architecture.md](architecture.md).
    in constant time.
 4. **Loss-tolerant handshake.** Lost, duplicated, delayed, or unrelated datagrams never fail a
    handshake; only a timeout does.
-5. **No handshake datagram larger than 1400 bytes**, so the handshake never depends on IP
-   fragmentation.
+5. **No handshake datagram larger than 1400 bytes.** Avoiding IP fragmentation also depends
+   on the path MTU and outer headers. The largest v2 handshake UDP payload is 1268 bytes
+   with a cookie. See the [directional path experiment](renewal.md).
 6. **Rekeying and roaming** fall out of the same handshake instead of being separate mechanisms.
 
 Non-goals for v2: more than one server per client, a pre-shared-key slot, and

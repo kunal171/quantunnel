@@ -45,6 +45,33 @@ A client and a server on loopback UDP, with channel-backed devices:
 - A **server** socket must be *unconnected*. The server learns each peer's address from
   authenticated datagrams and follows a peer that moves.
 
+## Experimental two-socket renewal
+
+The opt-in `runtime::drive_with_renewal` takes two distinct local UDP sockets
+connected to the same server. The application supplies authorized routes and
+directional UDP payload limits. Two different ports alone do not guarantee
+two different routes. The server can associate the two addresses.
+
+```rust,ignore
+use quantunnel::runtime::drive_with_renewal;
+use quantunnel::tunnel::renewal::{Capacity, RenewalPlan};
+
+let primary_limit = Capacity { up: 1252, down: 1252 };
+let secondary_limit = Capacity { up: 1452, down: 1452 };
+let plan = RenewalPlan::choose(primary_limit, Some(secondary_limit))
+    .expect("the example limits must fit a challenged renewal");
+drive_with_renewal(
+    &mut client, &primary, &secondary, plan, &mut device, shutdown, on_event,
+).await?;
+```
+
+The initial connection must work on the primary. In this example, after
+establishment the driver sends renewal hellos on the secondary, including any
+cookie retry. Authentication, confirmation and data stay on the primary.
+A timeout starts a fresh attempt on the primary. An auxiliary receive error
+disables secondary use for that run. Neither case guarantees success if the
+primary cannot carry the handshake. The driver makes no firewall changes.
+
 ## Asking the tunnel questions
 
 All tunnel state belongs to the task that runs the loop, so another task cannot read it. To look

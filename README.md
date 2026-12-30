@@ -94,6 +94,25 @@ cargo run --example daemon_control   # the daemon's protocol, from both sides
 cargo run --example sdk_tour         # identities, key files, invites, peers, firewall rules
 ```
 
+## Research and roadmap
+
+**Selective multipath rekeying is next for the Linux client.** A route can carry ordinary
+traffic but drop a larger handshake packet when a busy server requests a cookie. The
+[experimental Rust SDK driver](book/src/sdk/event-loops.md#experimental-two-socket-renewal)
+can use a second authorized route for the renewal messages that need it. Application traffic
+and key confirmation stay on the primary route.
+
+The driver is available in this source tree. The v0.31.0 release, CLI and desktop app do
+not include it. The [roadmap](book/src/reference/status.md) covers Linux route binding,
+kill-switch protection on both routes, diagnostics and testing on independent networks.
+
+The [white paper](docs/white-paper.md) summarizes two reproducible studies.
+
+- [Renewing a session over two routes](docs/renewal.md) measures secondary traffic and
+  shows when an unavailable second route can delay renewal.
+- [Recovering after a network change](docs/mobility.md) measures how soon a quiet client
+  can receive fresh packets after switching networks.
+
 ## Development
 
 ```bash

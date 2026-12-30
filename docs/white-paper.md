@@ -99,8 +99,18 @@ The [Linux integration test](../scripts/e2e.sh) uses two network namespaces link
 
 The two positive controls show that the receiver could observe a query when direct traffic was permitted. The blocked states showed no arrivals on this path. The test bypasses the system resolver. Resolver selection, TCP DNS, encrypted DNS, IPv6 and short transition windows require separate measurements.
 
+### Receive-only clients changing networks
+
+A [follow-up SDK experiment](mobility.md) examines a client that moves while the server is sending and the client has no application data to send. It compares six policies across 3,000 simulated trials. With a 500 ms outage and one queued packet from the previous socket, the 95th percentile time to fresh delivery fell from 10.2 seconds to 1 second using bounded probes that stop on delivery on the new socket. With a 3.5 second outage, the probes added traffic without improving recovery. This opt-in experiment extends the baseline described above. Physical network validation remains open.
+
+### Renewing over two routes
+
+A second [SDK study](renewal.md) found a condition where a live session carries small packets and an ordinary renewal fits, yet a cookie challenge pushes the repeated hello over the uplink limit. The experimental client planner can put the hello exchange on a second authorized socket while keeping confirmation and user data on the primary. Across 504 boundary tests it used 21.8% fewer secondary UDP payload bytes than moving both exchanges whenever the primary could not accommodate a challenge. Both policies completed all 126 cases with a working secondary route. A Linux loopback filter reproduced the size boundary. A dead secondary can make the conservative planner worse than using the primary alone. This experiment leaves the wire format and cryptographic protocol unchanged.
+
 ## 7. Next milestone
 
-The [roadmap](../book/src/reference/status.md) marks a real-machine deployment as next. As a proposed acceptance test, run a public Linux server and connect a Linux client from a separate network. Record whether device-generated enrollment succeeds, whether IPv4 and DNS use the intended exit, whether IPv6 follows the configured policy, and whether the tunnel recovers after a network change or interruption. Capture observations on both endpoints and record the version, platform, and configuration so the results can be reproduced.
+The [roadmap](../book/src/reference/status.md) prioritizes opt-in selective multipath rekeying for the Linux client. The experimental Tokio driver supports two connected sockets. Linux route binding, kill-switch enforcement for both paths and operator diagnostics remain open.
+
+For field validation, run a public Linux server and connect a Linux client from a separate network. Record whether device-generated enrollment succeeds, whether IPv4 and DNS use the intended exit, whether IPv6 follows the configured policy, and whether the tunnel recovers after a network change or interruption. Capture observations on both endpoints and record the version, platform, and configuration so the results can be reproduced.
 
 The roadmap places other operating systems later. The [architecture notes](architecture.md#not-done) also track Fedora desktop and SELinux-enforcing deployment checks, plus an independent audit.

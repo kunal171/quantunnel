@@ -34,7 +34,7 @@ pub mod status;
 pub mod supervisor;
 
 pub use device::PacketDevice;
-pub use event_loop::{drive, drive_with_queries, serve, serve_with_queries};
+pub use event_loop::{drive, drive_with_queries, drive_with_renewal, serve, serve_with_queries};
 pub use notify::Notifier;
 pub use queries::{Queries, QueryHandle};
 pub use status::{StatusReport, StatusSocket};

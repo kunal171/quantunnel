@@ -1,7 +1,7 @@
 //! The client end of a tunnel as a state machine without I/O.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::lifecycle::{TunnelEvent, TunnelState};
 use super::link::{Link, LinkLoss, Received};
@@ -56,6 +56,7 @@ pub struct ClientTunnel {
     /// When to start a handshake that is not running yet: at creation, and
     /// after one could not start.
     retry_at: Option<Instant>,
+    last_path_probe: Option<Instant>,
 }
 
 impl ClientTunnel {
@@ -81,6 +82,7 @@ impl ClientTunnel {
             attempt: None,
             unconfirmed: None,
             retry_at: Some(now),
+            last_path_probe: None,
         }
     }
 
@@ -88,6 +90,30 @@ impl ClientTunnel {
     /// session.
     pub const fn traffic(&self) -> Traffic {
         self.link.traffic()
+    }
+
+    /// Announces a local address or route change with one protected keepalive.
+    ///
+    /// Call after switching the outgoing socket or route, using a trusted local
+    /// signal. Send the returned datagram from the new path. The server learns
+    /// the address through its normal authenticated roaming rules. This does
+    /// not establish return reachability or change the pinned server.
+    ///
+    /// Returns nothing without a live confirmed session, when a normal
+    /// keepalive is already due (service the timer), or within one second
+    /// of a successful probe emission. No retry is scheduled and ordinary
+    /// liveness and rekey deadlines are unchanged. If the route may still be
+    /// settling, the caller can repeat the notification once after a second.
+    pub fn notify_path_change(&mut self, now: Instant) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if self
+            .last_path_probe
+            .is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_secs(1))
+            && self.link.probe_path(now, &mut actions)
+        {
+            self.last_path_probe = Some(now);
+        }
+        actions
     }
 
     fn start_handshake(&mut self, now: Instant, actions: &mut Vec<Action>) {
