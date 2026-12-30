@@ -32,6 +32,9 @@ jobs:
             target
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
 
+      - name: Installer provenance
+        run: scripts/check-installer-trust.sh
+
       - name: Format
         run: cargo fmt --all --check
 

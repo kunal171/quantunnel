@@ -22,7 +22,7 @@
 | An icon in the panel that shows the state and connects from its menu | Done |
 | A server found by host name, for one whose address changes | Done |
 | `server doctor`: why a device cannot connect, and what to run | Done |
-| Installing in one line, on any Linux | Done |
+| Automatic package selection on Linux | Done |
 | `server open-firewall`: ufw, firewalld and saved iptables rules opened on request | Done |
 | A packet size that fits smaller paths, and can be set | Done |
 | IPv6 inside the tunnel: the protocol core | Done |
