@@ -54,7 +54,11 @@ key. On the device, [install](https://kunal171.github.io/quantunnel/guide/instal
 
 <img src="book/src/images/app-connected.png" alt="The Quantunnel window, connected" width="320">
 
-Or from a terminal, without `sudo`:
+Grant access once with **Allow me to use Quantunnel…** or have an administrator run
+`sudo usermod -aG quantunnel alice` for the intended account. Only authorize trusted
+users because they can change routing for the entire device.
+
+Once authorized, you can also connect from a terminal:
 
 ```bash
 quantunnel net join laptop.invite

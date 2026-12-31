@@ -98,13 +98,8 @@ install -m 0644 %{release_dir}/LICENSE-MIT %{release_dir}/LICENSE-APACHE \
 getent group quantunnel >/dev/null || groupadd -r quantunnel
 
 %post
-# Whoever asked for the installation is the person who wants to use it.
-user="${SUDO_USER:-}"
-if [ -n "$user" ] && [ "$user" != root ] && id "$user" >/dev/null 2>&1; then
-    if ! id -nG "$user" | tr ' ' '\n' | grep -qx quantunnel; then
-        usermod -aG quantunnel "$user" || :
-    fi
-fi
+echo "To grant daemon access to a trusted account, run sudo usermod -aG quantunnel USERNAME"
+
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || :
     systemctl enable quantunnel-daemon.service >/dev/null 2>&1 || :
@@ -120,8 +115,11 @@ fi
 %preun
 # Not on upgrade: the new version restarts the services.
 if [ "$1" -eq 0 ] && [ -d /run/systemd/system ]; then
+    systemctl stop 'quantunnel@*.service' || exit 1
+    # Disabling the template removes links for inactive instances too.
+    systemctl disable quantunnel@.service >/dev/null || exit 1
+    systemctl disable --runtime quantunnel@.service >/dev/null || true
     systemctl disable --now quantunnel-daemon.service >/dev/null 2>&1 || :
-    systemctl stop 'quantunnel@*.service' >/dev/null 2>&1 || :
 fi
 
 %postun

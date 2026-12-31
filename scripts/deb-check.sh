@@ -11,6 +11,8 @@ set -Eeuo pipefail
 
 PACKAGE="$(realpath "$1")"
 CHECKS=0
+# shellcheck source=scripts/package-instance-check.sh
+source "$(dirname "$0")/package-instance-check.sh"
 HAD_GROUP=
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
@@ -23,6 +25,7 @@ done
 ! getent group quantunnel >/dev/null || HAD_GROUP=yes
 
 cleanup() {
+    cleanup_instances
     DEBIAN_FRONTEND=noninteractive apt-get purge -y quantunnel >/dev/null 2>&1 || true
     [ -n "$HAD_GROUP" ] || groupdel quantunnel 2>/dev/null || true
 }
@@ -57,10 +60,14 @@ pass "the package installs with its dependencies"
     fail "the unit does not start /usr/bin/quantunnel"
 pass "the service runs the packaged program and starts at boot"
 
+if id -nG nobody | tr ' ' '\n' | grep -qx quantunnel; then
+    fail "installation granted daemon access without approval"
+fi
+usermod -aG quantunnel nobody
 listed="$(as_nobody quantunnel net list 2>&1)" ||
-    fail "the person who installed the package cannot use it: $listed"
+    fail "an explicitly authorized user cannot use it: $listed"
 [[ "$listed" == *"no networks yet"* ]] || fail "unexpected answer: $listed"
-pass "the person who installed it can use it at once, without privileges"
+pass "an explicitly authorized user can use it at once, without privileges"
 
 [ "$(quantunnel-app --version)" = "quantunnel-app $(quantunnel --version | cut -d' ' -f2)" ] ||
     fail "the application and the command are different versions"
@@ -76,21 +83,29 @@ dpkg-query --showformat='${Conffiles}\n' --show quantunnel | grep -q " $autostar
 pass "the icon in the panel starts at login, and switching that off survives an upgrade"
 
 # Installing the same package again is what an upgrade does.
-DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall "$PACKAGE" >/dev/null ||
+prepare_instances
+gpasswd -d nobody quantunnel >/dev/null
+PKEXEC_UID="$(id -u nobody)" SUDO_USER="" DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall "$PACKAGE" >/dev/null ||
     fail "installing again failed"
 [ "$(systemctl is-active quantunnel-daemon.service)" = active ] || fail "the service is not active after an upgrade"
+check_instance_upgrade
+if id -nG nobody | tr ' ' '\n' | grep -qx quantunnel; then
+    fail "upgrade restored revoked daemon access"
+fi
 pass "an upgrade leaves the service running"
 
 # Removing keeps the networks; purging forgets them.
 install -d -m 0700 /etc/quantunnel
 touch /etc/quantunnel/kept.toml
 DEBIAN_FRONTEND=noninteractive apt-get remove -y quantunnel >/dev/null || fail "removing failed"
+check_instance_removal
 [ ! -e /usr/bin/quantunnel ] || fail "the command was left behind"
 [ "$(systemctl is-active quantunnel-daemon.service || true)" != active ] || fail "the service still runs"
 [ -f /etc/quantunnel/kept.toml ] || fail "removing the package deleted the networks"
 pass "removing stops the service and keeps the networks"
 
 DEBIAN_FRONTEND=noninteractive apt-get purge -y quantunnel >/dev/null || fail "purging failed"
+[ ! -e /run/quantunnel ] || fail "purging kept the instance runtime directory"
 [ ! -e /etc/quantunnel ] || fail "purging kept the networks"
 [ ! -e /var/lib/quantunnel ] || fail "purging kept the daemon's state"
 [ ! -e /etc/xdg/autostart/quantunnel-tray.desktop ] || fail "purging kept the autostart entry"

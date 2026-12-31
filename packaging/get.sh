@@ -301,6 +301,7 @@ main() {
     say
     say "$installed is installed."
     say "To make this machine a server:  sudo $command server setup <name>"
+    say "To grant daemon access to a trusted account: sudo usermod -aG quantunnel USERNAME"
     say "To connect it to one:           $command net join <invite-file>"
 }
 

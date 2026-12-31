@@ -16,7 +16,7 @@ None of these need `sudo`. It is also what [the desktop application](app.md) tal
 
 ## Install it
 
-[The installer](install.md) does all of this. By hand, from the release archive or from
+[The installer](install.md) sets up the service. [Grant access](install.md#grant-daemon-access) separately. By hand, from the release archive or from
 `packaging/` in the repository:
 
 ```bash

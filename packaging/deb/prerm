@@ -4,5 +4,9 @@ set -e
 
 # Not on upgrade: the new version's postinst restarts the service.
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    systemctl stop 'quantunnel@*.service' || exit 1
+    # Disabling the template removes links for inactive instances too.
+    systemctl disable quantunnel@.service >/dev/null || exit 1
+    systemctl disable --runtime quantunnel@.service >/dev/null || true
     systemctl disable --now quantunnel-daemon.service >/dev/null 2>&1 || true
 fi

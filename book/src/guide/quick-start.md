@@ -55,7 +55,11 @@ key**, so treat it like a password.
 Install [the package](install.md), open **Quantunnel**, choose `laptop.invite` in its window,
 and click **Connect**. See [the application](app.md).
 
-Or from a terminal, without `sudo`:
+Grant access once with **Allow me to use Quantunnel…** or have an administrator run
+`sudo usermod -aG quantunnel alice` for the intended account. Only authorize trusted
+users because they can change routing for the entire device.
+
+Once authorized, you can also connect from a terminal:
 
 ```bash
 quantunnel net join laptop.invite
