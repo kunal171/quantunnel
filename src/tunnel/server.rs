@@ -799,7 +799,7 @@ impl ServerTunnel {
             let loss = peer.link.handle_timeout(now, &mut link_actions);
 
             sync_sessions(&mut self.sessions, peer);
-            address_actions(peer, &self.routes, link_actions, &mut actions);
+            address_actions(peer, &self.routes, link_actions, None, &mut actions);
 
             let (transition, event) = match loss {
                 Some(LinkLoss::SessionExpired) => {
