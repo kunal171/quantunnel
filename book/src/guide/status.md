@@ -117,6 +117,11 @@ the service. See [Running as a service](systemd.md).
 
 ## Housekeeping
 
-The tunnel removes the socket file when it stops cleanly. A process that was killed leaves the
-file behind; the next start replaces it. A path that exists and is not a socket is never
-touched and is an error at startup.
+Use a trusted directory owned by root or the process user. Both status and daemon control
+sockets refuse group- or world-writable directories unless the sticky bit protects the entries.
+A missing status directory is created with mode `0700`. Publishing the socket needs access
+to `/proc/self/fd` and a filesystem supporting hard links.
+
+On shutdown Quantunnel removes the socket only if its device and inode still match.
+On startup it can replace its own stale stream socket after a refused connection.
+A live listener, a different owner's socket, a symlink or an ordinary file blocks startup.

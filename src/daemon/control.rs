@@ -1,19 +1,19 @@
 //! The daemon's Unix socket, its client, and the service as a whole.
 
 use std::io::{self, Read, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fmt, fs};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::UnixStream;
 use tokio::task::JoinSet;
 use zeroize::Zeroizing;
 
 use super::{Manager, Request, Response};
+use crate::runtime::listener::{BoundListener, bind_listener};
 use crate::runtime::notify::watchdog_interval;
-use crate::runtime::status::bind_listener;
 use crate::runtime::{Notifier, RunError};
 
 /// The longest request line accepted. An invite, which is the largest
@@ -43,7 +43,7 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 ///
 /// Dropping the value removes the socket file.
 pub struct ControlSocket {
-    listener: UnixListener,
+    listener: BoundListener,
     path: PathBuf,
     /// Asked about every connection's user when the socket's mode lets
     /// anyone connect; `None` when the mode alone decides.
@@ -82,7 +82,7 @@ impl ControlSocket {
     pub fn bind(path: &Path, group: Option<u32>) -> io::Result<Self> {
         let Some(group) = group else {
             return Ok(Self {
-                listener: bind_listener(path, 0o600, None)?,
+                listener: bind_listener(path, 0o600)?,
                 path: path.to_owned(),
                 admit: None,
                 refusal: String::new(),
@@ -116,8 +116,8 @@ impl ControlSocket {
         path: &Path,
         admit: impl Fn(u32) -> bool + Send + Sync + 'static,
     ) -> io::Result<Self> {
-        let listener = bind_listener(path, 0o666, None)?;
-        let owner = fs::metadata(path)?.uid();
+        let listener = bind_listener(path, 0o666)?;
+        let owner = listener.owner;
 
         Ok(Self {
             listener,
@@ -137,7 +137,7 @@ impl ControlSocket {
         admit: impl Fn(u32) -> bool + Send + Sync + 'static,
     ) -> io::Result<Self> {
         Ok(Self {
-            listener: bind_listener(path, 0o666, None)?,
+            listener: bind_listener(path, 0o666)?,
             path: path.to_owned(),
             admit: Some(Box::new(admit)),
             refusal: "you are not allowed to use Quantunnel on this computer".to_owned(),
@@ -159,7 +159,7 @@ impl ControlSocket {
         let mut transfers = JoinSet::new();
         loop {
             tokio::select! {
-                accepted = self.listener.accept(), if transfers.len() < MAX_TRANSFERS => {
+                accepted = self.listener.socket.accept(), if transfers.len() < MAX_TRANSFERS => {
                     match accepted {
                         Ok((mut stream, _)) if self.admits(&stream) => {
                             transfers.spawn(async move {
@@ -231,12 +231,6 @@ impl ControlSocket {
                 false
             }
         }
-    }
-}
-
-impl Drop for ControlSocket {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -510,7 +504,10 @@ pub async fn run(options: &Options, shutdown: impl Future<Output = ()>) -> Resul
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
 
-    fs::create_dir_all(runtime_directory)
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o755)
+        .create(runtime_directory)
         .map_err(|error| format!("could not create {}: {error}", runtime_directory.display()))?;
 
     let mut manager = Manager::linux(&options.directory, runtime_directory);

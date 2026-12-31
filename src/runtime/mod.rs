@@ -20,6 +20,7 @@ pub mod device;
 pub mod event_loop;
 /// Reading and writing identity key files.
 pub mod key_files;
+pub(crate) mod listener;
 /// Readiness and status notifications for a service manager such as `systemd`.
 pub mod notify;
 /// Questions for a running tunnel, answered inside its event loop.

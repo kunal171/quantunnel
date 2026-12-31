@@ -2,6 +2,7 @@
 //! on a real control socket, with tunnels that only pretend, so no
 //! privileges are needed.
 
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,10 @@ impl TempDir {
         let path =
             std::env::temp_dir().join(format!("quantunnel-app-{name}-{}", std::process::id()));
 
-        std::fs::create_dir_all(&path).unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
 
         Self(path)
     }

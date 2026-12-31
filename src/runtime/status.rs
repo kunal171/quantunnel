@@ -13,15 +13,15 @@
 
 use std::io::{self, Read};
 use std::net::SocketAddr;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{fmt, fs};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
-use tokio::net::UnixListener;
 
+use super::listener::{BoundListener, bind_listener};
 use crate::tunnel::{Traffic, TunnelState};
 
 /// The largest report a reader accepts; a server with thousands of peers
@@ -315,54 +315,6 @@ impl fmt::Display for StatusReport {
     }
 }
 
-/// Binds a Unix stream socket at `path` with exactly `mode`, and owned by
-/// `group` when one is given, replacing a stale socket but never any other
-/// kind of file.
-///
-/// The socket is bound under a temporary name, restricted, and only then
-/// moved into place, so it is never reachable with the umask's mode.
-pub(crate) fn bind_listener(
-    path: &Path,
-    mode: u32,
-    group: Option<u32>,
-) -> io::Result<UnixListener> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(path)?,
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("{} exists and is not a socket", path.display()),
-            ));
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-
-    let mut temporary = path.as_os_str().to_owned();
-
-    temporary.push(format!(".{}.tmp", std::process::id()));
-
-    let temporary = PathBuf::from(temporary);
-    let _ = fs::remove_file(&temporary);
-    let listener = UnixListener::bind(&temporary)?;
-    // Narrowed first, so a new group never sees the umask's mode either.
-    let placed = fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
-        .and_then(|()| match group {
-            Some(group) => std::os::unix::fs::chown(&temporary, None, Some(group)),
-            None => Ok(()),
-        })
-        .and_then(|()| fs::set_permissions(&temporary, fs::Permissions::from_mode(mode)))
-        .and_then(|()| fs::rename(&temporary, path));
-
-    if let Err(error) = placed {
-        let _ = fs::remove_file(&temporary);
-
-        return Err(error);
-    }
-
-    Ok(listener)
-}
-
 /// The Unix socket a tunnel answers status requests on.
 ///
 /// Binding removes a socket file a previous process left behind. Dropping
@@ -371,7 +323,7 @@ pub(crate) fn bind_listener(
 /// a program that wants to share it can change the mode afterwards.
 #[derive(Debug)]
 pub struct StatusSocket {
-    listener: UnixListener,
+    listener: BoundListener,
     path: PathBuf,
 }
 
@@ -386,10 +338,13 @@ impl StatusSocket {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
         {
-            fs::create_dir_all(parent)?;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
         }
 
-        let listener = bind_listener(path, SOCKET_MODE, None)?;
+        let listener = bind_listener(path, SOCKET_MODE)?;
 
         Ok(Self {
             listener,
@@ -419,7 +374,7 @@ impl StatusSocket {
         send_timeout: Duration,
     ) {
         loop {
-            let mut stream = match self.listener.accept().await {
+            let mut stream = match self.listener.socket.accept().await {
                 Ok((stream, _)) => stream,
                 Err(error) => {
                     log::debug!("status socket: could not accept a connection: {error}");
@@ -451,12 +406,6 @@ impl StatusSocket {
                 }
             }
         }
-    }
-}
-
-impl Drop for StatusSocket {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -769,6 +718,70 @@ mod tests {
 
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&path.0).unwrap(), b"not a socket");
+    }
+
+    #[tokio::test]
+    async fn publishing_and_dropping_leave_unrelated_names_alone() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let directory = tempfile::tempdir().unwrap();
+        let parent = directory.path().join("private");
+        let path = parent.join("status.sock");
+        let listener = StatusSocket::bind(&path).unwrap();
+        assert_eq!(
+            std::fs::metadata(&parent).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            StatusSocket::bind(&path).unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+        drop(listener);
+        let predictable = parent.join(format!("status.sock.{}.tmp", std::process::id()));
+        std::fs::write(&predictable, "keep").unwrap();
+        symlink(&predictable, &path).unwrap();
+        assert!(StatusSocket::bind(&path).is_err());
+        assert!(path.is_symlink());
+        std::fs::remove_file(&path).unwrap();
+
+        let listener = StatusSocket::bind(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "replacement").unwrap();
+        drop(listener);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "replacement");
+        assert_eq!(std::fs::read_to_string(predictable).unwrap(), "keep");
+        assert_eq!(std::fs::read_dir(parent).unwrap().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn staging_does_not_shorten_the_linux_socket_path_limit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let name = "x".repeat(107 - directory.path().as_os_str().len() - 1);
+        let path = directory.path().join(&name);
+        let listener = StatusSocket::bind(&path).unwrap();
+        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+        assert!(StatusSocket::bind(&directory.path().join(format!("{name}x"))).is_err());
+        drop(listener);
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn unprotected_shared_directories_are_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(
+            StatusSocket::bind(&directory.path().join("status.sock"))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
     }
 
     #[test]

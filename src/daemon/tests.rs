@@ -1,6 +1,6 @@
 use std::fs;
 use std::future::pending;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,7 +32,7 @@ impl TempDir {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
 
-        fs::create_dir_all(&path).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
 
         Self(path)
     }
@@ -2609,4 +2609,17 @@ async fn remembered_networks_are_private_and_ignore_an_existing_temporary_file()
     assert_eq!(fs::read_to_string(stale).unwrap(), "unrelated");
     assert!(super::recall(&state).contains("office"));
     manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn dropping_control_preserves_a_replacement_socket() {
+    let directory = TempDir::new();
+    let path = directory.0.join("control.sock");
+    let first = ControlSocket::bind_checked(&path, |_| false).unwrap();
+    fs::remove_file(&path).unwrap();
+    let second = ControlSocket::bind(&path, None).unwrap();
+    drop(first);
+    assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+    drop(second);
+    assert!(!path.exists());
 }
