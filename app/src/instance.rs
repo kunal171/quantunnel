@@ -6,7 +6,11 @@
 //! listens on a socket in the session's runtime directory; a later start
 //! finds it there, says so, and ends.
 
+use nix::unistd::Uid;
+use rustix::fs::OFlags;
+use std::fs::{self, File, Permissions};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -26,7 +30,34 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 pub fn runtime_directory() -> Option<PathBuf> {
     let directory = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
 
-    directory.is_absolute().then_some(directory)
+    private_directory(&directory).then_some(directory)
+}
+
+fn private_directory(directory: &Path) -> bool {
+    directory.is_absolute()
+        && fs::symlink_metadata(directory).is_ok_and(|meta| {
+            meta.is_dir() && meta.uid() == Uid::current().as_raw() && meta.mode() & 0o777 == 0o700
+        })
+}
+
+/// Open a private lock in the session directory without following links.
+pub(crate) fn lock_file(path: &Path) -> io::Result<File> {
+    if !path.parent().is_some_and(private_directory) {
+        return Err(io::Error::other("expected a private runtime directory"));
+    }
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.uid() != Uid::current().as_raw() || meta.nlink() != 1 {
+        return Err(io::Error::other("invalid session lock"));
+    }
+    file.set_permissions(Permissions::from_mode(0o600))?;
+    Ok(file)
 }
 
 /// Where the window listens for later starts, when the session has a place
@@ -45,37 +76,40 @@ pub enum Claim {
     AlreadyOpen,
 }
 
-/// Asks the window listening at `path` to show itself. `false` when
-/// nothing answers there.
-fn ask(path: &Path) -> bool {
-    let Ok(mut stream) = UnixStream::connect(path) else {
-        return false;
-    };
-    let mut answer = [0; SHOW.len()];
-
-    stream.set_read_timeout(Some(ANSWER_TIMEOUT)).is_ok()
-        && stream.set_write_timeout(Some(ANSWER_TIMEOUT)).is_ok()
-        && stream.write_all(SHOW).is_ok()
-        && stream.read_exact(&mut answer).is_ok()
-        && answer == SHOW
-}
-
-/// Claims the window at `path`: either this process is the one window, or
-/// the one that is has been told to show itself.
+/// Claims the window at `path`. Only a refused connection to an existing
+/// socket means it is stale. A busy listener may still be starting up.
 pub fn claim(path: &Path) -> io::Result<Claim> {
-    if ask(path) {
-        return Ok(Claim::AlreadyOpen);
-    }
-
-    // Nothing answers, so a file that is there was left by a window that
-    // is gone.
-    match std::fs::remove_file(path) {
-        Ok(()) => {}
+    let lock = lock_file(&path.with_extension("lock"))?;
+    lock.lock()?;
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.file_type().is_socket() || meta.uid() != Uid::current().as_raw() {
+                return Err(io::Error::other("unexpected file at the window socket"));
+            }
+            match UnixStream::connect(path) {
+                Ok(mut stream) => {
+                    stream.set_read_timeout(Some(ANSWER_TIMEOUT))?;
+                    stream.set_write_timeout(Some(ANSWER_TIMEOUT))?;
+                    stream.write_all(SHOW)?;
+                    let mut answer = [0; SHOW.len()];
+                    stream.read_exact(&mut answer)?;
+                    if answer != SHOW {
+                        return Err(io::Error::other("unexpected window response"));
+                    }
+                    return Ok(Claim::AlreadyOpen);
+                }
+                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                    fs::remove_file(path)?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-
-    UnixListener::bind(path).map(Claim::First)
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, Permissions::from_mode(0o600))?;
+    Ok(Claim::First(listener))
 }
 
 /// Calls `show` each time a later start asks for the window, on a thread

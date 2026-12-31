@@ -77,20 +77,18 @@ fn main() -> ExitCode {
     let listener = match instance::socket_path().map(|path| instance::claim(&path)) {
         Some(Ok(Claim::AlreadyOpen)) => return ExitCode::SUCCESS,
         Some(Ok(Claim::First(listener))) => Some(listener),
-        // Not being able to tell is no reason to refuse a window.
-        Some(Err(_)) | None => None,
+        Some(Err(error)) => {
+            eprintln!("error: could not claim the window: {error}");
+            return ExitCode::FAILURE;
+        }
+        None => None,
     };
-
-    // Only a socket this process made is its to take away again.
-    let listening = listener.is_some().then(instance::socket_path).flatten();
 
     start_tray(&program, &socket);
 
+    // Leave the socket for the next claimant to reclaim under its lock.
+    // The pathname may already belong to another process when we exit.
     let outcome = quantunnel_app::app::run(&socket, listener);
-
-    if let Some(path) = listening {
-        let _ = std::fs::remove_file(path);
-    }
 
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
