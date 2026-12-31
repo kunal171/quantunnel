@@ -223,9 +223,10 @@ fn sync_sessions(sessions: &mut HashMap<u32, IdentityId>, peer: &mut Peer) {
 /// enough: a peer that owns `10.0.0.0/8` must not send as `10.1.2.3` when
 /// another peer owns `10.1.2.3/32`.
 fn address_actions(
-    peer: &Peer,
+    peer: &mut Peer,
     routes: &RoutingTable<IdentityId>,
     link_actions: Vec<Action>,
+    received_length: Option<usize>,
     actions: &mut Vec<ServerAction>,
 ) {
     let identity = peer.identity.id();
@@ -245,6 +246,9 @@ fn address_actions(
                     .and_then(|addresses| routes.lookup(addresses.source));
 
                 if owner == Some(&identity) {
+                    if let Some(length) = received_length {
+                        peer.link.record_received(length);
+                    }
                     actions.push(ServerAction::DeliverPacket(packet));
                 } else {
                     log::debug!(
@@ -645,10 +649,9 @@ impl ServerTunnel {
 
         let mut link_actions = Vec::new();
 
-        peer.link
-            .handle_authenticated(message_type, plaintext, now, &mut link_actions);
+        let received_length = peer.link.handle_authenticated(message_type, plaintext, now, &mut link_actions);
         sync_sessions(&mut self.sessions, peer);
-        address_actions(peer, &self.routes, link_actions, actions);
+        address_actions(peer, &self.routes, link_actions, received_length, actions);
 
         true
     }
@@ -672,7 +675,7 @@ impl ServerTunnel {
         };
 
         let mut link_actions = Vec::new();
-        let received = peer
+        let (received, received_length) = peer
             .link
             .handle_traffic(header, payload, now, &mut link_actions);
 
@@ -689,7 +692,7 @@ impl ServerTunnel {
 
         // The session may have expired the moment it was looked at.
         sync_sessions(&mut self.sessions, peer);
-        address_actions(peer, &self.routes, link_actions, actions);
+        address_actions(peer, &self.routes, link_actions, received_length, actions);
 
         received != Received::UnknownReceiver
     }
@@ -779,7 +782,7 @@ impl ServerTunnel {
 
         peer.link.send_inner_packet(packet, now, &mut link_actions);
         sync_sessions(&mut self.sessions, peer);
-        address_actions(peer, &self.routes, link_actions, &mut actions);
+        address_actions(peer, &self.routes, link_actions, None, &mut actions);
 
         actions
     }
