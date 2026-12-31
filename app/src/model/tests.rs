@@ -858,6 +858,48 @@ fn an_invite_is_saved_for_its_owner_alone_and_then_let_go() {
 }
 
 #[test]
+fn invalid_invite_preserves_the_existing_file_and_can_be_retried() {
+    let directory = scratch("invalid-replacement");
+    let path = directory.join("phone.invite");
+    std::fs::write(&path, "original").unwrap();
+    let mut model = holding_an_invite();
+    model.unsaved.as_mut().unwrap().text = InviteText::new("invalid");
+
+    model.start_saving().unwrap();
+    model.save_invite(Some(&path));
+
+    assert_eq!(model.message().unwrap().tone, Tone::Bad);
+    assert!(model.unsaved().is_some());
+    assert!(!model.saving());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn failed_invite_publication_cleans_up_and_replacing_a_link_leaves_its_target_alone() {
+    let directory = scratch("invite-publication");
+    let path = directory.join("phone.invite");
+    std::fs::create_dir(&path).unwrap();
+    let mut model = holding_an_invite();
+    model.save_invite(Some(&path));
+    assert_eq!(model.message().unwrap().tone, Tone::Bad);
+    assert!(model.unsaved().is_some());
+    assert!(path.is_dir());
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+
+    std::fs::remove_dir(&path).unwrap();
+    let original = directory.join("original");
+    std::fs::write(&original, "unchanged").unwrap();
+    std::os::unix::fs::symlink(&original, &path).unwrap();
+    model.save_invite(Some(&path));
+    assert!(model.unsaved().is_none());
+    assert!(!path.is_symlink());
+    assert_eq!(Invite::load(&path).unwrap().name, "laptop");
+    assert_eq!(std::fs::read_to_string(original).unwrap(), "unchanged");
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn an_invite_that_could_not_be_saved_is_kept() {
     let directory = scratch("unsaved");
     let mut model = holding_an_invite();

@@ -501,6 +501,19 @@ impl Invite {
     pub fn save(&self, path: &Path) -> Result<(), InviteError> {
         save_text(path, &self.to_text())
     }
+
+    /// Atomically saves a private invite, replacing an existing directory
+    /// entry only after the new file has been written and synced. Use this
+    /// after explicit overwrite approval. [Self::save] refuses to overwrite.
+    pub fn save_replacing(&self, path: &Path) -> Result<(), InviteError> {
+        let text = self.to_text();
+        persistence::replace(path, &text, 0o600).map_err(io_error(path))?;
+        // Publication succeeded. A directory sync failure cannot undo it.
+        if let Err(error) = persistence::sync_directory(directory_of(path)) {
+            log::warn!("{} saved, durability uncertain: {error}", path.display());
+        }
+        Ok(())
+    }
 }
 
 impl Enrollment {

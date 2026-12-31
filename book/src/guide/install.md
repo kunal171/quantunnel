@@ -1,73 +1,61 @@
 # Install
 
-## In one line
-
-```bash
-curl -fsSL https://github.com/kunal171/quantunnel/releases/latest/download/get.sh | sudo sh
-```
-
-The script finds out what the system is, downloads the file for it from the latest release,
-checks it against the checksum published beside it, and installs it. Which file that is, is
-the table [below](#which-file): the `.deb` on Ubuntu from 22.04 and Debian from 12, the `.rpm`
-on Fedora, RHEL and its relatives (and the application's `.rpm` beside it where there is a
-desktop and a C library new enough), and the statically linked command with
-[its installer](#the-installer) everywhere else, older Ubuntu and Debian included. It needs
-`curl` or `wget`, and ends by naming the next command.
-
-On a server, where the desktop application is of no use, ask for the command alone. This
-works on every system:
-
-```bash
-curl -fsSL https://github.com/kunal171/quantunnel/releases/latest/download/get.sh | sudo sh -s -- --command-only
-```
-
-| Option | What it does |
-|---|---|
-| `--command-only` | Installs the statically linked command and the services, whatever the system. |
-| `--version X.Y.Z` | Installs that release. Each release's script installs the release it came with. |
-| `--from DIRECTORY` | Takes the release's files from a directory instead of downloading them, for a machine without a connection. |
-
-To read the script before running it, download it first:
-
-```bash
-curl -fsSLO https://github.com/kunal171/quantunnel/releases/latest/download/get.sh
-less get.sh
-sudo sh get.sh
-```
-
-The checksum guards against a file damaged on the way. It comes from the same place as the
-file, so it does not guard against a release that was itself tampered with. The script and the
-files are fetched over HTTPS only.
-
-Running it again installs the same release again, or a newer one over an older one; your
-networks in `/etc/quantunnel` are left alone. To remove Quantunnel, use what installed it:
-`sudo apt remove quantunnel`, `sudo dnf remove quantunnel`, or the archive's
-`sudo ./install.sh --uninstall`.
-
-The rest of this page is the same thing by hand.
-
 ## Verify a release before installing
 
-For releases with GitHub build attestations, download the file you plan to use
-and check its provenance before running it or installing it as root. Use a
-[GitHub CLI with attestation support](https://cli.github.com/manual/gh_attestation_verify).
-Set `tag` to the exact release tag you intend to install. Version 0.30.0
-and earlier only provide checksums.
+Start in a new private directory with an authenticated
+[GitHub CLI that supports attestation verification](https://cli.github.com/manual/gh_attestation_verify).
+Choose the exact tag from the [releases](https://github.com/kunal171/quantunnel/releases).
+Verify downloads as your normal user before granting root privileges. Stop if any check
+fails. A checksum downloaded alongside a package can be replaced along with the package.
+
+### Verify a package directly
+
+For v0.31.0, verify each package or archive directly. Its installer only checked sidecar
+checksums. Versions through v0.30.0 have no build attestations. This example downloads
+the v0.31.0 Debian package. For another system use the exact [filename below](#which-file).
+For two RPMs run the checks for each file before installing either.
 
 ```bash
-tag="$(gh release view --repo kunal171/quantunnel --json tagName --jq .tagName)"
-file="get.sh"
+tag=v0.31.0
+file="quantunnel_0.31.0_$(dpkg --print-architecture).deb"
 gh release download "$tag" --repo kunal171/quantunnel --pattern "$file" &&
   gh attestation verify "$file" --repo kunal171/quantunnel \
     --signer-workflow kunal171/quantunnel/.github/workflows/release.yml \
-    --source-ref "refs/tags/$tag"
+    --source-ref "refs/tags/$tag" &&
+  sudo apt install "./$file"
 ```
 
-Run this in an empty directory. To verify a package or archive, set `file` to
-its exact release filename. Each check applies only to that file. The installer
-checks subsequent downloads with SHA-256. For provenance verification of the
-package itself, verify the package separately and install the verified local
-copy using the instructions below. If verification fails, stop before installing.
+### Verify the automatic installer
+
+For releases containing the new installer, set `tag` to the exact published tag you
+intend to use. This command stops before installation if the script lacks embedded
+package digests. Never pipe a downloaded script into a privileged shell.
+
+```bash
+gh release download "${tag:?Set tag to the exact release tag first}" \
+    --repo kunal171/quantunnel --pattern get.sh &&
+  gh attestation verify get.sh --repo kunal171/quantunnel \
+    --signer-workflow kunal171/quantunnel/.github/workflows/release.yml \
+    --source-ref "refs/tags/$tag" &&
+  grep -q '^pinned_digest()' get.sh &&
+  sudo sh ./get.sh
+```
+
+The attestation covers the installer's version and embedded SHA-256 digests. The
+installer checks the exact filename and digest of each selected package before
+installing anything. This also works offline. Transfer the verified script and
+the packages over a trusted channel and protect them from changes after verification.
+These checks depend on trusting the release workflow and the local verifier.
+
+| Option | What it does |
+|---|---|
+| `--command-only` | Installs the static command and services without the desktop. |
+| `--from DIRECTORY` | Checks local packages against the verified script for that same release. |
+| `--version X.Y.Z` | For a different version, requires online GitHub CLI attestation verification of each package as the installing user. Prefer verifying the matching script as your normal user. |
+
+The script chooses the package for your system and uses curl or wget for downloads.
+To remove Quantunnel use `sudo apt remove quantunnel`, `sudo dnf remove quantunnel`,
+or the archive's `sudo ./install.sh --uninstall`.
 
 ## Which file
 

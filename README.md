@@ -34,18 +34,16 @@ guide, or go straight to the
 
 ## Quick start
 
-On the server, with its public address:
+On the server, [verify and install the release](book/src/guide/install.md#verify-a-release-before-installing)
+before running anything as root. Use the same procedure on the client. With the server's
+public address, create the network and issue an invite.
 
 ```bash
-curl -fsSL https://github.com/kunal171/quantunnel/releases/latest/download/get.sh | sudo sh
 sudo quantunnel server setup office --endpoint 203.0.113.10 --open-firewall
 sudo quantunnel invite office laptop --full-tunnel --dns 9.9.9.9 --kill-switch
 ```
 
-The first line installs Quantunnel, choosing the package for the system
-([what it does](https://kunal171.github.io/quantunnel/guide/install.html)). The second creates the server and starts it as a service; the third adds a device
-whose traffic all goes through it. `--open-firewall` opens the machine's own firewall for the
-server; at a cloud provider, allow UDP port 51820 in their console too
+At a cloud provider, allow UDP port 51820 in the provider's console too
 ([how](https://kunal171.github.io/quantunnel/guide/server.html)). The server can be any Linux:
 there is a `.deb`, an `.rpm` (and one of the desktop application), and a statically linked command. If a device cannot connect,
 `sudo quantunnel server doctor office` says why.

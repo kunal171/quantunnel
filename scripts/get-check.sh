@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the one-line installer, packaging/get.sh, on the systems it has to
+# Runs the installer, packaging/get.sh, on the systems it has to
 # tell apart, in containers, and checks that each gets the file meant for it.
 #
 #   scripts/get-check.sh <package.deb> <package.rpm> <static release directory> <app.rpm>
@@ -39,7 +39,7 @@ rm -rf "${FILES:?}/$archive"
 (cd "$FILES/release" && for file in quantunnel*; do sha256sum "$file" > "$file.sha256"; done)
 
 # The script as a release publishes it: with its version filled in.
-"$ROOT/scripts/stamp-get.sh" "$VERSION" "$FILES/get.sh"
+"$ROOT/scripts/stamp-get.sh" "$VERSION" "$FILES/get.sh" "$FILES/release"
 cp "$ROOT/packaging/get.sh" "$FILES/get-unreleased.sh"
 
 # What runs inside each container. It prints one "ok" line per check and
@@ -63,6 +63,7 @@ echo "ok   a copy that is not from a release asks for a version"
 cp -r /files/release /tmp/damaged
 for file in /tmp/damaged/*.deb /tmp/damaged/*.rpm /tmp/damaged/*.tar.gz; do
     echo damage >> "$file"
+    sha256sum "$file" > "$file.sha256"
 done
 if printed="$(sh /files/get.sh --from /tmp/damaged $OPTIONS 2>&1)"; then
     fail "a damaged file was installed"
@@ -73,7 +74,7 @@ case "$printed" in
 esac
 [ ! -e /usr/bin/quantunnel ] && [ ! -e /usr/local/bin/quantunnel ] &&
     [ ! -e /usr/bin/quantunnel-app ] || fail "a damaged file left a program behind"
-echo "ok   a file that does not match its checksum is refused"
+echo "ok   replacing both package and sidecar cannot change the trusted digest"
 
 printed="$(sh /files/get.sh --from /files/release $OPTIONS 2>&1)" || {
     echo "$printed" >&2

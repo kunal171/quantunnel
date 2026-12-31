@@ -2,7 +2,7 @@
 
 ## In one command
 
-With Quantunnel [installed](install.md#in-one-line):
+With Quantunnel [installed](install.md#verify-a-release-before-installing):
 
 ```bash
 sudo quantunnel server setup office --endpoint 203.0.113.10

@@ -142,11 +142,10 @@ jobs:
           test -s notes.md
           echo "VERSION=${version}" >> "$GITHUB_ENV"
 
-      # The script behind the one-line install. It carries this release's
-      # version, so the copy at releases/latest installs the latest release.
-      - name: Make the one-line installer
+      # Attest the version and package digests together with the installer.
+      - name: Stamp the release installer
         run: |
-          scripts/stamp-get.sh "${VERSION}" get.sh
+          scripts/stamp-get.sh "${VERSION}" get.sh .
           sha256sum get.sh > get.sh.sha256
 
       - name: Check that every package is here

@@ -352,17 +352,13 @@ One difference follows from static linking: host names are looked up by the C li
 linked in, from `/etc/hosts` and the resolvers in `/etc/resolv.conf`, without the system's
 other name sources. A lookup that nothing answers ends by timeout, not at once.
 
-A person should not have to know which of these files is theirs, so each release also carries
-`get.sh` (`packaging/get.sh`), to be piped into a shell. It chooses by what the system has: the
-`.deb` where there is `apt` and a C library new enough for it, the `.rpm` where there is `dnf`
-or `yum` (with the application's `.rpm` where a graphical session is listed for logging in
-and the C library is new enough), and the static archive with its installer everywhere else. It checks the file against
-its published checksum before anything is installed, and hands the installing to the system's
-own package tool, so removal and upgrades stay that tool's business. The release fills the
-script's version in (`scripts/stamp-get.sh`), which is why the copy at `releases/latest`
-installs the latest release without asking any API what that is. Every command the script
-starts reads from `/dev/null`: the script itself arrives on standard input, and a child that
-read from it would swallow the rest.
+The [installation guide](../book/src/guide/install.md) explains how to verify `get.sh`
+before running it as root. The release workflow embeds the version and package digests
+with `scripts/stamp-get.sh` before attesting the script. The installer chooses a Debian
+package, RPMs or a static archive and checks all selected files against those pins before
+installation. Offline installation requires the matching script. For a different online
+version the installer requires a GitHub attestation for each package from the release
+workflow at the requested tag.
 
 ## Testing
 

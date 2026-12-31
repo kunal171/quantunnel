@@ -2,14 +2,10 @@
 # Installs Quantunnel on this computer: finds out what system this is, takes
 # the file for it from the release, checks it, and installs it.
 #
-#   curl -fsSL https://github.com/kunal171/quantunnel/releases/latest/download/get.sh | sudo sh
+# Verify this script's release attestation before running it with sudo.
+# See book/src/guide/install.md. The verified script pins its packages.
 #
-# or, to read it first:
-#
-#   curl -fsSLO https://github.com/kunal171/quantunnel/releases/latest/download/get.sh
-#   sudo sh get.sh
-#
-# Options, after `sh -s --` when the script comes through a pipe:
+# Options:
 #
 #   --command-only   the command and the services without the desktop
 #                    application, whatever the system: what a server needs.
@@ -24,6 +20,7 @@ set -eu
 # The release this copy of the script installs. Filled in when a release is
 # made; the copy in the source tree has none.
 VERSION=""
+STAMPED_VERSION="$VERSION"
 RELEASES="https://github.com/kunal171/quantunnel/releases/download"
 
 WORK=
@@ -119,13 +116,38 @@ fetch() {
     die "could not download $RELEASES/v$VERSION/$1"
 }
 
-# verify <file>: against the checksum published beside it.
+# The release workflow attests this script including these filename/digest
+# pairs. Never use a checksum fetched beside a package as the trust anchor.
+pinned_digest() {
+    while read -r digest name; do
+        if [ "$name" = "$1" ]; then
+            printf '%s\n' "$digest"
+            return 0
+        fi
+    done <<'QUANTUNNEL_HASHES'
+# RELEASE_DIGESTS
+QUANTUNNEL_HASHES
+    return 1
+}
+
 verify() {
-    if has sha256sum; then
-        (cd "$WORK" && sha256sum -c "$1.sha256" >/dev/null 2>&1 </dev/null)
+    if [ "$VERSION" = "$STAMPED_VERSION" ]; then
+        expected="$(pinned_digest "$1")" || die "no release digest for $1; nothing was installed"
+        if has sha256sum; then
+            actual="$(sha256sum < "$WORK/$1")"
+        else
+            actual="$(shasum -a 256 < "$WORK/$1")"
+        fi
+        [ "${actual%% *}" = "$expected" ] ||
+            die "$1 does not match its checksum; nothing was installed"
     else
-        (cd "$WORK" && shasum -a 256 -c "$1.sha256" >/dev/null 2>&1 </dev/null)
-    fi || die "$1 does not match its checksum; nothing was installed"
+        # A different release is outside the signed manifest. Verify the
+        # package itself against that tag and the repository's release job.
+        gh attestation verify "$WORK/$1" --repo kunal171/quantunnel \
+            --signer-workflow kunal171/quantunnel/.github/workflows/release.yml \
+            --source-ref "refs/tags/v$VERSION" </dev/null ||
+            die "could not verify the release attestation for $1; nothing was installed"
+    fi
 }
 
 install_deb() {
@@ -215,7 +237,12 @@ main() {
     [ "$(id -u)" -eq 0 ] || die "installing needs root; run this with sudo"
 
     [ -n "$FROM" ] || has curl || has wget || die "this needs curl or wget to download with"
-    has sha256sum || has shasum || die "this needs sha256sum to check what it downloads"
+    if [ "$VERSION" = "$STAMPED_VERSION" ]; then
+        has sha256sum || has shasum || die "this needs sha256sum or shasum"
+    else
+        [ -z "$FROM" ] || die "offline installation requires the verified get.sh from that release"
+        has gh || die "another version requires gh attestation verify or its own verified get.sh"
+    fi
 
     kind="$(choose)"
     app=
@@ -239,12 +266,10 @@ main() {
         say "Downloading $file"
     fi
     fetch "$file"
-    fetch "$file.sha256"
     verify "$file"
     if [ -n "$app" ]; then
         [ -n "$FROM" ] || say "Downloading $app"
         fetch "$app"
-        fetch "$app.sha256"
         verify "$app"
     fi
 
