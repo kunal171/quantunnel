@@ -158,7 +158,7 @@ impl Link {
 
     /// Passes an inner packet on only if it is an IPv4 or IPv6 packet from
     /// an allowed address.
-    fn deliver(&mut self, packet: Vec<u8>, actions: &mut Vec<Action>) {
+    fn deliver(&mut self, packet: Vec<u8>, actions: &mut Vec<Action>) -> Option<usize> {
         let source = match packet::addresses(&packet) {
             Ok(addresses) => addresses.source,
             Err(error) => {
