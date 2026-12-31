@@ -3021,6 +3021,7 @@ dependencies = [
  "eframe",
  "egui_kittest",
  "ksni",
+ "nix",
  "quantunnel",
  "rfd",
  "rustix 1.1.6",

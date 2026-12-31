@@ -624,7 +624,7 @@ fn only_a_real_invite_is_sent_and_the_pasted_text_is_cleared() {
     let mut model = Model::new();
 
     model.apply(polled(Vec::new(), None));
-    model.invite_text = "hello".to_owned();
+    model.invite_text = InviteText::new("hello");
 
     assert_eq!(model.join_text("hello"), None);
     assert!(
@@ -638,14 +638,14 @@ fn only_a_real_invite_is_sent_and_the_pasted_text_is_cleared() {
 
     let text = invite_text();
 
-    model.invite_text = text.clone();
+    model.invite_text = InviteText::new(text.clone());
 
     let Some(Action::Join(sent)) = model.join_text(&text) else {
         panic!("a valid invite was not sent");
     };
 
-    assert!(Invite::from_text(&sent).is_ok());
-    assert!(model.invite_text.is_empty());
+    assert!(Invite::from_text(sent.as_str()).is_ok());
+    assert!(model.invite_text.as_str().is_empty());
     assert_eq!(model.headline().text, "Joining…");
 
     model.apply(Update::Finished(
@@ -706,8 +706,13 @@ fn a_removal_waiting_for_confirmation_is_dropped_when_the_network_is_gone() {
 }
 
 #[test]
-fn an_action_never_prints_its_invite() {
-    let printed = format!("{:?}", Action::Join("private_key = secret".to_owned()));
+fn neither_the_model_nor_an_action_prints_the_pasted_invite() {
+    let mut model = Model::new();
+    model.invite_text = InviteText::new("private_key = secret");
+    assert!(!format!("{model:?}").contains("secret"));
+    let action = Action::Join(std::mem::take(&mut model.invite_text));
+    assert!(model.invite_text.as_str().is_empty());
+    let printed = format!("{action:?}");
 
     assert!(!printed.contains("secret"), "{printed}");
 }

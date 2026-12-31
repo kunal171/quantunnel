@@ -151,7 +151,7 @@ pub enum Request {
     /// Join a network from the text of an invite.
     Join {
         /// The contents of an invite file. It holds a private key.
-        invite: String,
+        invite: InviteText,
     },
     /// Forget a network and delete its configuration and keys.
     Leave {
@@ -274,9 +274,9 @@ pub enum Response {
     },
 }
 
-/// The text of an invite on its way to whoever asked for it. It holds a
+/// The text of an invite sent to or received from the daemon. It holds a
 /// private key: it is never printed by `Debug`, and is erased when dropped.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct InviteText(String);
 
@@ -286,9 +286,20 @@ impl InviteText {
         Self(text.into())
     }
 
+    /// Borrow the underlying buffer for editing in a text widget.
+    pub fn as_mut_string(&mut self) -> &mut String {
+        &mut self.0
+    }
+
     /// The text, to write to a file or hand to `Invite::from_text`.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl From<zeroize::Zeroizing<String>> for InviteText {
+    fn from(mut text: zeroize::Zeroizing<String>) -> Self {
+        Self(std::mem::take(&mut *text))
     }
 }
 
@@ -1037,12 +1048,7 @@ impl Manager {
             Request::Status { network } => self.status(network.as_deref()).await,
             Request::Connect { network } => self.connect(&network).await,
             Request::Disconnect { network } => self.disconnect(network.as_deref()).await,
-            Request::Join { mut invite } => {
-                let result = self.join(&invite);
-
-                invite.zeroize();
-                result
-            }
+            Request::Join { invite } => self.join(invite.as_str()),
             Request::Leave { network } => self.leave(&network).await,
             Request::Servers => Ok(Response::Servers {
                 servers: self.servers().await,
@@ -1277,7 +1283,7 @@ impl Manager {
         Ok(Response::Invited {
             server: server.to_owned(),
             device,
-            invite: InviteText::new(invite.to_text().as_str()),
+            invite: invite.to_text().into(),
         })
     }
 
