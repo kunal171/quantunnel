@@ -36,13 +36,7 @@ fn pretend_tunnels() -> Launcher {
 // ANCHOR: client
 /// What an application does: one request, one answer.
 fn ask(socket: &Path, request: Request) -> Result<Response, Box<dyn Error + Send + Sync>> {
-    println!(
-        "> {}",
-        serde_json::to_string(&request)?
-            .chars()
-            .take(72)
-            .collect::<String>()
-    );
+    println!("> {request:?}");
 
     let response = daemon::request(socket, &request)?;
 
@@ -51,7 +45,10 @@ fn ask(socket: &Path, request: Request) -> Result<Response, Box<dyn Error + Send
     Ok(response)
 }
 
-fn application(socket: &Path, invite: String) -> Result<(), Box<dyn Error + Send + Sync>> {
+fn application(
+    socket: &Path,
+    invite: daemon::InviteText,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     ask(socket, Request::Networks)?;
     ask(socket, Request::Join { invite })?;
     ask(
@@ -90,7 +87,7 @@ fn application(socket: &Path, invite: String) -> Result<(), Box<dyn Error + Send
 // ANCHOR_END: client
 
 /// An invite like the one `quantunnel invite` writes on a server.
-fn invite() -> Result<String, Box<dyn Error + Send + Sync>> {
+fn invite() -> Result<daemon::InviteText, Box<dyn Error + Send + Sync>> {
     let invite = Invite {
         network: "office".to_owned(),
         name: "laptop".to_owned(),
@@ -105,7 +102,7 @@ fn invite() -> Result<String, Box<dyn Error + Send + Sync>> {
         identity: PrivateIdentity::generate()?,
     };
 
-    Ok(invite.to_text().to_string())
+    Ok(invite.to_text().into())
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]

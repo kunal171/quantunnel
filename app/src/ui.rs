@@ -211,20 +211,22 @@ fn add_network(ui: &mut egui::Ui, model: &mut Model, outcome: &mut Outcome) {
             .id_salt("pasted invite")
             .max_height(90.0)
             .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut model.invite_text)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("The contents of the invite file"),
-                );
+                // Don't retain a separate undo history of private keys across frames.
+                egui::TextEdit::multiline(model.invite_text.as_mut_string())
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("The contents of the invite file")
+                    .show(ui)
+                    .state
+                    .clear_undoer();
             });
 
-        let ready = idle && !model.invite_text.trim().is_empty();
+        let ready = idle && !model.invite_text.as_str().trim().is_empty();
 
         if ui.add_enabled(ready, egui::Button::new("Join")).clicked() {
             let text = std::mem::take(&mut model.invite_text);
 
-            outcome.actions.extend(model.join_text(&text));
+            outcome.actions.extend(model.join_text(text.as_str()));
         }
     });
 }

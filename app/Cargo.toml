@@ -21,6 +21,7 @@ eframe = { version = "0.38.0", default-features = false, features = ["accesskit"
 # and with `tokio` switched on as well that support would need a Tokio
 # runtime it does not start.
 ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
+nix = { version = "0.31.3", features = ["user"] }
 quantunnel = { path = "..", default-features = false }
 # The system's own "open file" window, through the desktop portal.
 rfd = "0.18.0"

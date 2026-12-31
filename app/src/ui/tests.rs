@@ -98,7 +98,10 @@ fn a_user_who_is_not_allowed_can_ask_to_be_with_one_click() {
 
     // Without a name there is only the command to copy.
     assert!(shows(&harness, "You are not allowed to use Quantunnel yet"));
-    assert!(shows(&harness, "sudo usermod -aG quantunnel \"$USER\""));
+    assert!(shows(
+        &harness,
+        "sudo usermod -aG quantunnel \"$(/usr/bin/id -run)\""
+    ));
     assert!(!shows(&harness, "Allow me to use Quantunnel…"));
 
     harness.state_mut().model.user = Some("alice".to_owned());
@@ -346,7 +349,7 @@ fn a_pasted_invite_is_joined_and_anything_else_is_explained() {
     click(&mut harness, "Paste an invite instead");
     harness.run_steps(8);
 
-    harness.state_mut().model.invite_text = "not an invite".to_owned();
+    harness.state_mut().model.invite_text = quantunnel::daemon::InviteText::new("not an invite");
     harness.run_steps(2);
     click(&mut harness, "Join");
     assert!(harness.state().actions.is_empty());
@@ -356,11 +359,11 @@ fn a_pasted_invite_is_joined_and_anything_else_is_explained() {
             .is_some()
     );
 
-    harness.state_mut().model.invite_text = invite_text();
+    harness.state_mut().model.invite_text = quantunnel::daemon::InviteText::new(invite_text());
     harness.run_steps(2);
     click(&mut harness, "Join");
     assert!(matches!(harness.state().actions[..], [Action::Join(_)]));
-    assert!(harness.state().model.invite_text.is_empty());
+    assert!(harness.state().model.invite_text.as_str().is_empty());
 }
 
 #[test]

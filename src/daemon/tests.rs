@@ -237,14 +237,14 @@ fn manager(directory: &TempDir, tunnels: &Tunnels) -> Manager {
 
 /// The text of an invite to a network called `network`, which takes all of
 /// the device's traffic.
-fn invite_text(network: &str) -> String {
+fn invite_text(network: &str) -> InviteText {
     invite_for(network, "10.210.0.2/24", &["0.0.0.0/0"], true)
 }
 
 /// The text of an invite to `network` that gives the device `address` and
 /// reaches `allowed_ips`; with `full_tunnel` it takes all traffic and has a
 /// kill switch.
-fn invite_for(network: &str, address: &str, allowed_ips: &[&str], full_tunnel: bool) -> String {
+fn invite_for(network: &str, address: &str, allowed_ips: &[&str], full_tunnel: bool) -> InviteText {
     let invite = Invite {
         network: network.to_owned(),
         name: "laptop".to_owned(),
@@ -262,7 +262,7 @@ fn invite_for(network: &str, address: &str, allowed_ips: &[&str], full_tunnel: b
         identity: PrivateIdentity::generate().unwrap(),
     };
 
-    invite.to_text().to_string()
+    invite.to_text().into()
 }
 
 /// Joins `network` as one that carries only its own traffic: the device is
@@ -371,11 +371,24 @@ fn requests_and_responses_have_the_documented_shape() {
 }
 
 #[test]
+fn join_keeps_the_existing_json_string_format() {
+    let wire = r#"{"command":"join","invite":"sample"}"#;
+    let request: Request = serde_json::from_str(wire).unwrap();
+    assert_eq!(
+        request,
+        Request::Join {
+            invite: InviteText::new("sample")
+        }
+    );
+    assert_eq!(serde_json::to_string(&request).unwrap(), wire);
+}
+
+#[test]
 fn a_request_never_prints_its_invite() {
     let printed = format!(
         "{:?}",
         Request::Join {
-            invite: "private_key = \"secret\"".to_owned()
+            invite: InviteText::new("private_key = \"secret\"")
         }
     );
 
@@ -626,7 +639,7 @@ async fn what_cannot_be_done_is_refused_and_starts_nothing() {
 
     let garbage = manager
         .handle(Request::Join {
-            invite: "hello".to_owned(),
+            invite: InviteText::new("hello"),
         })
         .await;
 

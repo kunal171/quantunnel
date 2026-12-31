@@ -1714,7 +1714,7 @@ fn net(socket: &Path, action: &NetAction) -> Result<(), RunError> {
             let response = ask(
                 socket,
                 &Request::Join {
-                    invite: text.to_string(),
+                    invite: text.into(),
                 },
             )?;
 

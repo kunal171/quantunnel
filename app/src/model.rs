@@ -76,7 +76,7 @@ pub enum Action {
     /// Disconnect from this network, or stop connecting to it.
     Disconnect(String),
     /// Join a network; the text of its invite.
-    Join(String),
+    Join(InviteText),
     /// Forget this network.
     Leave(String),
     /// Add a device to a server this computer runs.
@@ -241,7 +241,7 @@ pub struct Model {
     /// The outcome of the last request, until the next one or until dismissed.
     message: Option<Notice>,
     /// The invite being pasted. It is erased as soon as it has been sent.
-    pub invite_text: String,
+    pub invite_text: InviteText,
     /// The network whose removal is waiting for a second click.
     pub confirming_leave: Option<String>,
     /// The name of the person using the application, when it is known and
@@ -617,8 +617,8 @@ impl Model {
 
         match Invite::from_text(text) {
             Ok(invite) => {
-                self.invite_text.clear();
-                self.start(Action::Join(invite.to_text().to_string()))
+                self.invite_text = InviteText::default();
+                self.start(Action::Join(invite.to_text().into()))
             }
             Err(error) => {
                 self.message = Some(Notice::new(Tone::Bad, format!("That is {error}.")));
