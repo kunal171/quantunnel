@@ -162,7 +162,8 @@ impl KillSwitch {
 
         // Losing the DHCP lease would take the physical link down, and the
         // tunnel with it.
-        output.push("udp sport 68 udp dport 67 accept".to_owned());
+        output.push("ip daddr 255.255.255.255 udp sport 68 udp dport 67 accept".to_owned());
+        output.push("ip6 daddr ff02::1:2 udp sport 546 udp dport 547 accept".to_owned());
 
         let mut forward = vec![
             format!("oifname \"{interface}\" accept"),
@@ -383,10 +384,11 @@ impl Nat {
     /// With an IPv6 network there are two tables, one for each kind of
     /// address, and the one script puts both in place together.
     pub fn ruleset(&self) -> String {
-        let mut script = self.table("ip", "ip", &self.network.to_string());
+        let table = self.table_name();
+        let mut script = self.table("ip", "ip", &self.network.to_string(), &table);
 
         if let Some(network) = self.network6 {
-            script.push_str(&self.table("ip6", "ip6", &network.to_string()));
+            script.push_str(&self.table("ip6", "ip6", &network.to_string(), &table));
         }
 
         script
@@ -394,11 +396,11 @@ impl Nat {
 
     /// One family's table: `family` names the table's family and `match_on`
     /// the header its source address is read from.
-    fn table(&self, family: &str, match_on: &str, network: &str) -> String {
+    fn table(&self, family: &str, match_on: &str, network: &str, table: &str) -> String {
         let interface = &self.tunnel_interface;
 
         format!(
-            "table {family} {NAT_TABLE}\n\
+            "table {family} {table}\n\
              delete table {family} {NAT_TABLE}\n\
              table {family} {NAT_TABLE} {{\n\
              \x20   chain postrouting {{\n\
@@ -417,8 +419,8 @@ impl Nat {
 
 /// The script that removes one family's translation table and succeeds if
 /// it is not there.
-fn nat_removal_script(family: &str) -> String {
-    format!("table {family} {NAT_TABLE}\ndelete table {family} {NAT_TABLE}\n")
+fn nat_removal_script(family: &str, table: &str) -> String {
+    format!("table {family} {table}\ndelete table {family} {table}\n")
 }
 
 /// Turns IPv4 forwarding on, and says whether it was off.
@@ -519,6 +521,7 @@ pub struct InstalledNat {
     /// When something else had it on, it is left alone.
     enabled_forwarding: bool,
     ipv6_forwarding: Ipv6Forwarding,
+    table: String,
 }
 
 impl InstalledNat {
@@ -538,6 +541,7 @@ impl InstalledNat {
             active6: false,
             enabled_forwarding,
             ipv6_forwarding: Ipv6Forwarding::default(),
+            table: nat.table_name(),
         };
 
         if nat.network6.is_some() {
@@ -550,7 +554,7 @@ impl InstalledNat {
         } else {
             // A table left by an earlier server that had an IPv6 network.
             // A host without IPv6 has no such family, which is as good.
-            let _ = run_nft(&nat_removal_script("ip6"));
+            let _ = run_nft(&nat_removal_script("ip6", &nat.table_name()));
         }
 
         run_nft(&nat.ruleset())?;
@@ -566,30 +570,47 @@ impl InstalledNat {
     }
 
     /// Whether installing had to turn IPv6 forwarding on.
+    fn table_name(&self) -> String {
+        format!("{NAT_TABLE}_{}", self.tunnel_interface)
+    }
+
     pub const fn enabled_ipv6_forwarding(&self) -> bool {
         self.ipv6_forwarding.enabled
     }
 
     /// Removes the tables and restores forwarding. Safe to call twice.
     pub fn remove(&mut self) -> Result<(), FirewallError> {
+        let mut first_error = None;
+
         if self.active {
-            run_nft(&nat_removal_script("ip"))?;
-            self.active = false;
+            if let Err(error) = run_nft(&nat_removal_script("ip", &self.table)) {
+                first_error.get_or_insert(error);
+            } else {
+                self.active = false;
+            }
         }
 
         if self.active6 {
-            run_nft(&nat_removal_script("ip6"))?;
-            self.active6 = false;
+            if let Err(error) = run_nft(&nat_removal_script("ip6", &self.table)) {
+                first_error.get_or_insert(error);
+            } else {
+                self.active6 = false;
+            }
         }
 
         if self.enabled_forwarding {
-            std::fs::write(IPV4_FORWARDING, "0\n")?;
-            self.enabled_forwarding = false;
+            if let Err(error) = std::fs::write(IPV4_FORWARDING, "0\n") {
+                first_error.get_or_insert(FirewallError::Io(error));
+            } else {
+                self.enabled_forwarding = false;
+            }
         }
 
-        restore_ipv6_forwarding(Path::new(IPV6_SETTINGS), &mut self.ipv6_forwarding)?;
+        if let Err(error) = restore_ipv6_forwarding(Path::new(IPV6_SETTINGS), &mut self.ipv6_forwarding) {
+            first_error.get_or_insert(FirewallError::Io(error));
+        }
 
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 }
 
@@ -673,9 +694,9 @@ mod tests {
     fn the_translation_is_exactly_as_documented() {
         let nat = Nat::new("qtun0", "10.210.0.0/24".parse().unwrap()).unwrap();
         let expected = "\
-table ip quantunnel_nat
-delete table ip quantunnel_nat
-table ip quantunnel_nat {
+table ip quantunnel_nat_qtun0
+delete table ip quantunnel_nat_qtun0
+table ip quantunnel_nat_qtun0 {
     chain postrouting {
         type nat hook postrouting priority srcnat; policy accept;
         ip saddr 10.210.0.0/24 oifname != \"qtun0\" masquerade
@@ -692,7 +713,7 @@ table ip quantunnel_nat {
         assert_eq!(nat.ipv6_network(), None);
         assert_eq!(
             nat_removal_script("ip"),
-            "table ip quantunnel_nat\ndelete table ip quantunnel_nat\n"
+            "table ip quantunnel_nat_qtun0\ndelete table ip quantunnel_nat_qtun0\n"
         );
         assert!(matches!(
             Nat::new("qtun0\" accept", "10.210.0.0/24".parse().unwrap()),
@@ -707,9 +728,9 @@ table ip quantunnel_nat {
             .clone()
             .with_ipv6("fd00:210::/64".parse().unwrap());
         let expected = "\
-table ip6 quantunnel_nat
-delete table ip6 quantunnel_nat
-table ip6 quantunnel_nat {
+table ip6 quantunnel_nat_qtun0
+delete table ip6 quantunnel_nat_qtun0
+table ip6 quantunnel_nat_qtun0 {
     chain postrouting {
         type nat hook postrouting priority srcnat; policy accept;
         ip6 saddr fd00:210::/64 oifname != \"qtun0\" masquerade
@@ -726,7 +747,7 @@ table ip6 quantunnel_nat {
         assert_eq!(nat.ruleset(), format!("{}{expected}", ipv4_only.ruleset()));
         assert_eq!(
             nat_removal_script("ip6"),
-            "table ip6 quantunnel_nat\ndelete table ip6 quantunnel_nat\n"
+            "table ip6 quantunnel_nat_qtun0\ndelete table ip6 quantunnel_nat_qtun0\n"
         );
     }
 
@@ -854,7 +875,8 @@ table inet quantunnel_killswitch {
         oifname \"lo\" accept
         oifname \"qtun0\" accept
         ip daddr 203.0.113.10 udp dport 51820 accept
-        udp sport 68 udp dport 67 accept
+        ip daddr 255.255.255.255 udp sport 68 udp dport 67 accept
+        ip6 daddr ff02::1:2 udp sport 546 udp dport 547 accept
         reject with icmpx type admin-prohibited
     }
     chain forward {
