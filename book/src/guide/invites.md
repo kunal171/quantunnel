@@ -146,7 +146,7 @@ The device creates its own key, and only the public half ever leaves it.
 On the device:
 
 ```bash
-quantunnel keygen laptop.key laptop.pub
+sudo quantunnel keygen laptop.key laptop.pub
 ```
 
 Send `laptop.pub` to the server, and add to the server's configuration:
@@ -178,9 +178,13 @@ can read it to each other and know the key arrived unchanged. Every key is descr
 
 ## Generate the key on the device
 
-Use this flow when the device should generate its own private key.
+Use this flow when the device should generate its own private key. Generate it in
+a trusted directory as the same user that will run `join`. The commands below
+use root for both steps. Private keys must belong to the effective user and
+have no group or other permissions. Both key files must be regular files.
+A symbolic link at the end of either key path is refused.
 
-1. On the device, run `quantunnel keygen laptop.key laptop.pub`. Keep `laptop.key` on the device
+1. On the device, run `sudo quantunnel keygen laptop.key laptop.pub`. Keep `laptop.key` on the device
    and send only `laptop.pub` to the server administrator. Verify the identity shown by
    `quantunnel id laptop.pub` with the administrator before they enroll it.
 2. On the server, run

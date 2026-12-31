@@ -110,10 +110,13 @@ fn invite() -> Result<String, Box<dyn Error + Send + Sync>> {
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
-    let directory = std::env::temp_dir().join(format!("quantunnel-example-{}", std::process::id()));
-    let socket_path = directory.join("control.sock");
+    use std::os::unix::fs::PermissionsExt;
 
-    std::fs::create_dir_all(&directory)?;
+    let temporary = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()?;
+    let directory = temporary.path().to_owned();
+    let socket_path = directory.join("control.sock");
 
     // ANCHOR: daemon
     let mut manager = Manager::new(&directory.join("networks"), &directory, pretend_tunnels());
@@ -135,7 +138,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
 
     let _ = serving.await;
 
-    std::fs::remove_dir_all(&directory)?;
+    temporary.close()?;
 
     Ok(())
 }

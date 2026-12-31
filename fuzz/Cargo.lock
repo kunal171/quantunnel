@@ -685,6 +685,7 @@ dependencies = [
  "hmac",
  "log",
  "ml-kem",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
