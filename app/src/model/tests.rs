@@ -823,19 +823,23 @@ fn an_invite_is_saved_for_its_owner_alone_and_then_let_go() {
     let path = directory.join("phone.invite");
     let mut model = holding_an_invite();
 
-    assert_eq!(model.start_saving().as_deref(), Some("phone.invite"));
+    let dialog = model.start_saving().unwrap();
+    assert_eq!(dialog.file_name, "phone.invite");
     assert!(model.saving());
-    assert_eq!(model.start_saving(), None, "the desktop is already asking");
+    assert!(
+        model.start_saving().is_none(),
+        "the desktop is already asking"
+    );
 
     // The person closed the file window: nothing is lost.
-    model.save_invite(None);
+    model.save_invite(dialog, None);
     assert!(!model.saving());
     assert!(model.unsaved().is_some());
 
     // A file of that name is replaced; the desktop asked about it.
     std::fs::write(&path, "something else").unwrap();
-    model.start_saving().unwrap();
-    model.save_invite(Some(&path));
+    let dialog = model.start_saving().unwrap();
+    model.save_invite(dialog, Some(&path));
 
     let saved = std::fs::read_to_string(&path).unwrap();
 
@@ -865,8 +869,8 @@ fn invalid_invite_preserves_the_existing_file_and_can_be_retried() {
     let mut model = holding_an_invite();
     model.unsaved.as_mut().unwrap().text = InviteText::new("invalid");
 
-    model.start_saving().unwrap();
-    model.save_invite(Some(&path));
+    let dialog = model.start_saving().unwrap();
+    model.save_invite(dialog, Some(&path));
 
     assert_eq!(model.message().unwrap().tone, Tone::Bad);
     assert!(model.unsaved().is_some());
@@ -881,7 +885,8 @@ fn failed_invite_publication_cleans_up_and_replacing_a_link_leaves_its_target_al
     let path = directory.join("phone.invite");
     std::fs::create_dir(&path).unwrap();
     let mut model = holding_an_invite();
-    model.save_invite(Some(&path));
+    let dialog = model.start_saving().unwrap();
+    model.save_invite(dialog, Some(&path));
     assert_eq!(model.message().unwrap().tone, Tone::Bad);
     assert!(model.unsaved().is_some());
     assert!(path.is_dir());
@@ -891,7 +896,8 @@ fn failed_invite_publication_cleans_up_and_replacing_a_link_leaves_its_target_al
     let original = directory.join("original");
     std::fs::write(&original, "unchanged").unwrap();
     std::os::unix::fs::symlink(&original, &path).unwrap();
-    model.save_invite(Some(&path));
+    let dialog = model.start_saving().unwrap();
+    model.save_invite(dialog, Some(&path));
     assert!(model.unsaved().is_none());
     assert!(!path.is_symlink());
     assert_eq!(Invite::load(&path).unwrap().name, "laptop");
@@ -904,8 +910,8 @@ fn an_invite_that_could_not_be_saved_is_kept() {
     let directory = scratch("unsaved");
     let mut model = holding_an_invite();
 
-    model.start_saving().unwrap();
-    model.save_invite(Some(&directory.join("absent").join("phone.invite")));
+    let dialog = model.start_saving().unwrap();
+    model.save_invite(dialog, Some(&directory.join("absent").join("phone.invite")));
 
     assert_eq!(model.message().unwrap().tone, Tone::Bad);
     assert!(model.unsaved().is_some());
@@ -1092,4 +1098,101 @@ fn a_new_device_can_be_given_a_limited_time() {
             expires_in: Some(86_400),
         })
     );
+}
+
+#[test]
+fn external_revocation_blocks_additions_until_the_save_dialog_returns() {
+    let directory = scratch("revoked-dialog");
+    let path = directory.join("phone.invite");
+    std::fs::write(&path, "keep").unwrap();
+    let mut model = holding_an_invite();
+    let dialog = model.start_saving().unwrap();
+    model.apply(serving(vec![server("office", true, Vec::new())]));
+    assert!(model.unsaved().is_none());
+    assert!(!model.can_add_device());
+    model.save_invite(dialog, Some(&path));
+    assert!(model.can_add_device());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "keep");
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn stale_dialog_cannot_save_or_cancel_a_reissued_invite_with_the_same_name() {
+    let directory = scratch("stale-dialog");
+    let path = directory.join("phone.invite");
+    for choice in [None, Some(path.as_path())] {
+        let mut model = holding_an_invite();
+        let old = model.start_saving().unwrap();
+        model.apply(serving(vec![server("office", true, Vec::new())]));
+        model.apply(Update::Finished(
+            invite_action("office", "phone"),
+            invited("office", "phone"),
+        ));
+        let current = model.start_saving().unwrap();
+        model.save_invite(old, choice);
+        assert!(model.saving());
+        assert!(model.unsaved().is_some());
+        assert!(!path.exists());
+        model.save_invite(current, None);
+        assert!(!model.saving());
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn busy_join_ignores_later_drops_without_changing_the_notice() {
+    let directory = scratch("busy-import");
+    let good = directory.join("first.invite");
+    std::fs::write(&good, invite_text()).unwrap();
+    let mut model = Model::new();
+    let action = model.join_file(&good).unwrap();
+    assert!(model.join_file(&directory.join("missing")).is_none());
+    assert!(model.message().is_none());
+    assert_eq!(model.busy(), Some(&action));
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn invite_import_rejects_special_files_without_waiting_for_a_writer() {
+    use rustix::fs::{CWD, Mode, mkfifoat};
+    let directory = scratch("special-import");
+    let fifo = directory.join("pipe");
+    mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
+    let mut model = Model::new();
+    for path in [
+        fifo.as_path(),
+        std::path::Path::new("/dev/zero"),
+        &directory,
+    ] {
+        assert!(model.join_file(path).is_none());
+        assert!(
+            model
+                .message()
+                .unwrap()
+                .text
+                .contains("regular invite file")
+        );
+        assert!(model.busy().is_none());
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn invite_reader_accepts_the_limit_and_stops_after_one_extra_byte() {
+    use super::{MAX_INVITE_LENGTH, read_invite_text};
+    use std::io::Read;
+    let exact = io::repeat(b'a').take(MAX_INVITE_LENGTH);
+    assert_eq!(
+        read_invite_text(exact).unwrap().len() as u64,
+        MAX_INVITE_LENGTH
+    );
+    let mut growing = io::repeat(b'a').take(MAX_INVITE_LENGTH + 100);
+    assert!(
+        read_invite_text(&mut growing)
+            .unwrap_err()
+            .to_string()
+            .contains("too large")
+    );
+    assert_eq!(growing.limit(), 99);
+    assert!(read_invite_text(&[0xff][..]).is_err());
 }

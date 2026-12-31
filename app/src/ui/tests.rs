@@ -8,7 +8,7 @@ use crate::model::tests::{
 };
 #[cfg(feature = "screenshots")]
 use crate::model::tests::{invite_action, invited};
-use crate::model::{Action, Daemon, Model, Update};
+use crate::model::{Action, Daemon, Model, SaveDialog, Update};
 
 /// A window with nothing behind it: what was asked for is collected.
 #[derive(Default)]
@@ -17,7 +17,7 @@ struct Screen {
     actions: Vec<Action>,
     choose_file: bool,
     allow: Option<String>,
-    save_invite: Option<String>,
+    save_invite: Option<SaveDialog>,
 }
 
 fn screen(updates: Vec<Update>) -> Harness<'static, Screen> {
@@ -549,12 +549,13 @@ fn a_new_device_s_invite_is_offered_for_saving_until_it_is_saved() {
     assert!(harness.state().save_invite.is_none());
 
     click(&mut harness, "Save the invite file…");
-    assert_eq!(harness.state().save_invite.as_deref(), Some("phone.invite"));
+    let dialog = harness.state_mut().save_invite.take().unwrap();
+    assert_eq!(dialog.file_name, "phone.invite");
     assert!(shows(&harness, "Waiting for the file window…"));
     assert!(!shows(&harness, "Save the invite file…"));
 
     // The person closed the file window without choosing.
-    harness.state_mut().model.save_invite(None);
+    harness.state_mut().model.save_invite(dialog, None);
     harness.run_steps(2);
     assert!(shows(&harness, "Save the invite file…"));
 

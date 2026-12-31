@@ -9,7 +9,7 @@ use eframe::egui;
 
 use crate::allow;
 use crate::instance;
-use crate::model::Model;
+use crate::model::{Model, SaveDialog};
 use crate::ui;
 use crate::worker::{Socket, Worker};
 
@@ -18,6 +18,8 @@ pub const APP_ID: &str = "quantunnel";
 
 /// How asking the desktop for an administrator ended.
 type Allowed = Result<(), String>;
+
+type SaveResult = (SaveDialog, Option<PathBuf>);
 
 /// The running application.
 pub struct App {
@@ -30,7 +32,7 @@ pub struct App {
     allowed: (Sender<Allowed>, Receiver<Allowed>),
     /// Where the person chose to save an invite, or that they chose
     /// nowhere.
-    saved: (Sender<Option<PathBuf>>, Receiver<Option<PathBuf>>),
+    saved: (Sender<SaveResult>, Receiver<SaveResult>),
 }
 
 impl App {
@@ -84,19 +86,19 @@ impl App {
 }
 
 impl App {
-    fn save_invite(&self, file_name: String, context: &egui::Context) {
+    fn save_invite(&self, dialog: SaveDialog, context: &egui::Context) {
         let saved = self.saved.0.clone();
         let context = context.clone();
 
         std::thread::spawn(move || {
             let file = rfd::FileDialog::new()
                 .set_title("Save the invite file")
-                .set_file_name(file_name)
+                .set_file_name(&dialog.file_name)
                 .add_filter("Quantunnel invite", &["invite"])
                 .save_file();
 
             // Also when nothing was chosen: the window is waiting to hear.
-            let _ = saved.send(file);
+            let _ = saved.send((dialog, file));
 
             context.request_repaint();
         });
@@ -113,8 +115,8 @@ impl eframe::App for App {
             self.model.allowed(result);
         }
 
-        for file in self.saved.1.try_iter() {
-            self.model.save_invite(file.as_deref());
+        for (dialog, file) in self.saved.1.try_iter() {
+            self.model.save_invite(dialog, file.as_deref());
         }
 
         let mut actions = Vec::new();
@@ -142,8 +144,8 @@ impl eframe::App for App {
             self.allow(user, ui.ctx());
         }
 
-        if let Some(file_name) = outcome.save_invite {
-            self.save_invite(file_name, ui.ctx());
+        if let Some(dialog) = outcome.save_invite {
+            self.save_invite(dialog, ui.ctx());
         }
 
         actions.extend(outcome.actions);

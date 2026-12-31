@@ -3024,7 +3024,9 @@ dependencies = [
  "ksni",
  "quantunnel",
  "rfd",
+ "rustix 1.1.6",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

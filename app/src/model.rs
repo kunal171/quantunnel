@@ -1,16 +1,46 @@
 //! What the window knows, and what it decides.
 
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::Arc;
 
 use quantunnel::config::Expiry;
 use quantunnel::daemon::{DeviceInfo, InviteText, NetworkInfo, NetworkState, Response, ServerInfo};
 use quantunnel::invite::Invite;
 use quantunnel::runtime::StatusReport;
+use rustix::fs::OFlags;
+use zeroize::Zeroizing;
 
 /// The largest file accepted as an invite. A real one is about 8 KiB.
 const MAX_INVITE_LENGTH: u64 = 64 * 1024;
+
+fn read_invite_file(path: &Path) -> io::Result<Zeroizing<String>> {
+    // Opening a pipe must not wait for a writer. Inspect the same descriptor
+    // we read, and avoid reading zero-length virtual files such as procfs.
+    let file = std::fs::File::options()
+        .read(true)
+        .custom_flags((OFlags::NONBLOCK | OFlags::NOCTTY).bits() as i32)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(io::Error::other("choose a non-empty regular invite file"));
+    }
+    read_invite_text(file)
+}
+
+fn read_invite_text(reader: impl Read) -> io::Result<Zeroizing<String>> {
+    // A regular file can grow after the metadata check. One extra byte
+    // distinguishes an exact fit from an oversized input.
+    let limit = MAX_INVITE_LENGTH + 1;
+    let mut text = Zeroizing::new(String::with_capacity(limit as usize));
+    reader.take(limit).read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_INVITE_LENGTH {
+        return Err(io::Error::other("it is too large to be an invite"));
+    }
+    Ok(text)
+}
 
 /// Whether the daemon can be talked to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,6 +182,15 @@ impl Unsaved {
     }
 }
 
+/// One save dialog. Return it with the chosen path, even on cancellation.
+/// Only this handle and the suggested name go to the file picker.
+#[derive(Debug)]
+pub struct SaveDialog {
+    /// Suggested file name for this invite.
+    pub file_name: String,
+    token: Arc<()>,
+}
+
 /// News from the worker.
 #[derive(Debug)]
 pub enum Update {
@@ -217,7 +256,7 @@ pub struct Model {
     /// The invite of the device that was added last, until it is saved.
     unsaved: Option<Unsaved>,
     /// Whether the desktop is asking where to save that invite.
-    saving: bool,
+    saving: Option<Arc<()>>,
 }
 
 /// Whether a network has a tunnel running.
@@ -287,13 +326,13 @@ impl Model {
 
     /// Whether the desktop is asking where to save an invite.
     pub fn saving(&self) -> bool {
-        self.saving
+        self.saving.is_some()
     }
 
     /// Whether a device can be added now: nothing is under way, and the
     /// last invite is not still waiting for a file.
     pub fn can_add_device(&self) -> bool {
-        self.busy.is_none() && self.unsaved.is_none()
+        self.busy.is_none() && self.unsaved.is_none() && !self.saving()
     }
 
     /// Opens the form that names a new device for `server`.
@@ -326,26 +365,28 @@ impl Model {
         })
     }
 
-    /// Records that the person asked to save the invite and returns the
-    /// file name to offer, or `None` if there is nothing to save or the
-    /// desktop is already asking.
-    pub fn start_saving(&mut self) -> Option<String> {
-        if self.saving {
+    /// Open at most one dialog for the pending invite.
+    pub fn start_saving(&mut self) -> Option<SaveDialog> {
+        if self.saving() {
             return None;
         }
-
-        let name = self.unsaved.as_ref()?.file_name();
-
-        self.saving = true;
+        let file_name = self.unsaved.as_ref()?.file_name();
+        let token = Arc::new(());
+        self.saving = Some(Arc::clone(&token));
         self.message = None;
-
-        Some(name)
+        Some(SaveDialog { file_name, token })
     }
 
-    /// Takes in where the person chose to save the invite, or `None` if
-    /// they chose nowhere, and writes it there for their eyes only.
-    pub fn save_invite(&mut self, path: Option<&Path>) {
-        self.saving = false;
+    /// Ignore completions from superseded dialogs, including cancellations.
+    pub fn save_invite(&mut self, dialog: SaveDialog, path: Option<&Path>) {
+        if !self
+            .saving
+            .as_ref()
+            .is_some_and(|token| Arc::ptr_eq(token, &dialog.token))
+        {
+            return;
+        }
+        self.saving = None;
 
         let (Some(path), Some(unsaved)) = (path, &self.unsaved) else {
             return;
@@ -481,6 +522,8 @@ impl Model {
                         .any(|known| known.name == unsaved.server)
                     && !has(&unsaved.server, &unsaved.device)
                 {
+                    // Keep additions blocked until the outstanding picker returns.
+                    // Its completion has no invite left to write.
                     self.unsaved = None;
                 }
 
@@ -511,6 +554,8 @@ impl Model {
                         invite,
                     }) => {
                         self.adding = None;
+                        // Even a new invite with the same names needs its own dialog.
+                        self.saving = None;
                         self.unsaved = Some(Unsaved {
                             server,
                             device: device.name,
@@ -585,15 +630,11 @@ impl Model {
 
     /// Reads an invite file and starts joining with it.
     pub fn join_file(&mut self, path: &Path) -> Option<Action> {
-        let read = std::fs::metadata(path).and_then(|metadata| {
-            if metadata.len() > MAX_INVITE_LENGTH {
-                return Err(io::Error::other("it is too large to be an invite"));
-            }
+        if self.busy.is_some() {
+            return None;
+        }
 
-            std::fs::read_to_string(path)
-        });
-
-        match read {
+        match read_invite_file(path) {
             Ok(text) => self.join_text(&text),
             Err(error) => {
                 self.message = Some(Notice::new(
