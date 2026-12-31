@@ -108,9 +108,9 @@ impl Link {
         payload: &[u8],
         now: Instant,
         actions: &mut Vec<Action>,
-    ) -> Received {
+    ) -> (Received, Option<usize>) {
         match self.slots.open(header, payload, now) {
-            Opened::UnknownReceiver => Received::UnknownReceiver,
+            Opened::UnknownReceiver => (Received::UnknownReceiver, None),
             Opened::Rejected(error) => {
                 log::debug!(
                     "dropped {:?} counter={}: {error}",
@@ -118,11 +118,11 @@ impl Link {
                     header.counter()
                 );
                 self.traffic.frames_rejected += 1;
-                Received::Rejected
+                (Received::Rejected, None)
             }
             Opened::Plaintext { plaintext, newest } => {
-                self.handle_authenticated(header.message_type(), plaintext, now, actions);
-                Received::Authenticated { newest }
+                let received = self.handle_authenticated(header.message_type(), plaintext, now, actions);
+                (Received::Authenticated { newest }, received)
             }
         }
     }
@@ -140,18 +140,20 @@ impl Link {
         plaintext: Vec<u8>,
         now: Instant,
         actions: &mut Vec<Action>,
-    ) {
+    ) -> Option<usize> {
         self.record_activity(now);
         self.traffic.last_received = Some(now);
 
         match message_type {
-            MessageType::Data => self.deliver(plaintext, actions),
+            MessageType::Data => return self.deliver(plaintext, actions),
             MessageType::Keepalive if plaintext.is_empty() => {
                 self.send(MessageType::KeepaliveResponse, &[], now, actions);
             }
             MessageType::KeepaliveResponse if plaintext.is_empty() => {}
             other => log::debug!("dropped {other:?} with an unexpected payload"),
         }
+
+        None
     }
 
     /// Passes an inner packet on only if it is an IPv4 or IPv6 packet from
@@ -161,7 +163,7 @@ impl Link {
             Ok(addresses) => addresses.source,
             Err(error) => {
                 log::debug!("dropped inbound inner packet: {error}");
-                return;
+                return None;
             }
         };
 
@@ -171,12 +173,17 @@ impl Link {
             .any(|network| network.contains(source))
         {
             log::debug!("dropped inbound inner packet: source {source} is not an allowed IP");
-            return;
+            return None;
         }
 
-        self.traffic.packets_received += 1;
-        self.traffic.bytes_received += packet.len() as u64;
+        let length = packet.len();
         actions.push(Action::DeliverPacket(packet));
+        Some(length)
+    }
+
+    pub(crate) fn record_received(&mut self, length: usize) {
+        self.traffic.packets_received += 1;
+        self.traffic.bytes_received += length as u64;
     }
 
     /// Protects and queues one message. Returns whether it was sent.
