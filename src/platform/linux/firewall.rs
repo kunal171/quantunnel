@@ -747,7 +747,7 @@ table ip6 quantunnel_nat_qtun0 {
         assert_eq!(nat.ipv6_network(), Some("fd00:210::/64".parse().unwrap()));
         assert_eq!(nat.ruleset(), format!("{}{expected}", ipv4_only.ruleset()));
         assert_eq!(
-            nat_removal_script("ip6"),
+            nat_removal_script("ip6", "quantunnel_nat_qtun0"),
             "table ip6 quantunnel_nat_qtun0\ndelete table ip6 quantunnel_nat_qtun0\n"
         );
     }
