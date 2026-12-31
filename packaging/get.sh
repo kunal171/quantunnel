@@ -52,14 +52,18 @@ has() { command -v "$1" >/dev/null 2>&1; }
 
 # The C library the Debian package was built against, or a newer one.
 libc_is_new_enough() {
-    version="$(dpkg-query -W -f='${Version}' libc6 2>/dev/null)" || return 1
+    arch="$(dpkg --print-architecture)" || return 1
+    [ "$arch" = "$debian" ] || return 1
+    version="$(dpkg-query -W -f='${Version}\n' "libc6:$arch" 2>/dev/null)" || return 1
     [ -n "$version" ] && dpkg --compare-versions "$version" ge 2.35
 }
 
 # The same for the application's RPM package. The command's needs no C
 # library at all.
 rpm_libc_is_new_enough() {
-    version="$(rpm -q --queryformat '%{VERSION}' glibc 2>/dev/null)" || return 1
+    version="$(rpm -q --queryformat '%{VERSION}\n' "glibc.$machine" 2>/dev/null)" || return 1
+    # If multiple native builds remain during an upgrade, use the oldest.
+    version="$(printf '%s\n' "$version" | sort -V | head -n 1)"
     [ -n "$version" ] && [ "$(printf '%s\n%s\n' 2.35 "$version" | sort -V | head -n 1)" = 2.35 ]
 }
 
