@@ -7,9 +7,11 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::{error::Error, fmt};
+
+use rustix::fs::OFlags;
 
 use crate::crypto::identity::{
     IdentityError, PRIVATE_IDENTITY_LENGTH, PUBLIC_IDENTITY_LENGTH, PrivateIdentity, PublicIdentity,
@@ -130,18 +132,40 @@ fn read_exact_file<const LENGTH: usize>(
     Ok(key)
 }
 
-/// Loads a private identity, refusing a file other users can access.
-///
-/// The permissions are read from the open file, so the file that is checked
-/// is the file that is read.
+/// Check the opened object, without waiting for a FIFO writer or following
+/// a final symlink. Both loaders must read from this same descriptor.
+fn open_key(path: &Path) -> Result<(File, fs::Metadata), KeyFileError> {
+    let flags = OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::NOCTTY;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(path)
+        .map_err(io_error(path))?;
+    let metadata = file.metadata().map_err(io_error(path))?;
+    if !metadata.is_file() {
+        return Err(io_error(path)(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "identity must be a regular file",
+        )));
+    }
+    Ok((file, metadata))
+}
+
+/// Loads a regular private key file owned by the effective user and
+/// inaccessible to other users. The final path component cannot be a symlink.
 pub fn load_private_identity(path: &Path) -> Result<PrivateIdentity, KeyFileError> {
-    let mut file = File::open(path).map_err(io_error(path))?;
-    let mode = file
-        .metadata()
-        .map_err(io_error(path))?
-        .permissions()
-        .mode()
-        & 0o777;
+    let (mut file, metadata) = open_key(path)?;
+    let owner = rustix::process::geteuid().as_raw();
+    if metadata.uid() != owner {
+        return Err(io_error(path)(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "private key must be owned by uid {owner}, found uid {}",
+                metadata.uid()
+            ),
+        )));
+    }
+    let mode = metadata.permissions().mode() & 0o777;
 
     if mode & 0o077 != 0 {
         return Err(KeyFileError::InsecurePermissions {
@@ -157,9 +181,9 @@ pub fn load_private_identity(path: &Path) -> Result<PrivateIdentity, KeyFileErro
     Ok(PrivateIdentity::from_bytes(&mut bytes))
 }
 
-/// Loads and validates a public identity.
+/// Loads a public identity from a regular file, rejecting final symlinks.
 pub fn load_public_identity(path: &Path) -> Result<PublicIdentity, KeyFileError> {
-    let mut file = File::open(path).map_err(io_error(path))?;
+    let (mut file, _) = open_key(path)?;
     let bytes = read_exact_file::<PUBLIC_IDENTITY_LENGTH>(&mut file, path, "public identity")?;
 
     PublicIdentity::from_bytes(&bytes).map_err(|source| KeyFileError::InvalidPublicKey {
@@ -256,6 +280,52 @@ mod tests {
 
     fn set_mode(path: &Path, mode: u32) {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn both_loaders_reject_special_files_and_symlinks() {
+        use rustix::fs::{CWD, Mode, mkfifoat};
+        let directory = TempDir::new();
+        let fifo = directory.file("pipe");
+        mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
+        for path in [fifo.as_path(), Path::new("/dev/null"), &directory.0] {
+            for error in [
+                load_private_identity(path).err(),
+                load_public_identity(path).err(),
+            ] {
+                assert!(matches!(error, Some(KeyFileError::Io { source, .. })
+                    if source.kind() == std::io::ErrorKind::InvalidInput));
+            }
+        }
+        let private = directory.file("private");
+        let public = directory.file("public");
+        write_identity(&PrivateIdentity::generate().unwrap(), &private, &public).unwrap();
+        let link = directory.file("link");
+        std::os::unix::fs::symlink(private, &link).unwrap();
+        assert!(load_private_identity(&link).is_err());
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(public, &link).unwrap();
+        assert!(load_public_identity(&link).is_err());
+    }
+
+    #[test]
+    fn root_rejects_another_users_private_key() {
+        if !rustix::process::geteuid().is_root() {
+            return;
+        }
+        let directory = TempDir::new();
+        let private = directory.file("private");
+        write_identity(
+            &PrivateIdentity::generate().unwrap(),
+            &private,
+            &directory.file("public"),
+        )
+        .unwrap();
+        std::os::unix::fs::chown(&private, Some(65534), None).unwrap();
+        assert!(
+            matches!(load_private_identity(&private), Err(KeyFileError::Io {source, ..})
+            if source.kind() == std::io::ErrorKind::PermissionDenied)
+        );
     }
 
     #[test]

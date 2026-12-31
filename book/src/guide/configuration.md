@@ -15,7 +15,7 @@ and
 | `role` | yes | `"client"` or `"server"` |
 | `address` | yes | This host's address inside the tunnel, with its prefix, such as `10.210.0.2/24` |
 | `address6` | no | This host's IPv6 address inside the tunnel, with its prefix, such as `fd00:210::2/64`. With it the tunnel carries IPv6 too; see [IPv6 inside the tunnel](#ipv6-inside-the-tunnel). |
-| `private_key` | yes | This host's private identity file. It must be readable by its owner only. |
+| `private_key` | yes | Regular file owned by the effective user running Quantunnel (normally root), with no group or other permissions. The final component cannot be a symlink. |
 | `listen` | server | Local UDP address and port. A client may omit it and get a free port. |
 | `name` | no | Interface name; `qtun0` by default |
 | `status_socket` | no | Unix socket on which the running tunnel answers [`quantunnel status`](status.md) |
@@ -27,7 +27,7 @@ A client has exactly one peer, its server. A server has one `[[peer]]` block per
 
 | Key | Used by | Meaning |
 |---|---|---|
-| `public_key` | both | The other side's public identity file |
+| `public_key` | both | The other side's public identity, in a regular file. The final component cannot be a symlink. |
 | `allowed_ips` | both | Inner networks that belong to this peer. Packets from the peer must come from them, and a server routes packets for them to this peer. Peers of one server may not overlap. |
 | `endpoint` | client | Where the server is: an IP address and port, or a host name and port such as `vpn.example.com:51820`. See [a server found by name](#a-server-found-by-name). |
 | `name` | server | A label for logs, unique among the server's peers |
