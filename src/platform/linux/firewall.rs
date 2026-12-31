@@ -711,8 +711,9 @@ table ip quantunnel_nat_qtun0 {
 
         assert_eq!(nat.ruleset(), expected);
         assert_eq!(nat.ipv6_network(), None);
+        assert_ne!(nat.ruleset(), Nat::new("qtun1", "10.210.0.0/24".parse().unwrap()).unwrap().ruleset());
         assert_eq!(
-            nat_removal_script("ip"),
+            nat_removal_script("ip", "quantunnel_nat_qtun0"),
             "table ip quantunnel_nat_qtun0\ndelete table ip quantunnel_nat_qtun0\n"
         );
         assert!(matches!(
