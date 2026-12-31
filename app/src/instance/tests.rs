@@ -1,3 +1,5 @@
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -13,6 +15,7 @@ fn path(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).unwrap();
 
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
     directory.join("app.sock")
 }
 
@@ -60,7 +63,8 @@ fn something_else_at_the_socket_is_not_taken_for_a_window() {
         drop(stream);
     });
 
-    drop(first(&path));
+    assert!(claim(&path).is_err());
+    assert!(path.exists());
 }
 
 #[test]
@@ -76,4 +80,66 @@ fn a_caller_that_says_nothing_does_not_show_the_window() {
     // The window still answers the next one.
     assert!(matches!(claim(&path).unwrap(), Claim::AlreadyOpen));
     shows.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+#[test]
+fn simultaneous_launches_choose_one_window() {
+    let path = path("race");
+    let barrier = std::sync::Barrier::new(6);
+    std::thread::scope(|scope| {
+        let launches: Vec<_> = (0..6)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    match claim(&path).unwrap() {
+                        Claim::First(listener) => {
+                            listen(listener, || {});
+                            true
+                        }
+                        Claim::AlreadyOpen => false,
+                    }
+                })
+            })
+            .collect();
+        assert_eq!(
+            launches
+                .into_iter()
+                .map(|t| t.join().unwrap())
+                .filter(|first| *first)
+                .count(),
+            1
+        );
+    });
+    for file in [path.clone(), path.with_extension("lock")] {
+        assert_eq!(
+            fs::metadata(file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
+fn unsafe_paths_are_left_alone() {
+    let path = path("unsafe");
+    let directory = path.parent().unwrap();
+    let target = directory.join("target");
+    fs::write(&target, "keep").unwrap();
+    fs::write(&path, "existing").unwrap();
+    assert!(claim(&path).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "existing");
+    fs::remove_file(&path).unwrap();
+    symlink(&target, &path).unwrap();
+    assert!(claim(&path).is_err());
+    assert!(path.is_symlink());
+    let tray = directory.join("quantunnel-tray.lock");
+    symlink(&target, &tray).unwrap();
+    assert!(super::lock_file(&tray).is_err());
+    assert_eq!(fs::read_to_string(target).unwrap(), "keep");
+    let alias = directory.join("alias");
+    symlink(directory, &alias).unwrap();
+    assert!(!super::private_directory(&alias));
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o750)).unwrap();
+    assert!(!super::private_directory(directory));
+    assert!(claim(&directory.join("new.sock")).is_err());
+    assert!(!directory.join("new.lock").exists());
 }

@@ -43,7 +43,21 @@ reject() {
 sh "$work/get.sh" --command-only --from "$work/release" >/dev/null 2>&1 || true
 test -e "$work/unpack"
 rm "$work/unpack"
+# A matching digest for a different file must never authenticate the target.
+cp "$work/release/$file" "$work/release/other"
 printf 'replaced' >"$work/release/$file"
+(
+    cd "$work/release"
+    sha256sum other >"$file.sha256"
+)
+reject 'does not match its checksum' --from "$work/release"
+sha256sum "$work/release/other" >>"$work/release/$file.sha256"
+reject 'does not match its checksum' --from "$work/release"
+# Even a pinned entry with the right digest for a different name is invalid.
+cp "$work/get.sh" "$work/original.sh"
+sed -i "s/  $file\$/  other/" "$work/get.sh"
+reject 'no release digest' --from "$work/release"
+mv "$work/original.sh" "$work/get.sh"
 (cd "$work/release" && sha256sum "$file" >"$file.sha256")
 reject 'does not match its checksum' --from "$work/release"
 reject 'does not match its checksum'

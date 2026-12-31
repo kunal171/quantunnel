@@ -185,11 +185,7 @@ fn only_icon() -> io::Result<Only> {
     let Some(directory) = instance::runtime_directory() else {
         return Ok(Only::Yes(None));
     };
-    let file = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(directory.join("quantunnel-tray.lock"))?;
+    let file = instance::lock_file(&directory.join("quantunnel-tray.lock"))?;
 
     match file.try_lock() {
         Ok(()) => Ok(Only::Yes(Some(file))),
