@@ -24,6 +24,8 @@ ksni = { version = "0.3.8", default-features = false, features = ["async-io", "b
 quantunnel = { path = "..", default-features = false }
 # The system's own "open file" window, through the desktop portal.
 rfd = "0.18.0"
+rustix = { version = "1.1.6", features = ["fs"] }
+zeroize = "1.9.1"
 
 [dev-dependencies]
 egui_kittest = "0.38.0"

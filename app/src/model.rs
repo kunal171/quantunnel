@@ -1,7 +1,8 @@
 //! What the window knows, and what it decides.
 
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -9,9 +10,37 @@ use quantunnel::config::Expiry;
 use quantunnel::daemon::{DeviceInfo, InviteText, NetworkInfo, NetworkState, Response, ServerInfo};
 use quantunnel::invite::Invite;
 use quantunnel::runtime::StatusReport;
+use rustix::fs::OFlags;
+use zeroize::Zeroizing;
 
 /// The largest file accepted as an invite. A real one is about 8 KiB.
 const MAX_INVITE_LENGTH: u64 = 64 * 1024;
+
+fn read_invite_file(path: &Path) -> io::Result<Zeroizing<String>> {
+    // Opening a pipe must not wait for a writer. Inspect the same descriptor
+    // we read, and avoid reading zero-length virtual files such as procfs.
+    let file = std::fs::File::options()
+        .read(true)
+        .custom_flags((OFlags::NONBLOCK | OFlags::NOCTTY).bits() as i32)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(io::Error::other("choose a non-empty regular invite file"));
+    }
+    read_invite_text(file)
+}
+
+fn read_invite_text(reader: impl Read) -> io::Result<Zeroizing<String>> {
+    // A regular file can grow after the metadata check. One extra byte
+    // distinguishes an exact fit from an oversized input.
+    let limit = MAX_INVITE_LENGTH + 1;
+    let mut text = Zeroizing::new(String::with_capacity(limit as usize));
+    reader.take(limit).read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_INVITE_LENGTH {
+        return Err(io::Error::other("it is too large to be an invite"));
+    }
+    Ok(text)
+}
 
 /// Whether the daemon can be talked to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -601,15 +630,11 @@ impl Model {
 
     /// Reads an invite file and starts joining with it.
     pub fn join_file(&mut self, path: &Path) -> Option<Action> {
-        let read = std::fs::metadata(path).and_then(|metadata| {
-            if metadata.len() > MAX_INVITE_LENGTH {
-                return Err(io::Error::other("it is too large to be an invite"));
-            }
+        if self.busy.is_some() {
+            return None;
+        }
 
-            std::fs::read_to_string(path)
-        });
-
-        match read {
+        match read_invite_file(path) {
             Ok(text) => self.join_text(&text),
             Err(error) => {
                 self.message = Some(Notice::new(

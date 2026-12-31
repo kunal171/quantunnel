@@ -1138,3 +1138,61 @@ fn stale_dialog_cannot_save_or_cancel_a_reissued_invite_with_the_same_name() {
     }
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn busy_join_ignores_later_drops_without_changing_the_notice() {
+    let directory = scratch("busy-import");
+    let good = directory.join("first.invite");
+    std::fs::write(&good, invite_text()).unwrap();
+    let mut model = Model::new();
+    let action = model.join_file(&good).unwrap();
+    assert!(model.join_file(&directory.join("missing")).is_none());
+    assert!(model.message().is_none());
+    assert_eq!(model.busy(), Some(&action));
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn invite_import_rejects_special_files_without_waiting_for_a_writer() {
+    use rustix::fs::{CWD, Mode, mkfifoat};
+    let directory = scratch("special-import");
+    let fifo = directory.join("pipe");
+    mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
+    let mut model = Model::new();
+    for path in [
+        fifo.as_path(),
+        std::path::Path::new("/dev/zero"),
+        &directory,
+    ] {
+        assert!(model.join_file(path).is_none());
+        assert!(
+            model
+                .message()
+                .unwrap()
+                .text
+                .contains("regular invite file")
+        );
+        assert!(model.busy().is_none());
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn invite_reader_accepts_the_limit_and_stops_after_one_extra_byte() {
+    use super::{MAX_INVITE_LENGTH, read_invite_text};
+    use std::io::Read;
+    let exact = io::repeat(b'a').take(MAX_INVITE_LENGTH);
+    assert_eq!(
+        read_invite_text(exact).unwrap().len() as u64,
+        MAX_INVITE_LENGTH
+    );
+    let mut growing = io::repeat(b'a').take(MAX_INVITE_LENGTH + 100);
+    assert!(
+        read_invite_text(&mut growing)
+            .unwrap_err()
+            .to_string()
+            .contains("too large")
+    );
+    assert_eq!(growing.limit(), 99);
+    assert!(read_invite_text(&[0xff][..]).is_err());
+}
