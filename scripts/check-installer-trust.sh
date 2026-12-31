@@ -69,3 +69,39 @@ reject 'could not verify the release attestation' --version 2.0.0
 grep -Fq 'attestation verify ' "$work/verification"
 grep -Fq -- '--repo kunal171/quantunnel --signer-workflow kunal171/quantunnel/.github/workflows/release.yml --source-ref refs/tags/v2.0.0' "$work/verification"
 echo 'Installer trust checks passed'
+
+# Exercise the real package selection helpers with native and foreign libc
+# versions on the same host. Do not run the installer's entry point.
+# The sourced helpers read these variables and invoke the mock commands.
+# shellcheck disable=SC2034,SC2329
+(
+    # shellcheck disable=SC1090
+    source <(sed '/^main "\$@"$/d' packaging/get.sh)
+    debian=amd64
+    machine=x86_64
+    dpkg-query() {
+        case "$3" in
+            libc6:amd64) echo "$native" ;;
+            libc6) printf '%s%s' "$native" 2.40 ;;
+            *) return 1 ;;
+        esac
+    }
+    dpkg() {
+        if [ "$1" = --print-architecture ]; then echo amd64; else command dpkg "$@"; fi
+    }
+    rpm() {
+        case "$4" in
+            glibc.x86_64) echo "$native" ;;
+            glibc) printf '%s%s' "$native" 2.28 ;;
+            *) return 1 ;;
+        esac
+    }
+    native=2.28
+    if libc_is_new_enough || rpm_libc_is_new_enough; then exit 1; fi
+    native=2.35
+    libc_is_new_enough
+    rpm_libc_is_new_enough
+    native=$'2.40\n2.28'
+    if rpm_libc_is_new_enough; then exit 1; fi
+)
+echo "Native libc checks passed"
