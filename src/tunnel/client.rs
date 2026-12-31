@@ -219,8 +219,9 @@ impl ClientTunnel {
         } else {
             Event::Established { peer }
         }));
-        self.link
-            .handle_authenticated(header.message_type(), plaintext, now, actions);
+        if let Some(length) = self.link.handle_authenticated(header.message_type(), plaintext, now, actions) {
+            self.link.record_received(length);
+        }
 
         true
     }
