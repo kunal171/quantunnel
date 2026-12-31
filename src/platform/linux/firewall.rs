@@ -373,6 +373,10 @@ impl Nat {
         self.network6
     }
 
+    fn table_name(&self) -> String {
+        format!("{NAT_TABLE}_{}", self.tunnel_interface)
+    }
+
     /// The `nft` script that installs the table, replacing one left by an
     /// earlier process.
     ///
@@ -570,10 +574,6 @@ impl InstalledNat {
     }
 
     /// Whether installing had to turn IPv6 forwarding on.
-    fn table_name(&self) -> String {
-        format!("{NAT_TABLE}_{}", self.tunnel_interface)
-    }
-
     pub const fn enabled_ipv6_forwarding(&self) -> bool {
         self.ipv6_forwarding.enabled
     }
