@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs Quantunnel from an unpacked release archive, or removes it again.
 #
-#   sudo ./install.sh              install, start the service, and let you use it
+#   sudo ./install.sh              install and start the service
 #   sudo ./install.sh --uninstall  remove the programs and the service
 #
 # Installing never touches /etc/quantunnel, where your networks and keys
@@ -21,6 +21,12 @@ AUTOSTART=/etc/xdg/autostart
 [ "$(id -u)" -eq 0 ] || { echo "run this with sudo" >&2; exit 1; }
 
 if [ "${1:-}" = "--uninstall" ]; then
+    if [ -d /run/systemd/system ] && [ -f "$UNITS/quantunnel@.service" ]; then
+        systemctl stop 'quantunnel@*.service' || exit 1
+        # Disabling the template removes links for inactive instances too.
+        systemctl disable quantunnel@.service >/dev/null || exit 1
+        systemctl disable --runtime quantunnel@.service >/dev/null || true
+    fi
     if [ -d /run/systemd/system ]; then
         systemctl disable --now quantunnel-daemon.service 2>/dev/null || true
     fi
@@ -78,35 +84,18 @@ if ! getent group quantunnel >/dev/null; then
     fi
 fi
 
-# Whoever ran sudo is the person who wants to use it.
-user="${SUDO_USER:-}"
-added=
-if [ -n "$user" ] && [ "$user" != root ] && id "$user" >/dev/null 2>&1; then
-    if ! id -nG "$user" | tr ' ' '\n' | grep -qx quantunnel; then
-        if command -v usermod >/dev/null 2>&1; then
-            usermod -aG quantunnel "$user"
-        else
-            addgroup "$user" quantunnel
-        fi
-        added=yes
-    fi
-fi
+echo "To grant daemon access to a trusted account, run sudo usermod -aG quantunnel USERNAME"
 
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
     systemctl enable quantunnel-daemon.service >/dev/null 2>&1
     # Restarted, so that an upgrade runs the new program.
     systemctl restart quantunnel-daemon.service
+    systemctl try-restart 'quantunnel@*.service' || echo "Check the tunnel services after upgrade" >&2
     echo "Quantunnel is installed and its service is running."
 else
     echo "Quantunnel is installed. This system has no systemd; start the service with:"
     echo "  sudo quantunnel daemon --group quantunnel"
-fi
-
-if [ -n "$added" ]; then
-    echo "$user may now use it."
-elif [ -z "$user" ] || [ "$user" = root ]; then
-    echo "To let a user connect without sudo:  usermod -aG quantunnel <user>"
 fi
 
 if [ -f "$HERE/quantunnel-app" ]; then

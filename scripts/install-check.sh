@@ -11,6 +11,8 @@ set -Eeuo pipefail
 
 RELEASE="$(realpath "$1")"
 CHECKS=0
+# shellcheck source=scripts/package-instance-check.sh
+source "$(dirname "$0")/package-instance-check.sh"
 CREATED_CONFIG=
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
@@ -24,6 +26,7 @@ done
 [ -e /etc/quantunnel ] || CREATED_CONFIG=yes
 
 cleanup() {
+    cleanup_instances
     "$RELEASE/install.sh" --uninstall >/dev/null 2>&1 || true
     [ -z "$CREATED_CONFIG" ] || rm -rf /etc/quantunnel /var/lib/quantunnel
     groupdel quantunnel 2>/dev/null || true
@@ -55,10 +58,10 @@ pass "directories that already existed keep their owner and mode"
 [ "$(systemctl is-enabled quantunnel-daemon.service)" = enabled ] || fail "the service is not enabled"
 pass "the service is running and starts at boot"
 
-id -nG nobody | tr ' ' '\n' | grep -qx quantunnel || fail "the installing user is not in the group"
-[[ "$printed" == *"nobody may now use it"* ]] || fail "the installer did not say who may use it"
-pass "the person who installed it may use it"
-
+if id -nG nobody | tr ' ' '\n' | grep -qx quantunnel; then
+    fail "installation granted daemon access without approval"
+fi
+usermod -aG quantunnel nobody
 # With nobody's own groups only: being in the group file is what counts.
 listed="$(setpriv --reuid=nobody --regid=nogroup --clear-groups quantunnel net list)" ||
     fail "a member of the group could not ask the daemon"
@@ -86,11 +89,18 @@ if [ -f "$RELEASE/quantunnel-app" ]; then
 fi
 
 # A second run is an upgrade, not an error.
+prepare_instances
+gpasswd -d nobody quantunnel >/dev/null
 SUDO_USER=nobody "$RELEASE/install.sh" >/dev/null || fail "installing twice failed"
 [ "$(systemctl is-active quantunnel-daemon.service)" = active ] || fail "the service is not active after an upgrade"
+check_instance_upgrade
+if id -nG nobody | tr ' ' '\n' | grep -qx quantunnel; then
+    fail "upgrade restored revoked daemon access"
+fi
 pass "installing again upgrades in place"
 
 "$RELEASE/install.sh" --uninstall >/dev/null || fail "uninstalling failed"
+check_instance_removal
 [ ! -e /usr/local/bin/quantunnel ] || fail "the command was left behind"
 [ ! -e /etc/systemd/system/quantunnel-daemon.service ] || fail "the unit was left behind"
 [ ! -e /etc/xdg/autostart/quantunnel-tray.desktop ] || fail "the autostart entry was left behind"

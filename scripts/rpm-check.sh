@@ -30,7 +30,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 install="dnf install -y -q"
 command -v dnf >/dev/null 2>&1 || install="microdnf install -y"
-$install /package.rpm >/dev/null 2>&1 || {
+SUDO_USER=nobody $install /package.rpm >/dev/null 2>&1 || {
     $install /package.rpm >&2 || true
     fail "the package does not install"
 }
@@ -40,6 +40,9 @@ echo "ok   the package installs with its dependencies"
 echo "ok   the command runs on this system'"'"'s C library"
 
 getent group quantunnel >/dev/null || fail "the quantunnel group was not created"
+case ",$(getent group quantunnel | cut -d: -f4)," in
+    *,nobody,*) fail "installation granted daemon access without approval" ;;
+esac
 # Not the documents: container images are set up to leave those out.
 for file in /usr/lib/systemd/system/quantunnel-daemon.service \
     /usr/lib/systemd/system/quantunnel@.service /usr/lib/sysusers.d/quantunnel.conf \

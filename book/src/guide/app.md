@@ -17,9 +17,8 @@ sudo apt install ./quantunnel_*_"$(dpkg --print-architecture)".deb
 Then open **Quantunnel** from your applications. On other distributions, use
 [the installer in the archive](install.md).
 
-Either way the programs are installed, [the background service](daemon.md) is started, and you
-are allowed to use it. If the package was installed for you by someone else, or through a
-software centre, the window says **You are not allowed to use Quantunnel yet** the first time:
+The installer starts [the background service](daemon.md). If your account has no access,
+the window says **You are not allowed to use Quantunnel yet**. To authorize this account,
 click **Allow me to use Quantunnel…** and enter an administrator's password, once.
 
 <img src="../images/app-not-allowed.png" alt="The window offering to allow the person to use Quantunnel" width="380">

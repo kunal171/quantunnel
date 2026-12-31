@@ -57,6 +57,23 @@ The script chooses the package for your system and uses curl or wget for downloa
 To remove Quantunnel use `sudo apt remove quantunnel`, `sudo dnf remove quantunnel`,
 or the archive's `sudo ./install.sh --uninstall`.
 
+## Grant daemon access
+
+The installers in this revision create the `quantunnel` group and leave account membership
+to the administrator. Earlier releases through v0.31.0 could enroll the installing user.
+Check existing membership with `getent group quantunnel`.
+
+Only grant access to trusted users. Members can change routing for the entire computer.
+Choose **Allow me to use Quantunnel…** in the desktop app or run the following command
+with the intended account name in place of `alice`.
+
+```bash
+sudo usermod -aG quantunnel alice
+```
+
+Upgrades restart active `quantunnel@…` tunnels, which can briefly interrupt traffic.
+Removing the package stops those tunnels and disables their automatic startup.
+
 ## Which file
 
 Each [release](https://github.com/kunal171/quantunnel/releases) has these, for 64-bit Intel
@@ -118,8 +135,8 @@ sudo dnf install ./quantunnel-*-1."$(uname -m)".rpm
 
 It contains the `quantunnel` command, linked statically, and the services: everything a server
 needs, and everything a device needs to connect from the command line. The desktop application
-is a [package of its own](#the-desktop-application-on-rpm-systems). The daemon is enabled and started, and whoever ran `sudo` is put in the
-`quantunnel` group, as with the other packages.
+is a [package of its own](#the-desktop-application-on-rpm-systems). The daemon is enabled and started.
+[Grant daemon access](#grant-daemon-access) separately.
 
 `sudo dnf remove quantunnel` removes the programs and keeps your networks in `/etc/quantunnel`.
 
@@ -187,7 +204,7 @@ This installs:
 | `quantunnel-app`, [the desktop application](app.md) | `/usr/local/bin`, with an entry in your applications menu and one in `/etc/xdg/autostart` that shows its icon in the panel at login |
 | [The daemon](daemon.md), enabled and started | `quantunnel-daemon.service` |
 | The unit for [tunnels that start at boot](systemd.md) | `quantunnel@.service` |
-| The `quantunnel` group, with you in it | Takes effect at once |
+| The `quantunnel` group | [Grant daemon access](#grant-daemon-access) explicitly |
 
 Running it again upgrades in place. `sudo ./install.sh --uninstall` removes all of it and
 leaves your networks in `/etc/quantunnel` alone.

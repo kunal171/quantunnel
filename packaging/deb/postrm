@@ -10,4 +10,11 @@ fi
 # forget them. The quantunnel group is kept either way, as system groups are.
 if [ "$1" = purge ]; then
     rm -rf /etc/quantunnel /var/lib/quantunnel
+    # RuntimeDirectoryPreserve keeps status sockets across service restarts.
+    # Leave them alone if the manager cannot confirm that all instances stopped.
+    if [ -d /run/systemd/system ] &&
+        running="$(systemctl list-units --no-legend --no-pager --state=active,activating,deactivating,reloading 'quantunnel@*.service')" &&
+        [ -z "$running" ]; then
+        rm -rf /run/quantunnel
+    fi
 fi
