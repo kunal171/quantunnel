@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
 use quantunnel::config::Expiry;
 use quantunnel::daemon::{DeviceInfo, InviteText, NetworkInfo, NetworkState, Response, ServerInfo};
@@ -152,6 +153,15 @@ impl Unsaved {
     }
 }
 
+/// One save dialog. Return it with the chosen path, even on cancellation.
+/// Only this handle and the suggested name go to the file picker.
+#[derive(Debug)]
+pub struct SaveDialog {
+    /// Suggested file name for this invite.
+    pub file_name: String,
+    token: Arc<()>,
+}
+
 /// News from the worker.
 #[derive(Debug)]
 pub enum Update {
@@ -217,7 +227,7 @@ pub struct Model {
     /// The invite of the device that was added last, until it is saved.
     unsaved: Option<Unsaved>,
     /// Whether the desktop is asking where to save that invite.
-    saving: bool,
+    saving: Option<Arc<()>>,
 }
 
 /// Whether a network has a tunnel running.
@@ -287,13 +297,13 @@ impl Model {
 
     /// Whether the desktop is asking where to save an invite.
     pub fn saving(&self) -> bool {
-        self.saving
+        self.saving.is_some()
     }
 
     /// Whether a device can be added now: nothing is under way, and the
     /// last invite is not still waiting for a file.
     pub fn can_add_device(&self) -> bool {
-        self.busy.is_none() && self.unsaved.is_none()
+        self.busy.is_none() && self.unsaved.is_none() && !self.saving()
     }
 
     /// Opens the form that names a new device for `server`.
@@ -326,26 +336,28 @@ impl Model {
         })
     }
 
-    /// Records that the person asked to save the invite and returns the
-    /// file name to offer, or `None` if there is nothing to save or the
-    /// desktop is already asking.
-    pub fn start_saving(&mut self) -> Option<String> {
-        if self.saving {
+    /// Open at most one dialog for the pending invite.
+    pub fn start_saving(&mut self) -> Option<SaveDialog> {
+        if self.saving() {
             return None;
         }
-
-        let name = self.unsaved.as_ref()?.file_name();
-
-        self.saving = true;
+        let file_name = self.unsaved.as_ref()?.file_name();
+        let token = Arc::new(());
+        self.saving = Some(Arc::clone(&token));
         self.message = None;
-
-        Some(name)
+        Some(SaveDialog { file_name, token })
     }
 
-    /// Takes in where the person chose to save the invite, or `None` if
-    /// they chose nowhere, and writes it there for their eyes only.
-    pub fn save_invite(&mut self, path: Option<&Path>) {
-        self.saving = false;
+    /// Ignore completions from superseded dialogs, including cancellations.
+    pub fn save_invite(&mut self, dialog: SaveDialog, path: Option<&Path>) {
+        if !self
+            .saving
+            .as_ref()
+            .is_some_and(|token| Arc::ptr_eq(token, &dialog.token))
+        {
+            return;
+        }
+        self.saving = None;
 
         let (Some(path), Some(unsaved)) = (path, &self.unsaved) else {
             return;
@@ -481,6 +493,8 @@ impl Model {
                         .any(|known| known.name == unsaved.server)
                     && !has(&unsaved.server, &unsaved.device)
                 {
+                    // Keep additions blocked until the outstanding picker returns.
+                    // Its completion has no invite left to write.
                     self.unsaved = None;
                 }
 
@@ -511,6 +525,8 @@ impl Model {
                         invite,
                     }) => {
                         self.adding = None;
+                        // Even a new invite with the same names needs its own dialog.
+                        self.saving = None;
                         self.unsaved = Some(Unsaved {
                             server,
                             device: device.name,

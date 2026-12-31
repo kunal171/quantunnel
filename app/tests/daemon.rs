@@ -257,9 +257,10 @@ fn the_application_adds_a_device_to_a_server_and_removes_it() {
     assert!(!phone.connected);
 
     // The invite exists only in the window until it is saved.
-    let file = directory.0.join(model.start_saving().unwrap());
+    let dialog = model.start_saving().unwrap();
+    let file = directory.0.join(&dialog.file_name);
 
-    model.save_invite(Some(&file));
+    model.save_invite(dialog, Some(&file));
     assert_eq!(model.message().unwrap().tone, Tone::Good);
     assert_eq!(model.unsaved(), None);
 

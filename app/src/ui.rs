@@ -8,8 +8,8 @@ use quantunnel::daemon::{DEFAULT_SOCKET, DeviceInfo, NetworkInfo, ServerInfo};
 
 use crate::allow;
 use crate::model::{
-    Action, Daemon, LIFETIMES, Model, Notice, Tone, device_facts, device_line, is_running,
-    server_line, state_line,
+    Action, Daemon, LIFETIMES, Model, Notice, SaveDialog, Tone, device_facts, device_line,
+    is_running, server_line, state_line,
 };
 
 /// What one frame's clicks amount to.
@@ -21,8 +21,8 @@ pub struct Outcome {
     pub choose_file: bool,
     /// The person wants to be allowed to use the daemon; their name.
     pub allow: Option<String>,
-    /// The person wants to save an invite; the file name to offer.
-    pub save_invite: Option<String>,
+    /// The pending save dialog and its suggested file name.
+    pub save_invite: Option<SaveDialog>,
 }
 
 fn color(ui: &egui::Ui, tone: Tone) -> Color32 {
