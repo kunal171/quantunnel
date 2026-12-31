@@ -147,6 +147,7 @@ impl KillSwitch {
         match self.server {
             SocketAddr::V4(server) => {
                 output.push(format!("ip daddr {} udp dport {port} accept", server.ip()));
+                output.push("ip daddr 255.255.255.255 udp sport 68 udp dport 67 accept".to_owned());
             }
             SocketAddr::V6(server) => {
                 output.push(format!("ip6 daddr {} udp dport {port} accept", server.ip()));
@@ -157,14 +158,12 @@ impl KillSwitch {
                      accept"
                         .to_owned(),
                 );
+                output.push("ip6 daddr ff02::1:2 udp sport 546 udp dport 547 accept".to_owned());
             }
         }
 
         // Losing the DHCP lease would take the physical link down, and the
         // tunnel with it.
-        output.push("ip daddr 255.255.255.255 udp sport 68 udp dport 67 accept".to_owned());
-        output.push("ip6 daddr ff02::1:2 udp sport 546 udp dport 547 accept".to_owned());
-
         let mut forward = vec![
             format!("oifname \"{interface}\" accept"),
             format!("iifname \"{interface}\" accept"),
@@ -405,8 +404,8 @@ impl Nat {
 
         format!(
             "table {family} {table}\n\
-             delete table {family} {NAT_TABLE}\n\
-             table {family} {NAT_TABLE} {{\n\
+             delete table {family} {table}\n\
+             table {family} {table} {{\n\
              \x20   chain postrouting {{\n\
              \x20       type nat hook postrouting priority srcnat; policy accept;\n\
              \x20       {match_on} saddr {network} oifname != \"{interface}\" masquerade\n\
