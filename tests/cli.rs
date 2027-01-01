@@ -519,6 +519,7 @@ fn status_prints_what_the_running_tunnel_reports() {
     let (client, _) = provision(&directory);
     let socket = with_status_socket(&directory, &client);
     let report = StatusReport {
+        renewal: None,
         version: "9.9.9".to_owned(),
         role: "client".to_owned(),
         interface: "qtun0".to_owned(),

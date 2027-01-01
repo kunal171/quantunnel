@@ -4,6 +4,15 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## Unreleased
+
+- Experimental Linux clients can opt into two interface-bound sockets
+  for selective key renewal. Status includes the plan, auxiliary traffic
+  and fallback counts. Existing client files retain single-route behavior.
+- Rust code constructing `ClientConfig` or `StatusReport` literals must
+  add `renewal: None` for the previous behavior. Older JSON reports still
+  deserialize. The wire protocol is unchanged.
+
 ## 0.33.0
 
 - Split the SDK, Tokio drivers, Linux integration, daemon and CLI into

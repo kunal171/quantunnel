@@ -76,6 +76,7 @@ struct RawClient {
     kill_switch: bool,
     #[serde(default)]
     allow_lan: bool,
+    renewal: Option<Box<super::RenewalConfig>>,
 }
 
 /// Parses one textual value, naming its key on failure.
@@ -204,6 +205,7 @@ fn client_role(
         block_ipv6: None,
         kill_switch: false,
         allow_lan: false,
+        renewal: None,
     });
     let dns = client
         .dns
@@ -222,6 +224,7 @@ fn client_role(
         block_ipv6: client.block_ipv6.unwrap_or(client.full_tunnel),
         kill_switch: client.kill_switch,
         allow_lan: client.allow_lan,
+        renewal: client.renewal,
     }))
 }
 

@@ -103,6 +103,7 @@ pub struct KillSwitch {
     tunnel_interface: String,
     server: SocketAddr,
     allow_lan: bool,
+    renewal: Option<[(String, u16); 2]>,
 }
 
 impl KillSwitch {
@@ -130,7 +131,32 @@ impl KillSwitch {
             tunnel_interface: tunnel_interface.to_owned(),
             server,
             allow_lan,
+            renewal: None,
         })
+    }
+
+    /// Limit the VPN exception to two named interfaces, each paired with
+    /// its connected socket's local UDP port. No additional destinations open.
+    pub fn with_renewal_paths(
+        mut self,
+        primary: (&str, u16),
+        auxiliary: (&str, u16),
+    ) -> Result<Self, FirewallError> {
+        for (name, _) in [primary, auxiliary] {
+            if name.is_empty()
+                || name.len() > 15
+                || matches!(name, "lo" | "." | "..")
+                || name == self.tunnel_interface
+                || primary.0 == auxiliary.0
+                || !name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            {
+                return Err(FirewallError::InvalidInterface(name.to_owned()));
+            }
+        }
+        self.renewal = Some([primary, auxiliary].map(|(name, port)| (name.to_owned(), port)));
+        Ok(self)
     }
 
     /// Returns the `nft` script that installs this kill switch, replacing
@@ -144,13 +170,24 @@ impl KillSwitch {
             format!("oifname \"{interface}\" accept"),
         ];
 
+        let family = if self.server.is_ipv4() { "ip" } else { "ip6" };
+        let peer = format!("{family} daddr {} udp dport {port}", self.server.ip());
+        if let Some(paths) = &self.renewal {
+            for (name, local) in paths {
+                output.push(format!(
+                    "oifname \"{name}\" {peer} udp sport {local} accept"
+                ));
+            }
+            // A private server address must not inherit a broader LAN exception.
+            output.push(format!("{peer} drop"));
+        } else {
+            output.push(format!("{peer} accept"));
+        }
         match self.server {
-            SocketAddr::V4(server) => {
-                output.push(format!("ip daddr {} udp dport {port} accept", server.ip()));
+            SocketAddr::V4(_) => {
                 output.push("ip daddr 255.255.255.255 udp sport 68 udp dport 67 accept".to_owned());
             }
-            SocketAddr::V6(server) => {
-                output.push(format!("ip6 daddr {} udp dport {port} accept", server.ip()));
+            SocketAddr::V6(_) => {
                 // Without neighbour discovery the server's address could
                 // not be resolved on the local link.
                 output.push(
@@ -869,6 +906,26 @@ table ip6 quantunnel_nat_qtun0 {
 
         std::fs::remove_file(&path).unwrap();
         assert!(enable_forwarding(&path).is_err());
+    }
+
+    #[test]
+    fn renewal_exceptions_pair_each_device_with_only_its_socket() {
+        let rules = kill_switch(true)
+            .with_renewal_paths(("eth0", 4111), ("wwan0", 4222))
+            .unwrap()
+            .ruleset();
+        let peer = "ip daddr 203.0.113.10 udp dport 51820";
+        assert!(rules.contains(&format!("oifname \"eth0\" {peer} udp sport 4111 accept")));
+        assert!(rules.contains(&format!("oifname \"wwan0\" {peer} udp sport 4222 accept")));
+        assert!(!rules.contains(&format!("{peer} accept")));
+        assert!(rules.find(&format!("{peer} drop")).unwrap() < rules.find("10.0.0.0/8").unwrap());
+        for bad in ["lo", "qtun0", "eth0", "x\" accept", ""] {
+            assert!(
+                kill_switch(false)
+                    .with_renewal_paths(("eth0", 4111), (bad, 4222))
+                    .is_err()
+            );
+        }
     }
 
     #[test]

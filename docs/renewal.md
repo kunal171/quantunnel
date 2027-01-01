@@ -74,9 +74,68 @@ The narrower candidate contribution is the joint rule for cookie-bound hello pla
 
 The experimental [Tokio driver](../book/src/sdk/event-loops.md#experimental-two-socket-renewal) implements planned routing for renewals after it observes session establishment or rekey. It keeps retries on the assigned socket until attempt timeout. The next attempt uses the primary. A receive error on the auxiliary disables it for the run. This behavior is separate from the first-attempt measurements above. Run `cargo test --locked --test tunnel_loopback renewal_` to exercise the driver.
 
-The [SDK planner](../crates/tunnel/src/tunnel/renewal.rs) is opt-in. Supply conservative directional UDP capacities after encapsulation overhead. Use two authorized sockets connected to the same pinned server and feed both into the same client. Freeze one plan for an attempt. Use the decoded message type of locally produced send actions only. A missing plan means no guaranteed fit under these assumptions. It should never trigger disabling cookies, reducing cryptographic protection or sending plaintext. Existing CLI and daemon behavior is unchanged.
+The [SDK planner](../crates/tunnel/src/tunnel/renewal.rs) is opt-in. Supply conservative directional UDP capacities after encapsulation overhead. Use two authorized sockets connected to the same pinned server and feed both into the same client. Freeze one plan for an attempt. Use the decoded message type of locally produced send actions only. A missing plan means no guaranteed fit under these assumptions. It should never trigger disabling cookies, reducing cryptographic protection or sending plaintext. The Linux client and daemon use this driver only with an explicit [local renewal configuration](../book/src/guide/configuration.md#selective-multipath-rekeying).
 
 The auxiliary leaks timing and can link the two source addresses. Routes must respect the deployment's firewall and kill-switch policy. A fit estimate does not prove reachability. The planner provides no path discovery, path validation, automatic fallback or independent security assurance. Before enabling it by default, test distinct physical networks, asymmetric latency, stale estimates, NAT rebinding, relay policies and real metered costs. Compare conservative placement against retrying on an alternate path at a fresh attempt boundary. Record whether the renewal finishes before hard expiry.
+
+### Checking the SDK counters on loopback
+
+Run `cargo test --locked --test tunnel_loopback renewal_ -- --nocapture`
+five times. The following results were identical across all five runs on
+Linux x86-64 with Rust 1.100.0 in the debug profile. Each case starts with
+a primary handshake and injects an application packet during renewal.
+The server independently sums UDP payload lengths by socket address.
+The test checks those sums against the client snapshot, requires delivery
+and renewal, and checks that the data endpoint stays on the primary.
+
+| Primary upload limit (bytes) | Secondary exchanges | Sent (bytes) | Received (bytes) | Fallbacks |
+|---:|---|---:|---:|---:|
+| 1452 | None | 0 | 0 | 0 |
+| 1252 | Hello | 1236 | 1140 | 0 |
+| 1100 | Hello and authentication | 2388 | 2260 | 0 |
+| 1252 | Hello, all requests discarded at server | 8652 | 0 | 1 |
+
+Primary download limit was 1252 bytes and both secondary limits were 1452.
+These limits are planner inputs. Loopback still lets the primary carry a
+fresh handshake after the two-second attempt deadline. The loss case
+spent seven hellos before recovery, so retry timing can dominate secondary
+cost. Retry counts can vary with scheduling. These checks measure socket
+accounting without a cookie challenge or distinct physical links. They
+cannot estimate field savings or success on a genuinely constrained primary.
+
+### Linux client on two virtual links
+
+The [namespace lab](../scripts/renewal-linux.sh) creates two veth pairs to
+a single pinned server in an isolated network namespace. It runs the Linux
+CLI, TUN devices and a full-tunnel kill switch with the default timers.
+The primary payload estimate is 1252 bytes in each direction and the
+secondary estimate is 1452. The inner MTU is 1200. The test checks that
+unrelated sockets cannot use either VPN firewall exception. It sends
+a ping through the tunnel about once a second, reads the status socket
+and counts secondary datagrams by message type at the server.
+
+| Secondary condition | First confirmed rekey at client uptime | Secondary hellos | Sent / received UDP payload bytes | Fallbacks |
+|---|---:|---:|---:|---:|
+| Available | 120 s | 1 | 1236 / 1140 | 0 |
+| Server drops all secondary hellos | 150 s | 6 | 7416 / 0 | 1 |
+
+One local Linux x86-64 debug run per condition. Both completed before the
+180 s hard expiry. The server reported the primary endpoint after renewal.
+It observed no other client message types on the secondary port. All sampled
+pings succeeded. The loss run paid the full 30 s attempt timeout.
+These are functional checks with second-resolution polling. The lab
+does not constrain link MTUs, force cookies, measure radio costs or
+represent two independent physical providers. It exercises an available
+primary that can carry the fallback.
+
+Run on Linux with TUN, network and mount namespace support, iproute2,
+iputils, nftables and Python 3. Unprivileged runs need user namespaces.
+
+```sh
+cargo build --locked -p quantunnel
+scripts/renewal-linux.sh target/debug/quantunnel normal
+scripts/renewal-linux.sh target/debug/quantunnel loss
+```
 
 ## Reproduction
 

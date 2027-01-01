@@ -36,11 +36,11 @@
 | Devices added and removed by clicking, in the desktop application | Done |
 | A device for a limited time, which the server cuts off by itself | Done |
 | Several networks connected at once | Done |
-| Selective multipath rekeying in the Linux client | Next · SDK driver in testing |
+| Selective multipath rekeying in the Linux client | Experimental · Linux namespace tests |
 | A test between real machines, including two independent routes | Field validation |
 | Other platforms | Later |
 
-## Next implementation · Selective multipath rekeying
+## Selective multipath rekeying
 
 Let an operator authorize a second route to the same server for key renewal.
 Keep application packets and confirmation on the primary route. Existing
@@ -50,9 +50,12 @@ single-route configurations must continue to work unchanged.
   including the larger hello a busy server can request.
 - [x] Drive two connected sockets in the [experimental SDK](../sdk/event-loops.md#experimental-two-socket-renewal).
   Test renewal, retransmission and fallback on loopback.
-- [ ] Add opt-in Linux client configuration and daemon support. Bind each
+- [x] Add opt-in [Linux client configuration](../guide/configuration.md#selective-multipath-rekeying) and daemon support. Bind each
   socket to the authorized route and enforce the kill switch on both.
-- [ ] Report the selected route, secondary byte counts and fallback events.
+- [x] Expose the selected plan, secondary byte counts and fallback events
+  to SDK callers. Compare counters with the server on loopback.
+- [x] Surface those diagnostics in the Linux daemon and CLI.
+- [x] Test normal renewal and loss of secondary requests on two Linux virtual links.
 - [ ] Run a public server and a client on two independent networks. Check
   endpoint stability, key renewal before expiry, and recovery when either
   route disappears. Verify that the secondary carries no application frames.

@@ -93,6 +93,7 @@ fn network_of(config: &Config) -> String {
 
 fn report(state: &str) -> StatusReport {
     StatusReport {
+        renewal: None,
         version: "test".to_owned(),
         role: "client".to_owned(),
         interface: "qtun0".to_owned(),
@@ -2644,4 +2645,37 @@ fn free_interface_skips_unavailable_names() {
         .into_iter()
         .collect();
     assert_eq!(super::free_interface(&unavailable), "qtun2");
+}
+
+#[tokio::test]
+async fn local_renewal_paths_reach_the_daemon_launcher() {
+    let directory = TempDir::new();
+    let tunnels = Tunnels::new();
+    let mut manager = manager(&directory, &tunnels);
+    join(&mut manager, "office").await;
+
+    let file = directory.networks().join("office.toml");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("renewal"));
+    fs::write(
+        &file,
+        format!(
+            r#"{text}
+[client.renewal]
+primary = {{ interface = "eth0", up = 1452, down = 1452 }}
+auxiliary = {{ interface = "eth1", up = 1452, down = 1452 }}
+"#
+        ),
+    )
+    .unwrap();
+    assert_eq!(manager.handle(connect("office")).await, done("office"));
+    let launched = tunnels.launched.lock().unwrap()[0].clone();
+    let crate::config::RoleConfig::Client(client) = launched.role else {
+        panic!("expected client")
+    };
+    let paths = client.renewal.unwrap();
+    assert_eq!(paths.primary.interface, "eth0");
+    assert_eq!(paths.auxiliary.interface, "eth1");
+    assert!(client.kill_switch);
+    manager.shutdown().await;
 }

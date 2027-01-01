@@ -41,6 +41,7 @@ fn client_config() -> Result<Config, Box<dyn Error>> {
             block_ipv6: true,
             kill_switch: true,
             allow_lan: false,
+            renewal: None,
         }),
     })
 }

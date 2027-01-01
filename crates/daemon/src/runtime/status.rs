@@ -55,6 +55,57 @@ pub struct StatusReport {
     /// Figures only a server has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<ServerReport>,
+    /// Present only on clients configured for selective renewal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renewal: Option<RenewalReport>,
+}
+
+/// Per-run selective renewal totals. Path names describe the configured plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenewalReport {
+    /// Interface used by data and fresh fallback attempts.
+    pub primary: String,
+    /// Interface authorized for handshake traffic only.
+    pub auxiliary: String,
+    /// Planned interface for hello messages including cookie retries.
+    pub hello: String,
+    /// Planned interface for authentication messages.
+    pub auth: String,
+    /// UDP payload bytes accepted for sending on the auxiliary socket.
+    pub auxiliary_sent: u64,
+    /// UDP payload bytes read on the auxiliary, including rejected inputs.
+    pub auxiliary_received: u64,
+    /// Failed auxiliary send calls.
+    pub send_errors: u64,
+    /// Auxiliary receive failed and disabled this path for the run.
+    pub auxiliary_disabled: bool,
+    /// Assisted attempts that timed out.
+    pub fallbacks: u64,
+    /// Confirmed rekeys across both paths.
+    pub rekeys: u64,
+}
+
+impl RenewalReport {
+    pub(super) fn new(paths: &crate::config::RenewalConfig, stats: super::RenewalStats) -> Self {
+        use crate::tunnel::renewal::Path;
+        use quantunnel_tunnel::wire::header::MessageType;
+        let interface = |kind| match stats.plan.outbound(kind) {
+            Path::Primary => paths.primary.interface.clone(),
+            Path::Auxiliary => paths.auxiliary.interface.clone(),
+        };
+        Self {
+            primary: paths.primary.interface.clone(),
+            auxiliary: paths.auxiliary.interface.clone(),
+            hello: interface(MessageType::ClientHello),
+            auth: interface(MessageType::ClientAuth),
+            auxiliary_sent: stats.auxiliary_sent,
+            auxiliary_received: stats.auxiliary_received,
+            send_errors: stats.send_errors,
+            auxiliary_disabled: stats.auxiliary_disabled,
+            fallbacks: stats.fallbacks,
+            rekeys: stats.rekeys,
+        }
+    }
 }
 
 /// One peer as the tunnel sees it now.
@@ -306,6 +357,31 @@ impl fmt::Display for StatusReport {
             self.version
         )?;
 
+        if let Some(r) = &self.renewal {
+            writeln!(
+                formatter,
+                "renewal    primary {}, planned hello {}, auth {}, {}, {}",
+                r.primary,
+                r.hello,
+                r.auth,
+                count(r.rekeys, "rekey"),
+                count(r.fallbacks, "fallback")
+            )?;
+            writeln!(
+                formatter,
+                "auxiliary  {}{} UDP bytes sent {}, received {}, send errors {}",
+                r.auxiliary,
+                if r.auxiliary_disabled {
+                    " (disabled)"
+                } else {
+                    ""
+                },
+                r.auxiliary_sent,
+                r.auxiliary_received,
+                r.send_errors
+            )?;
+        }
+
         if let Some(server) = &self.server {
             writeln!(
                 formatter,
@@ -482,6 +558,7 @@ mod tests {
 
     fn report() -> StatusReport {
         StatusReport {
+            renewal: None,
             version: "0.3.0".to_owned(),
             role: "server".to_owned(),
             interface: "qtun0".to_owned(),

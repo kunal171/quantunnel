@@ -379,6 +379,7 @@ impl<I> Invite<I> {
                 block_ipv6: self.full_tunnel,
                 kill_switch: self.kill_switch,
                 allow_lan: false,
+                renewal: None,
             }),
         }
     }

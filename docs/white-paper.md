@@ -222,7 +222,7 @@ The [in-memory example](../examples/in_memory.rs) demonstrates a transport-indep
 |---|---|
 | Implemented | Linux tunnel, enrolled peers, automatic rekeying, routing controls and single-socket SDK |
 | Experimental | Bounded recovery after a local path change, selective renewal, two-socket Tokio driver and controlled experiments |
-| Next implementation | Opt-in Linux route binding, kill-switch enforcement on both routes, secondary byte counters and fallback diagnostics |
+| Experimental Linux integration | Opt-in route binding, kill-switch enforcement on both routes, secondary byte counters and fallback diagnostics in the [two-link namespace lab](renewal.md#linux-client-on-two-virtual-links) |
 | Proposed research | Paired physical network trials, a protocol model, independent security review and version migration exercises |
 
-The [roadmap](../book/src/reference/status.md) prioritizes selective multipath rekeying for Linux. For field validation, connect a Linux client on two independent networks to a public test server. Measure first fresh delivery and rekey completion before expiry. Record software versions, routes, DNS and IPv6 behavior, fallback events, and traffic observed on both interfaces. Include loss of each route and verify where application packets travel.
+The [roadmap](../book/src/reference/status.md) prioritizes field validation of selective multipath rekeying. Connect a Linux client on two independent networks to a public test server. Measure first fresh delivery and rekey completion before expiry. Record software versions, routes, DNS and IPv6 behavior, fallback events, and traffic observed on both interfaces. Include loss of each route and verify where application packets travel.

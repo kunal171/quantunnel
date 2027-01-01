@@ -12,6 +12,7 @@ use crate::setup::HostFirewall;
 /// whether it is connected now.
 fn report(arrived: u64, devices: &[bool]) -> StatusReport {
     StatusReport {
+        renewal: None,
         version: "test".to_owned(),
         role: "server".to_owned(),
         interface: "qtun0".to_owned(),

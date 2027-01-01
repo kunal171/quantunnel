@@ -384,12 +384,17 @@ workflow at the requested tag.
 CI runs all of it on every change, on the newest Ubuntu and on Ubuntu 22.04 for both processor
 families, with formatting, lints with warnings denied, and the documentation build.
 
-## Next implementation
+## Experimental selective renewal
 
 The [two-socket SDK driver](../book/src/sdk/event-loops.md#experimental-two-socket-renewal)
-uses the same client state machine and one pinned server. The next Linux
-client change is to supply operator-approved routes and directional limits,
-retain firewall protection on both paths and report renewal outcomes. See
+uses the same client state machine and one pinned server. With
+[explicit renewal configuration](../book/src/guide/configuration.md#selective-multipath-rekeying),
+the Linux supervisor binds each socket to its device before connecting.
+A full tunnel checks the primary against the existing server route.
+When enabled, the kill switch pairs each device with the local UDP port
+of its socket and the pinned server's resolved address and port.
+The status task reads a snapshot of renewal counters while the event
+loop continues servicing queries. See
 the [acceptance checklist](../book/src/reference/status.md).
 
 ## Not done

@@ -112,15 +112,16 @@ cargo run --example sdk_tour         # identities, key files, invites, peers, fi
 
 ## Research and roadmap
 
-**Selective multipath rekeying is next for the Linux client.** A route can carry ordinary
-traffic but drop a larger handshake packet when a busy server requests a cookie. The
-[experimental Rust SDK driver](book/src/sdk/event-loops.md#experimental-two-socket-renewal)
-can use a second authorized route for the renewal messages that need it. Application traffic
-and key confirmation stay on the primary route.
+**Selective multipath rekeying is experimental.** The development build can
+bind two Linux interfaces to one pinned server. A client can send just the
+renewal hello exchange over a secondary link when a cookie retry would
+exceed the primary link's payload limit. Application data and confirmation
+stay on the primary. This does not provide data failover.
 
-The experimental driver is available since SDK v0.32.0. The CLI and desktop
-application still use a single route. The [roadmap](book/src/reference/status.md) covers Linux route binding,
-kill-switch protection on both routes, diagnostics and testing on independent networks.
+The published 0.33 SDK provides the [two-socket driver](book/src/sdk/event-loops.md#experimental-two-socket-renewal).
+The [Linux configuration](book/src/guide/configuration.md#selective-multipath-rekeying)
+and status counters are unreleased. See the [roadmap](book/src/reference/status.md)
+for independent network trials.
 
 The [white paper](docs/white-paper.md) summarizes two reproducible studies.
 

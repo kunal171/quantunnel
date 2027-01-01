@@ -97,6 +97,74 @@ pub async fn drive_with_renewal<D: PacketDevice>(
     shutdown: impl Future<Output = ()>,
     on_event: impl FnMut(Event),
 ) -> io::Result<()> {
+    drive_with_renewal_observed(
+        client,
+        (primary, auxiliary),
+        plan,
+        device,
+        shutdown,
+        on_event,
+        |_| {},
+    )
+    .await
+}
+
+/// Per-run renewal diagnostics. Byte counts exclude IP and UDP headers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenewalStats {
+    /// Configured choices for assisted attempts, excluding initial and fallback attempts.
+    pub plan: RenewalPlan,
+    /// Payload bytes accepted by the auxiliary socket for transmission, including retries.
+    pub auxiliary_sent: u64,
+    /// Bytes read from the auxiliary socket, including rejected or unauthenticated input.
+    /// Oversized datagrams count only up to the receive buffer length.
+    pub auxiliary_received: u64,
+    /// Failed auxiliary send calls.
+    pub send_errors: u64,
+    /// A receive error disabled the auxiliary socket for this run.
+    pub auxiliary_disabled: bool,
+    /// Assisted attempts that timed out and scheduled primary-only recovery.
+    /// This does not imply recovery succeeded.
+    pub fallbacks: u64,
+    /// Confirmed rekeys including those completed on the primary after fallback.
+    pub rekeys: u64,
+}
+
+/// Like [`drive_with_renewal`], with sockets in (primary, auxiliary) order.
+/// The callback receives an initial snapshot after validation and each change
+/// synchronously on the driver task. Keep it short and nonblocking.
+pub async fn drive_with_renewal_observed<D: PacketDevice>(
+    client: &mut ClientTunnel,
+    (primary, auxiliary): (&UdpSocket, &UdpSocket),
+    plan: RenewalPlan,
+    device: &mut D,
+    shutdown: impl Future<Output = ()>,
+    on_event: impl FnMut(Event),
+    on_update: impl FnMut(RenewalStats) + Send,
+) -> io::Result<()> {
+    drive_with_renewal_queries(
+        client,
+        (primary, auxiliary),
+        plan,
+        device,
+        shutdown,
+        (on_event, on_update),
+        Queries::none(),
+    )
+    .await
+}
+
+/// Like [`drive_with_renewal_observed`], servicing status queries in the same
+/// task. Pass the event handler first and the snapshot observer second.
+pub async fn drive_with_renewal_queries<D: PacketDevice>(
+    client: &mut ClientTunnel,
+    (primary, auxiliary): (&UdpSocket, &UdpSocket),
+    plan: RenewalPlan,
+    device: &mut D,
+    shutdown: impl Future<Output = ()>,
+    (on_event, mut on_update): (impl FnMut(Event), impl FnMut(RenewalStats) + Send),
+    queries: Queries<ClientTunnel>,
+) -> io::Result<()> {
     if primary.peer_addr()? != auxiliary.peer_addr()?
         || primary.local_addr()? == auxiliary.local_addr()?
     {
@@ -105,12 +173,22 @@ pub async fn drive_with_renewal<D: PacketDevice>(
             "renewal needs distinct local sockets connected to the same server",
         ));
     }
+    let stats = RenewalStats {
+        plan,
+        auxiliary_sent: 0,
+        auxiliary_received: 0,
+        send_errors: 0,
+        auxiliary_disabled: false,
+        fallbacks: 0,
+        rekeys: 0,
+    };
+    on_update(stats);
     let route = RenewalRoute {
         socket: auxiliary,
-        plan,
+        stats,
+        on_update: &mut on_update,
         armed: false,
         active: false,
-        failed: false,
     };
     drive_inner(
         client,
@@ -118,7 +196,7 @@ pub async fn drive_with_renewal<D: PacketDevice>(
         device,
         shutdown,
         on_event,
-        Queries::none(),
+        queries,
         Some(route),
     )
     .await
@@ -126,20 +204,32 @@ pub async fn drive_with_renewal<D: PacketDevice>(
 
 struct RenewalRoute<'a> {
     socket: &'a UdpSocket,
-    plan: RenewalPlan,
+    stats: RenewalStats,
+    on_update: &'a mut (dyn FnMut(RenewalStats) + Send),
     armed: bool,
     active: bool,
-    failed: bool,
 }
 
 impl RenewalRoute<'_> {
     fn event(&mut self, event: Event) {
         match event {
             Event::Established { .. } | Event::Rekeyed => {
+                if matches!(event, Event::Rekeyed) {
+                    self.stats.rekeys = self.stats.rekeys.saturating_add(1);
+                    (self.on_update)(self.stats);
+                }
                 self.active = false;
-                self.armed = !self.failed;
+                self.armed = !self.stats.auxiliary_disabled;
             }
             Event::HandshakeTimedOut => {
+                if self.active
+                    && [MessageType::ClientHello, MessageType::ClientAuth]
+                        .iter()
+                        .any(|&kind| self.stats.plan.outbound(kind) == Path::Auxiliary)
+                {
+                    self.stats.fallbacks = self.stats.fallbacks.saturating_add(1);
+                    (self.on_update)(self.stats);
+                }
                 self.active = false;
                 self.armed = false;
             }
@@ -158,7 +248,7 @@ impl RenewalRoute<'_> {
         if self.armed && kind == MessageType::ClientHello {
             self.active = true;
         }
-        self.active && self.plan.outbound(kind) == Path::Auxiliary
+        self.active && self.stats.plan.outbound(kind) == Path::Auxiliary
     }
 
     fn accepts(&self, bytes: &[u8]) -> bool {
@@ -170,7 +260,7 @@ impl RenewalRoute<'_> {
             MessageType::ServerAuth => MessageType::ClientAuth,
             _ => return false,
         };
-        self.active && self.plan.outbound(request) == Path::Auxiliary
+        self.active && self.stats.plan.outbound(request) == Path::Auxiliary
     }
 }
 
@@ -214,18 +304,23 @@ where
             },
 
             received = async {
-                match renewal.as_ref() {
-                    Some(route) if route.active && !route.failed => route.socket.recv(&mut reply).await,
+                match renewal.as_mut() {
+                    Some(route) if route.active && !route.stats.auxiliary_disabled => route.socket.recv(&mut reply).await,
                     _ => pending().await,
                 }
             } => {
                 let route = renewal.as_mut().expect("only a configured route can receive");
                 match received {
-                    Ok(n) if route.accepts(&reply[..n]) => endpoint.handle_datagram(&reply[..n], Instant::now()),
-                    Ok(_) => continue,
+                    Ok(n) => {
+                        route.stats.auxiliary_received = route.stats.auxiliary_received.saturating_add(n as u64);
+                        (route.on_update)(route.stats);
+                        if !route.accepts(&reply[..n]) { continue; }
+                        endpoint.handle_datagram(&reply[..n], Instant::now())
+                    }
                     Err(error) => {
                         log::warn!("auxiliary receive failed, using primary on the next attempt: {error}");
-                        route.failed = true;
+                        route.stats.auxiliary_disabled = true;
+                        (route.on_update)(route.stats);
                         route.armed = false;
                         continue;
                     }
@@ -249,18 +344,25 @@ where
         for action in actions {
             match action {
                 Action::SendDatagram(bytes) => {
-                    let outbound = if let Some(route) = &mut renewal
+                    if let Some(route) = &mut renewal
                         && route.use_auxiliary(&bytes)
                     {
                         // Never move an in-flight exchange across sockets.
-                        if route.failed {
+                        if route.stats.auxiliary_disabled {
                             continue;
                         }
-                        route.socket
-                    } else {
-                        socket
-                    };
-                    if let Err(error) = outbound.send(&bytes).await {
+                        match route.socket.send(&bytes).await {
+                            Ok(n) => {
+                                route.stats.auxiliary_sent =
+                                    route.stats.auxiliary_sent.saturating_add(n as u64)
+                            }
+                            Err(error) => {
+                                route.stats.send_errors = route.stats.send_errors.saturating_add(1);
+                                log::debug!("could not send an auxiliary datagram: {error}");
+                            }
+                        }
+                        (route.on_update)(route.stats);
+                    } else if let Err(error) = socket.send(&bytes).await {
                         log::debug!("could not send a datagram: {error}");
                     }
                 }

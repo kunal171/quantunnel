@@ -170,6 +170,85 @@ pub struct ClientConfig {
     /// With the kill switch on, keep private IPv4 networks reachable
     /// outside the tunnel.
     pub allow_lan: bool,
+    /// Opt-in secondary route for renewal of an established session.
+    pub renewal: Option<Box<RenewalConfig>>,
+}
+
+/// An operator-approved interface and directional UDP payload limits in bytes.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenewalPath {
+    /// Linux network device name.
+    pub interface: String,
+    /// Maximum UDP payload towards the server.
+    pub up: u16,
+    /// Maximum UDP payload from the server.
+    pub down: u16,
+}
+
+/// Two fixed paths to the same pinned server. The initial handshake uses the primary.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenewalConfig {
+    /// Data, confirmation and fallback route.
+    pub primary: RenewalPath,
+    /// Authorized secondary route for handshake datagrams.
+    pub auxiliary: RenewalPath,
+}
+
+impl RenewalConfig {
+    /// Select a plan that also fits a challenged hello, using UDP payload limits.
+    pub fn plan(&self) -> Option<crate::tunnel::renewal::RenewalPlan> {
+        use crate::tunnel::renewal::{Capacity, RenewalPlan};
+        let limits = |p: &RenewalPath| Capacity {
+            up: p.up.into(),
+            down: p.down.into(),
+        };
+        RenewalPlan::choose(limits(&self.primary), Some(limits(&self.auxiliary)))
+    }
+
+    fn validate(&self, tun: &InterfaceConfig) -> Result<(), ConfigError> {
+        let invalid = |reason| ConfigError::invalid("client.renewal", reason);
+        if !tun.listen.is_ipv4() {
+            return Err(invalid("requires an IPv4 transport"));
+        }
+        if self.primary.interface == self.auxiliary.interface {
+            return Err(invalid("primary and auxiliary interfaces must differ"));
+        }
+        for path in [&self.primary, &self.auxiliary] {
+            let name = path.interface.as_str();
+            if name == tun.name || name == "lo" || !valid_interface_name(name) {
+                return Err(invalid(
+                    "choose physical interface names distinct from loopback and the tunnel",
+                ));
+            }
+            if !(1..=65507).contains(&path.up) || !(1..=65507).contains(&path.down) {
+                return Err(invalid(
+                    "UDP payload limits must be between 1 and 65507 bytes",
+                ));
+            }
+        }
+        // An inner packet on the primary also needs a header and authentication tag.
+        let overhead = quantunnel_tunnel::wire::header::HEADER_SIZE
+            + crate::crypto::packet_crypto::AUTHENTICATION_TAG_LENGTH;
+        if usize::from(self.primary.up.min(self.primary.down)) < usize::from(tun.mtu) + overhead {
+            return Err(invalid(
+                "primary limits must fit interface.mtu plus 32 bytes",
+            ));
+        }
+        self.plan()
+            .ok_or_else(|| invalid("no plan fits the handshake including a cookie retry"))?;
+        Ok(())
+    }
+}
+
+fn valid_interface_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_INTERFACE_NAME_LENGTH
+        && !matches!(name, "." | "..")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
 /// The server as a client sees it.
@@ -291,9 +370,6 @@ fn validate_same_family(
 impl InterfaceConfig {
     fn validate(&self) -> Result<(), ConfigError> {
         let name = &self.name;
-        let acceptable = |character: char| {
-            character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
-        };
 
         if name.is_empty() || name.len() > MAX_INTERFACE_NAME_LENGTH {
             return Err(ConfigError::invalid(
@@ -302,7 +378,7 @@ impl InterfaceConfig {
             ));
         }
 
-        if !name.chars().all(acceptable) || name == "." || name == ".." {
+        if !valid_interface_name(name) {
             return Err(ConfigError::invalid(
                 "interface.name",
                 "may contain only letters, digits, '_', '-' and '.'",
@@ -403,6 +479,9 @@ impl ClientConfig {
 
         validate_endpoint("peer.endpoint", &self.server.endpoint)?;
         validate_same_family("peer.endpoint", interface.listen, &self.server.endpoint)?;
+        if let Some(paths) = &self.renewal {
+            paths.validate(interface)?;
+        }
         validate_allowed_ips("peer.allowed_ips", &self.server.allowed_ips, interface)?;
 
         // A name is looked up as IPv4 on an IPv4 socket, so the socket is
