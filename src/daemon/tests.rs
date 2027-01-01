@@ -2636,3 +2636,11 @@ async fn dropping_control_preserves_a_replacement_socket() {
     drop(second);
     assert!(!path.exists());
 }
+
+#[test]
+fn free_interface_skips_unavailable_names() {
+    let unavailable = ["qtun0".to_owned(), "qtun1".to_owned()]
+        .into_iter()
+        .collect();
+    assert_eq!(super::free_interface(&unavailable), "qtun2");
+}
