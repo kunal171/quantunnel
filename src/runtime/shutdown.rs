@@ -141,13 +141,15 @@ fn deliver(path: &Path, mut hangup: Option<Signal>, every: Duration) -> mpsc::Re
                 () = sender.closed() => return,
             }
 
-            match Config::load(&path) {
-                Ok(config) => {
+            let loading = path.clone();
+            match tokio::task::spawn_blocking(move || Config::load(&loading)).await {
+                Ok(Ok(config)) => {
                     if sender.send(config).await.is_err() {
                         return;
                     }
                 }
-                Err(error) => log::error!("reload failed; nothing was changed: {error}"),
+                Ok(Err(error)) => log::error!("reload failed; nothing was changed: {error}"),
+                Err(error) => log::error!("reload worker failed; nothing was changed: {error}"),
             }
         }
     });
