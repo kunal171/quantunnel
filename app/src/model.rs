@@ -178,7 +178,12 @@ pub struct Unsaved {
 impl Unsaved {
     /// The name to offer for the invite's file.
     pub fn file_name(&self) -> String {
-        format!("{}.invite", self.device)
+        let name = Path::new(&self.device);
+        if name.file_name() == Some(name.as_os_str()) && !self.device.contains(char::is_control) {
+            format!("{}.invite", self.device)
+        } else {
+            "device.invite".to_owned()
+        }
     }
 }
 
@@ -235,6 +240,7 @@ impl Notice {
 #[derive(Debug, Default)]
 pub struct Model {
     daemon: Option<Daemon>,
+    pub(crate) socket: Option<std::path::PathBuf>,
     snapshot: Snapshot,
     /// The request that has been sent and not answered yet.
     busy: Option<Action>,
@@ -585,8 +591,16 @@ impl Model {
                         | Action::Invite { .. } => None,
                     },
                     Err(daemon) => {
+                        let reason = match &daemon {
+                            Daemon::NotRunning => "The service is not running.",
+                            Daemon::Forbidden => "The service denied access.",
+                            Daemon::Unreachable(reason) => reason.as_str(),
+                            _ => "The service did not confirm the request.",
+                        };
+                        let notice =
+                            Notice::new(Tone::Bad, format!("{} {reason}", action.progress()));
                         self.daemon = Some(daemon);
-                        None
+                        Some(notice)
                     }
                 };
             }

@@ -15,12 +15,11 @@ if [ "$1" = configure ]; then
     echo "To grant daemon access to a trusted account, run sudo usermod -aG quantunnel USERNAME"
 
     if [ -d /run/systemd/system ]; then
-        systemctl daemon-reload
-        systemctl enable quantunnel-daemon.service >/dev/null 2>&1 || true
-        # Restarted, so that an upgrade runs the new program. A network that
-        # was connected is connected again by the daemon itself.
-        systemctl restart quantunnel-daemon.service || true
-        if [ -n "${2:-}" ]; then
+        systemctl daemon-reload || true
+        if [ -z "${2:-}" ]; then
+            systemctl enable --now quantunnel-daemon.service >/dev/null || true
+        else
+            systemctl try-restart quantunnel-daemon.service || true
             systemctl try-restart 'quantunnel@*.service' || echo "Check the tunnel services after upgrade" >&2
         fi
     fi

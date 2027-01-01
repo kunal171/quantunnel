@@ -52,8 +52,14 @@ WatchdogSec=30
 # The process runs as root because systemd-resolved accepts DNS changes only
 # from root or an interactive session, but it keeps only the capabilities it
 # uses: CAP_NET_ADMIN for the TUN interface, routes, and nftables.
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
+UMask=0077
+ProtectKernelModules=yes
+ProtectClock=yes
+ProtectHostname=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
 DevicePolicy=closed
 DeviceAllow=/dev/net/tun rw
 ProtectSystem=strict

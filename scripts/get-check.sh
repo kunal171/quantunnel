@@ -93,7 +93,7 @@ esac
 [ -x "$COMMAND" ] || fail "$COMMAND is not there"
 [ "$("$COMMAND" --version)" = "quantunnel $VERSION" ] || fail "$COMMAND --version says $("$COMMAND" --version)"
 case "$printed" in
-    *"sudo quantunnel server setup <name>"*) ;;
+    *"sudo $COMMAND server setup <name>"*) ;;
     *) fail "the next step is not a command that works here: $printed" ;;
 esac
 echo "ok   the command is installed, runs, and is named in the next step"

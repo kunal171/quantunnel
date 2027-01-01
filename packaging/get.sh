@@ -24,6 +24,7 @@ STAMPED_VERSION="$VERSION"
 RELEASES="https://github.com/kunal171/quantunnel/releases/download"
 
 WORK=
+DEB_STAGE=
 
 say() { echo "$*"; }
 die() {
@@ -32,6 +33,7 @@ die() {
 }
 
 cleanup() {
+    [ -z "$DEB_STAGE" ] || rm -rf "$DEB_STAGE"
     [ -z "$WORK" ] || rm -rf "$WORK"
 }
 
@@ -96,9 +98,11 @@ choose() {
 # address only, and would otherwise sit there for minutes.
 download() {
     if has curl; then
-        curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 20 -o "$2" "$1" </dev/null
+        curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 20 --max-time 300 -o "$2" "$1" </dev/null
+    elif wget --help 2>&1 | grep -q -- '--https-only'; then
+        wget --https-only --secure-protocol=TLSv1_2 -q -T 20 -O "$2" "$1" </dev/null
     else
-        wget -q -T 20 -O "$2" "$1" </dev/null
+        die "HTTPS downloads require curl or GNU wget; use --from for offline installation"
     fi
 }
 
@@ -155,14 +159,17 @@ verify() {
 }
 
 install_deb() {
-    # The package's directory has to be readable by the user apt downloads as.
-    chmod 0755 "$WORK"
+    # Give _apt access to the verified package alone. Keep logs private.
+    DEB_STAGE="$(mktemp -d /tmp/quantunnel-apt.XXXXXXXX)"
+    cp "$WORK/$1" "$DEB_STAGE/$1"
+    chmod 0644 "$DEB_STAGE/$1"
+    chmod 0755 "$DEB_STAGE"
     export DEBIAN_FRONTEND=noninteractive
-    if ! apt-get install -y "$WORK/$1" </dev/null >"$WORK/log" 2>&1; then
+    if ! apt-get install -y "$DEB_STAGE/$1" </dev/null >"$WORK/log" 2>&1; then
         # A system that has never fetched its package lists cannot find
         # what the package needs.
         apt-get update </dev/null >>"$WORK/log" 2>&1 || true
-        apt-get install -y "$WORK/$1" </dev/null >>"$WORK/log" 2>&1 || {
+        apt-get install -y "$DEB_STAGE/$1" </dev/null >>"$WORK/log" 2>&1 || {
             cat "$WORK/log" >&2
             die "apt could not install the package"
         }
@@ -236,6 +243,8 @@ main() {
     case "$VERSION" in
         *[!0-9.]* | "") die "'$VERSION' is not a version; one looks like 0.17.0" ;;
     esac
+    printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+$' ||
+        die "'$VERSION' is not a version; one looks like 0.17.0"
     [ -z "$FROM" ] || [ -d "$FROM" ] || die "$FROM is not a directory"
 
     [ "$(id -u)" -eq 0 ] || die "installing needs root; run this with sudo"
@@ -298,8 +307,10 @@ main() {
 
     # The installer in the archive puts the command in /usr/local/bin, which
     # some systems leave out of root's PATH.
-    command=quantunnel
-    has quantunnel || command=/usr/local/bin/quantunnel
+    case "$kind" in
+        archive) command=/usr/local/bin/quantunnel ;;
+        *) command=/usr/bin/quantunnel ;;
+    esac
     installed="$("$command" --version </dev/null)" ||
         die "the installation finished, but the quantunnel command does not run"
     say

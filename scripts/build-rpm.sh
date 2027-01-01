@@ -102,12 +102,10 @@ echo "To grant daemon access to a trusted account, run sudo usermod -aG quantunn
 
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || :
-    systemctl enable quantunnel-daemon.service >/dev/null 2>&1 || :
-    # Restarted, so that an upgrade runs the new program. A network that
-    # was connected is connected again by the daemon itself.
-    systemctl restart quantunnel-daemon.service || :
-    # A server that runs is restarted too, and no other is started.
-    if [ "$1" -gt 1 ]; then
+    if [ "$1" -eq 1 ]; then
+        systemctl enable --now quantunnel-daemon.service >/dev/null || :
+    else
+        systemctl try-restart quantunnel-daemon.service || :
         systemctl try-restart 'quantunnel@*.service' || :
     fi
 fi

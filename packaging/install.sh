@@ -50,6 +50,15 @@ for file in quantunnel systemd/quantunnel-daemon.service systemd/quantunnel@.ser
     [ -f "$HERE/$file" ] || { echo "$HERE/$file is missing; run this from the unpacked release" >&2; exit 1; }
 done
 
+if [ -f "$HERE/quantunnel-app" ]; then
+    for file in quantunnel.desktop quantunnel.svg quantunnel-tray.desktop; do
+        [ -f "$HERE/desktop/$file" ] || { echo "Missing desktop/$file" >&2; exit 1; }
+    done
+fi
+
+upgrade=no
+[ ! -f "$UNITS/quantunnel-daemon.service" ] || upgrade=yes
+
 # mkdir -p leaves a directory that already exists as it is; `install` would
 # reset its owner and mode.
 mkdir -p "$BIN"
@@ -73,7 +82,14 @@ install -m 0644 "$HERE/systemd/quantunnel@.service" "$UNITS/quantunnel@.service"
 install -m 0644 "$HERE/sysusers.d/quantunnel.conf" "$SYSUSERS/quantunnel.conf"
 
 # The group whose members may use the daemon.
-if ! getent group quantunnel >/dev/null; then
+group_exists() {
+    if command -v getent >/dev/null 2>&1; then
+        getent group quantunnel >/dev/null
+    else
+        grep -q '^quantunnel:' /etc/group
+    fi
+}
+if ! group_exists; then
     if command -v systemd-sysusers >/dev/null 2>&1; then
         systemd-sysusers "$SYSUSERS/quantunnel.conf"
     elif command -v groupadd >/dev/null 2>&1; then
@@ -88,11 +104,14 @@ echo "To grant daemon access to a trusted account, run sudo usermod -aG quantunn
 
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
-    systemctl enable quantunnel-daemon.service >/dev/null 2>&1
-    # Restarted, so that an upgrade runs the new program.
-    systemctl restart quantunnel-daemon.service
-    systemctl try-restart 'quantunnel@*.service' || echo "Check the tunnel services after upgrade" >&2
-    echo "Quantunnel is installed and its service is running."
+    if [ "$upgrade" = yes ]; then
+        systemctl try-restart quantunnel-daemon.service
+        systemctl try-restart 'quantunnel@*.service' || echo "Check the tunnel services after upgrade" >&2
+        echo "Quantunnel is upgraded. Service enablement is unchanged."
+    else
+        systemctl enable --now quantunnel-daemon.service >/dev/null
+        echo "Quantunnel is installed and its service is running."
+    fi
 else
     echo "Quantunnel is installed. This system has no systemd; start the service with:"
     echo "  sudo quantunnel daemon --group quantunnel"

@@ -115,29 +115,32 @@ pub fn claim(path: &Path) -> io::Result<Claim> {
 /// Calls `show` each time a later start asks for the window, on a thread
 /// of its own, for as long as the program runs.
 pub fn listen(listener: UnixListener, show: impl Fn() + Send + 'static) {
-    let serve = move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let mut asked = [0; SHOW.len()];
-
-            // One that says nothing must not hold up the next.
-            if stream.set_read_timeout(Some(ANSWER_TIMEOUT)).is_ok()
-                && stream.set_write_timeout(Some(ANSWER_TIMEOUT)).is_ok()
-                && stream.read_exact(&mut asked).is_ok()
-                && asked == SHOW
-            {
-                show();
-
-                let _ = stream.write_all(SHOW);
-            }
-        }
-    };
-
-    // Without the thread a later start opens a second window: a nuisance,
-    // and nothing worse.
-    let _ = thread::Builder::new()
-        .name("instance".to_owned())
-        .spawn(serve);
+    // Two workers let a second request through while a silent caller waits
+    // for its timeout. Keep the number of threads and streams bounded.
+    let listener = std::sync::Arc::new(listener);
+    let show = std::sync::Arc::new(std::sync::Mutex::new(show));
+    for _ in 0..2 {
+        let listener = listener.clone();
+        let show = show.clone();
+        let _ = thread::Builder::new()
+            .name("instance".to_owned())
+            .spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    let mut asked = [0; SHOW.len()];
+                    if stream.set_read_timeout(Some(ANSWER_TIMEOUT)).is_ok()
+                        && stream.set_write_timeout(Some(ANSWER_TIMEOUT)).is_ok()
+                        && stream.read_exact(&mut asked).is_ok()
+                        && asked == SHOW
+                    {
+                        let Ok(callback) = show.lock() else { return };
+                        callback();
+                        drop(callback);
+                        let _ = stream.write_all(SHOW);
+                    }
+                }
+            });
+    }
 }
 
 #[cfg(test)]

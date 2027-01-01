@@ -185,6 +185,7 @@ fn run(
                 if updates.send(Update::Finished(action, result)).is_err() {
                     return;
                 }
+                wake();
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
