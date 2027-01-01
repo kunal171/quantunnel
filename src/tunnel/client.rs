@@ -219,7 +219,10 @@ impl ClientTunnel {
         } else {
             Event::Established { peer }
         }));
-        if let Some(length) = self.link.handle_authenticated(header.message_type(), plaintext, now, actions) {
+        if let Some(length) =
+            self.link
+                .handle_authenticated(header.message_type(), plaintext, now, actions)
+        {
             self.link.record_received(length);
         }
 
@@ -286,16 +289,15 @@ impl Endpoint for ClientTunnel {
 
         if !header.message_type().is_traffic() {
             self.handle_handshake_datagram(datagram, now, &mut actions);
-        } else if !self.handle_unconfirmed_traffic(datagram, now, &mut actions)
-            && {
-                let (received, length) =
-                    self.link.handle_traffic(&header, payload, now, &mut actions);
-                if let Some(length) = length {
-                    self.link.record_received(length);
-                }
-                received == Received::UnknownReceiver
+        } else if !self.handle_unconfirmed_traffic(datagram, now, &mut actions) && {
+            let (received, length) = self
+                .link
+                .handle_traffic(&header, payload, now, &mut actions);
+            if let Some(length) = length {
+                self.link.record_received(length);
             }
-        {
+            received == Received::UnknownReceiver
+        } {
             log::debug!(
                 "dropped {:?} for unknown receiver {:#010x}",
                 header.message_type(),
