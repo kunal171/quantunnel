@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::{error::Error, fmt};
 
 use rustix::fs::OFlags;
+use zeroize::Zeroizing;
 
 use crate::crypto::identity::{
     IdentityError, PRIVATE_IDENTITY_LENGTH, PUBLIC_IDENTITY_LENGTH, PrivateIdentity, PublicIdentity,
@@ -107,13 +108,13 @@ fn read_exact_file<const LENGTH: usize>(
     file: &mut File,
     path: &Path,
     kind: &'static str,
-) -> Result<[u8; LENGTH], KeyFileError> {
+) -> Result<Zeroizing<[u8; LENGTH]>, KeyFileError> {
     let wrong_length = || KeyFileError::WrongLength {
         path: path.to_owned(),
         kind,
         expected: LENGTH,
     };
-    let mut key = [0_u8; LENGTH];
+    let mut key = Zeroizing::new([0_u8; LENGTH]);
 
     file.read_exact(&mut key).map_err(|error| {
         if error.kind() == io::ErrorKind::UnexpectedEof {
@@ -200,8 +201,18 @@ fn write_new_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
         .mode(mode)
         .open(path)?;
 
-    file.write_all(bytes)?;
-    file.sync_all()
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+
+    if let Err(error) = result {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+
+    Ok(())
 }
 
 /// Writes an identity as a private file and a public file.
