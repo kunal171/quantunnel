@@ -393,7 +393,7 @@ pass "server setup leaves a running, enabled service"
     journalctl -u "$SETUP_UNIT" --no-pager -n 30 >&2 || true
     fail "the sandboxed server did not turn forwarding on"
 }
-nft list table ip quantunnel_nat_qtuncheck >/dev/null 2>&1 ||
+nft list table ip quantunnel_nat_qtun0 >/dev/null 2>&1 ||
     fail "the sandboxed server did not install its translation"
 pass "the server passes traffic on from behind its sandbox"
 
@@ -434,7 +434,7 @@ pass "revoke by name reloads it too"
 systemctl disable --now "$SETUP_UNIT" 2>/dev/null
 [ "$(systemctl is-active "$SETUP_UNIT" || true)" = inactive ] ||
     fail "the server that was set up is $(systemctl is-active "$SETUP_UNIT" || true) after stop"
-! nft list table ip quantunnel_nat_qtuncheck >/dev/null 2>&1 ||
+! nft list table ip quantunnel_nat_qtun0 >/dev/null 2>&1 ||
     fail "the stopped server left its translation behind"
 [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ] || fail "the stopped server left forwarding on"
 
