@@ -1736,6 +1736,7 @@ async fn a_device_can_be_added_for_a_limited_time() {
 
     let listed = servers(&mut manager).await;
 
+    assert_eq!(listed[0].devices[0], device);
     assert_eq!(listed[0].devices[0].expires, Some(expiry));
     assert!(!listed[0].devices[0].expired);
 

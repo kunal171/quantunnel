@@ -223,11 +223,6 @@ pub fn decode_ipv4_header(packet: &[u8]) -> Result<Ipv4Header, Ipv4Error> {
         });
     }
 
-    let flags_and_offset = u16::from_be_bytes([packet[6], packet[7]]);
-    if flags_and_offset & 0x3fff != 0 {
-        return Err(Ipv4Error::Fragmented);
-    }
-
     let ttl = packet[8];
     let protocol = packet[9];
 
@@ -251,7 +246,7 @@ pub fn decode_ipv4_header(packet: &[u8]) -> Result<Ipv4Header, Ipv4Error> {
 /// there. To verify one, run this over the data with its checksum in place:
 /// intact data yields 0.
 pub fn internet_checksum(bytes: &[u8]) -> u16 {
-    // A `u32` leaves room for the carries out of the 16-bit additions.
+    // Use a wide accumulator for inputs larger than a single IPv4 packet.
     let mut sum: u64 = 0;
     let (pairs, remainder) = bytes.as_chunks::<2>();
     for pair in pairs {
@@ -272,8 +267,8 @@ pub fn internet_checksum(bytes: &[u8]) -> u16 {
 
 /// Builds the echo reply for an IPv4 packet containing an ICMP echo request.
 ///
-/// The reply is the request with the addresses swapped, the ICMP type changed
-/// to echo reply, and both checksums recomputed. The identifier, sequence
+/// The reply uses a fresh IPv4 header with swapped addresses and no options.
+/// Both checksums are recomputed. The ICMP identifier, sequence
 /// number, and data are returned unchanged so `ping` can match the reply.
 pub fn icmp_echo_reply(packet: &[u8]) -> Result<Vec<u8>, Ipv4Error> {
     let header = decode_ipv4_header(packet)?;
@@ -282,6 +277,11 @@ pub fn icmp_echo_reply(packet: &[u8]) -> Result<Vec<u8>, Ipv4Error> {
         return Err(Ipv4Error::UnexpectedProtocol {
             protocol: header.protocol(),
         });
+    }
+
+    let flags_and_offset = u16::from_be_bytes([packet[6], packet[7]]);
+    if flags_and_offset & 0x3fff != 0 {
+        return Err(Ipv4Error::Fragmented);
     }
 
     // The ICMP message fills the packet from the end of the IPv4 header to
@@ -317,7 +317,8 @@ pub fn icmp_echo_reply(packet: &[u8]) -> Result<Vec<u8>, Ipv4Error> {
     let icmp = &packet[icmp_offset..icmp_end];
     let mut reply = vec![0_u8; MINIMUM_IPV4_HEADER_LENGTH + icmp.len()];
     reply[0] = 0x45;
-    reply[2..4].copy_from_slice(&(reply.len() as u16).to_be_bytes());
+    let total_length = reply.len() as u16;
+    reply[2..4].copy_from_slice(&total_length.to_be_bytes());
     reply[8] = 64;
     reply[9] = ICMP_PROTOCOL;
     reply[12..16].copy_from_slice(&packet[16..20]);
@@ -546,7 +547,7 @@ mod tests {
         assert_eq!(
             reply,
             vec![
-                0x45, 0x00, 0x00, 0x1c, 0x00, 0x01, 0x00, 0x00, 0x40, 0x01, 0x65, 0x3a, 0x0a, 0xd2,
+                0x45, 0x00, 0x00, 0x1c, 0x00, 0x00, 0x00, 0x00, 0x40, 0x01, 0x65, 0x3b, 0x0a, 0xd2,
                 0x00, 0x02, 0x0a, 0xd2, 0x00, 0x01, 0x00, 0x00, 0xed, 0xca, 0x12, 0x34, 0x00, 0x01,
             ]
         );
@@ -599,6 +600,7 @@ mod tests {
             })
         );
     }
+
     #[test]
     fn checksums_do_not_overflow_on_large_inputs() {
         assert_eq!(internet_checksum(&vec![0xff; 200_000]), 0);
@@ -607,8 +609,12 @@ mod tests {
     #[test]
     fn rejects_fragmented_echo_requests() {
         let mut packet = echo_request();
-        packet[6] = 0x20;
-        assert_eq!(icmp_echo_reply(&packet), Err(Ipv4Error::Fragmented));
+        for field in [0x2000_u16, 1] {
+            packet[6..8].copy_from_slice(&field.to_be_bytes());
+            // Routing still needs the addresses of fragmented packets.
+            assert!(decode_ipv4_header(&packet).is_ok());
+            assert_eq!(icmp_echo_reply(&packet), Err(Ipv4Error::Fragmented));
+        }
     }
 
     #[test]
@@ -635,9 +641,11 @@ mod tests {
         let mut packet = echo_request();
         let icmp = packet.split_off(20);
         packet[0] = 0x46;
+        packet[8] = 12;
         packet.extend_from_slice(&[1, 2, 3, 4]);
         packet.extend_from_slice(&icmp);
-        packet[2..4].copy_from_slice(&(packet.len() as u16).to_be_bytes());
+        let total_length = packet.len() as u16;
+        packet[2..4].copy_from_slice(&total_length.to_be_bytes());
         packet[10..12].fill(0);
         let checksum = internet_checksum(&packet[..24]);
         packet[10..12].copy_from_slice(&checksum.to_be_bytes());
@@ -650,5 +658,4 @@ mod tests {
         assert_eq!(internet_checksum(&reply[..20]), 0);
         assert_eq!(internet_checksum(&reply[20..]), 0);
     }
-
 }

@@ -1280,13 +1280,23 @@ impl Manager {
 
         let path = JoinedFiles::new(&self.directory, server).config;
         let invite = invite::create(&path, device, options).map_err(|error| error.to_string())?;
-        // Read back, so that the answer is what the server will be told.
-        let config = self.server_config(server)?;
-        let device = describe_server(server, &config, None, SystemTime::now())
-            .devices
-            .into_iter()
-            .find(|known| known.name == device)
-            .ok_or_else(|| format!("{device} was added to {server} and is not in its file"))?;
+        // Respond from the committed invite. Another writer can revoke or
+        // replace the device as soon as create releases its directory lock.
+        let mut addresses = vec![invite.address.address().to_string()];
+        if let Some(address) = invite.address6 {
+            addresses.push(address.address().to_string());
+        }
+        let device = DeviceInfo {
+            name: invite.name.clone(),
+            addresses,
+            connected: false,
+            endpoint: None,
+            seconds_since_received: None,
+            expires: options.expires,
+            expired: options
+                .expires
+                .is_some_and(|expiry| expiry.has_passed(SystemTime::now())),
+        };
 
         log::info!("added {} to {server}", device.name);
 
