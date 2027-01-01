@@ -892,7 +892,7 @@ start_client
 wait_for_tunnel "a device connects to the server that was set up"
 
 [ "$(forwarding)" = 1 ] || fail "the server did not turn forwarding on"
-server nft list table ip quantunnel_nat >/dev/null 2>&1 ||
+server nft list table ip quantunnel_nat_qtun0 >/dev/null 2>&1 ||
     fail "the server did not install its translation"
 pass "the server turns forwarding on and installs its translation"
 
@@ -910,7 +910,7 @@ $(doctor)"
 pass "the doctor finds no problem with a server that works"
 
 # Something else on the machine takes the server's translation away.
-server nft delete table ip quantunnel_nat
+server nft delete table ip quantunnel_nat_qtun0
 if printed="$(doctor)"; then
     fail "the doctor did not notice the missing translation:
 $printed"
@@ -925,7 +925,7 @@ kill -TERM "$SERVER_PID"
 wait_for_exit "$SERVER_PID"
 wait "$SERVER_PID" || fail "the server that was set up did not stop cleanly"
 SERVER_PID=
-! server nft list table ip quantunnel_nat >/dev/null 2>&1 ||
+! server nft list table ip quantunnel_nat_qtun0 >/dev/null 2>&1 ||
     fail "a stopped server left its translation behind"
 [ "$(forwarding)" = 0 ] || fail "a stopped server left forwarding on"
 pass "a stopped server removes the translation and turns forwarding off again"
@@ -1015,7 +1015,7 @@ wait_for_tunnel "a device connects to the server with IPv6"
 [ "$(forwarding6)" = 1 ] || fail "the server did not turn IPv6 forwarding on"
 server nft list table ip6 quantunnel_nat >/dev/null 2>&1 ||
     fail "the server did not install its IPv6 translation"
-server nft list table ip quantunnel_nat >/dev/null 2>&1 ||
+server nft list table ip quantunnel_nat_qtun0 >/dev/null 2>&1 ||
     fail "the server with IPv6 did not install its IPv4 translation"
 pass "the server turns IPv6 forwarding on and installs a translation for IPv6 too"
 
@@ -1059,7 +1059,7 @@ wait "$SERVER_PID" || fail "the server with IPv6 did not stop cleanly"
 SERVER_PID=
 ! server nft list table ip6 quantunnel_nat >/dev/null 2>&1 ||
     fail "a stopped server left its IPv6 translation behind"
-! server nft list table ip quantunnel_nat >/dev/null 2>&1 ||
+! server nft list table ip quantunnel_nat_qtun0 >/dev/null 2>&1 ||
     fail "a stopped server with IPv6 left its IPv4 translation behind"
 [ "$(forwarding6)" = 0 ] || fail "a stopped server left IPv6 forwarding on"
 [ "$(forwarding)" = 0 ] || fail "a stopped server with IPv6 left IPv4 forwarding on"
