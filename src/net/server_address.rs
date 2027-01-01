@@ -172,7 +172,9 @@ impl FromStr for ServerAddress {
 
         let port = port
             .parse()
-            .map_err(|_| ServerAddressError(format!("{port:?} in {text:?} is not a port")))?;
+            .ok()
+            .filter(|_| !port.starts_with('+'))
+            .ok_or_else(|| ServerAddressError(format!("{port:?} in {text:?} is not a port")))?;
 
         Self::name(host, port)
     }
@@ -263,6 +265,7 @@ mod tests {
 
         assert!(reason("vpn.example.com").contains("has no port"));
         assert!(reason("203.0.113.10").contains("has no port"));
+        assert!(reason("vpn.example.com:+80").contains("is not a port"));
         assert!(reason("vpn.example.com:port").contains("is not a port"));
         assert!(reason("vpn.example.com:70000").contains("is not a port"));
         assert!(reason("2001:db8::1:51820").contains("goes in brackets"));

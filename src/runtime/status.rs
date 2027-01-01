@@ -248,30 +248,37 @@ impl StatusReport {
     /// not running, or the report could not be read.
     pub fn read(path: &Path) -> io::Result<Self> {
         let mut stream = std::os::unix::net::UnixStream::connect(path)?;
-        stream.set_nonblocking(true)?;
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
         let mut bytes = Vec::new();
         let mut chunk = [0_u8; 8192];
 
         loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            stream.set_read_timeout(Some(left))?;
             match stream.read(&mut chunk) {
                 Ok(0) => break,
-                Ok(length) => {
-                    if bytes.len() + length > MAX_REPORT_LENGTH as usize {
-                        return Err(io::Error::new(io::ErrorKind::InvalidData, "status report is too large"));
-                    }
+                Ok(length) if bytes.len() + length <= MAX_REPORT_LENGTH as usize => {
                     bytes.extend_from_slice(&chunk[..length]);
                 }
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "status report is too large",
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    if std::time::Instant::now() >= deadline {
-                        return Err(io::Error::new(io::ErrorKind::TimedOut, "status socket did not finish within 5 seconds"));
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
+                    return Err(io::ErrorKind::TimedOut.into());
                 }
                 Err(error) => return Err(error),
             }
         }
-        let text = String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let text = String::from_utf8(bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
 
         Self::from_json(&text).map_err(|error| {
             io::Error::new(
@@ -393,7 +400,14 @@ impl StatusSocket {
         mut report: impl AsyncFnMut() -> Option<StatusReport>,
         send_timeout: Duration,
     ) {
+        // Bound memory and open streams even when many readers stall.
+        const MAX_WRITERS: usize = 8;
+        let mut writers = tokio::task::JoinSet::new();
         loop {
+            while writers.try_join_next().is_some() {}
+            if writers.len() >= MAX_WRITERS {
+                writers.join_next().await;
+            }
             let mut stream = match self.listener.socket.accept().await {
                 Ok((stream, _)) => stream,
                 Err(error) => {
@@ -412,12 +426,12 @@ impl StatusSocket {
 
                 // A reader that connects and never reads must not keep
                 // every later reader waiting.
-                let sending = async {
+                let sending = async move {
                     stream.write_all(document.as_bytes()).await?;
                     stream.shutdown().await
                 };
 
-                tokio::spawn(async move {
+                writers.spawn(async move {
                     match tokio::time::timeout(send_timeout, sending).await {
                         Ok(Ok(())) => {}
                         Ok(Err(error)) => {

@@ -458,6 +458,14 @@ fn a_server_with_ipv6_is_judged_on_passing_ipv6_on_as_well() {
     // IPv4 is judged on its own.
     assert!(says(&off, "passed on to the internet under"));
 
+    let both = with(Ipv6Facts {
+        forwarding: Some(false),
+        translation: Some(false),
+        ..working
+    });
+    assert!(says(&both, "IPv6 forwarding is off"));
+    assert!(says(&both, "IPv6 address translation is gone"));
+
     let gone = with(Ipv6Facts {
         translation: Some(false),
         ..working
@@ -607,7 +615,6 @@ Anywhere                   ALLOW FWD   Anywhere on qtun0
     );
 }
 
-
 #[test]
 fn doctor_rejects_non_public_ipv6_and_keeps_findings_independent() {
     let private = examine(&ServerFacts {
@@ -635,8 +642,10 @@ fn doctor_quotes_path_references() {
         report: None,
         ..healthy()
     });
-    assert!(finding(&findings, "The server is not running")
-        .advice
-        .iter()
-        .any(|line| line == "sudo quantunnel up '/srv/my vpn.toml'"));
+    assert!(
+        finding(&findings, "The server is not running")
+            .advice
+            .iter()
+            .any(|line| line == "sudo quantunnel up '/srv/my vpn.toml'")
+    );
 }

@@ -1,7 +1,8 @@
 //! Waiting for the operating system to ask the process to stop or to reload.
 
-use std::io;
-use std::os::unix::fs::MetadataExt;
+use sha2::{Digest, Sha256};
+use std::io::{self, Read};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::Duration;
 
@@ -31,28 +32,34 @@ pub fn signal_received() -> io::Result<impl Future<Output = ()>> {
 /// change.
 pub const WATCH_INTERVAL: Duration = Duration::from_secs(2);
 
-/// What tells one version of a file from the next without reading it. A
-/// file replaced in one step, as `invite::create` replaces a server's, is a
-/// different file with a different number; one written in place has a new
-/// time or length.
+/// Include the contents so an in-place edit with unchanged length and
+/// modification time is still detected. Retain no configuration text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Stamp {
     device: u64,
     inode: u64,
     modified: (i64, i64),
-    length: u64,
+    digest: [u8; 32],
 }
 
-/// The file's stamp now; `None` when it cannot be looked at.
-fn stamp(path: &Path) -> Option<Stamp> {
-    let found = std::fs::metadata(path).ok()?;
-
-    Some(Stamp {
+fn snapshot(path: &Path) -> io::Result<(Stamp, String)> {
+    let mut file = std::fs::File::options()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(path)?;
+    let found = file.metadata()?;
+    if !found.is_file() {
+        return Err(io::Error::other("expected a regular configuration file"));
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    let stamp = Stamp {
         device: found.dev(),
         inode: found.ino(),
         modified: (found.mtime(), found.mtime_nsec()),
-        length: found.len(),
-    })
+        digest: Sha256::digest(text.as_bytes()).into(),
+    };
+    Ok((stamp, text))
 }
 
 /// Reads the configuration file at `path` again each time the process
@@ -101,7 +108,7 @@ fn deliver(path: &Path, mut hangup: Option<Signal>, every: Duration) -> mpsc::Re
     let path = path.to_owned();
     // Taken now, not when the task first runs, so that nothing written
     // after this function returns is missed.
-    let mut seen = stamp(&path);
+    let mut seen = snapshot(&path).ok().map(|(stamp, _)| stamp);
 
     tokio::spawn(async move {
         let mut look = tokio::time::interval(every);
@@ -111,45 +118,50 @@ fn deliver(path: &Path, mut hangup: Option<Signal>, every: Duration) -> mpsc::Re
         look.tick().await;
 
         loop {
-            tokio::select! {
+            let forced = tokio::select! {
                 listening = asked(&mut hangup) => {
-                    if !listening {
-                        return;
-                    }
-
-                    // Not read a second time for the change that came with
-                    // the signal.
-                    seen = stamp(&path);
-                    log::info!("received SIGHUP; reading {} again", path.display());
+                    if !listening { return; }
+                    true
                 }
-                _ = look.tick() => {
-                    let now = stamp(&path);
-
-                    if now == seen {
-                        continue;
-                    }
-
-                    seen = now;
-
-                    // A file that is gone for a moment is being replaced.
-                    if now.is_none() {
-                        continue;
-                    }
-
-                    log::info!("{} has changed; reading it again", path.display());
-                }
+                _ = look.tick() => false,
                 () = sender.closed() => return,
-            }
+            };
 
             let loading = path.clone();
-            match tokio::task::spawn_blocking(move || Config::load(&loading)).await {
-                Ok(Ok(config)) => {
+            // Compare and parse the same snapshot, off the async executor.
+            let loaded = tokio::task::spawn_blocking(move || {
+                let (stamp, text) = snapshot(&loading)?;
+                let config = (forced || seen != Some(stamp))
+                    .then(|| Config::from_toml(&text, loading.parent().unwrap_or(Path::new(""))));
+                Ok::<_, io::Error>((stamp, config))
+            })
+            .await;
+            let config = match loaded {
+                Ok(Ok((stamp, config))) => {
+                    seen = Some(stamp);
+                    config
+                }
+                Ok(Err(error)) => {
+                    if forced || seen.is_some() {
+                        log::error!("could not reload {}: {error}", path.display());
+                    }
+                    seen = None;
+                    continue;
+                }
+                Err(error) => {
+                    log::error!("reload worker failed; nothing was changed: {error}");
+                    continue;
+                }
+            };
+            match config {
+                None => continue,
+                Some(Ok(config)) => {
+                    log::info!("reloaded {}", path.display());
                     if sender.send(config).await.is_err() {
                         return;
                     }
                 }
-                Ok(Err(error)) => log::error!("reload failed; nothing was changed: {error}"),
-                Err(error) => log::error!("reload worker failed; nothing was changed: {error}"),
+                Some(Err(error)) => log::error!("reload failed; nothing was changed: {error}"),
             }
         }
     });
@@ -221,6 +233,16 @@ mod tests {
 
         replace(&path, &server(51821));
         assert_eq!(next(&mut reloads).await.interface.listen.port(), 51821);
+        nothing(&mut reloads).await;
+
+        // An equal-length edit can land within the same filesystem clock tick.
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, server(51824)).unwrap();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(next(&mut reloads).await.interface.listen.port(), 51824);
         nothing(&mut reloads).await;
 
         // Written in place, with a different length.

@@ -220,9 +220,10 @@ fn seen(report: &StatusReport) -> Seen {
 }
 
 fn shell_quote(text: &str) -> String {
-    if text
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || "/._-".contains(character))
+    if !text.is_empty()
+        && text
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "/._-".contains(character))
     {
         text.to_owned()
     } else {
@@ -266,8 +267,10 @@ fn service_findings(facts: &ServerFacts, findings: &mut Vec<Finding>) {
              started it.",
         )),
         (Service::NotAService, None) => findings.push(
-            Finding::new(Level::Problem, "The server is not running.")
-                .with([format!("sudo quantunnel up {}", shell_quote(&facts.reference))]),
+            Finding::new(Level::Problem, "The server is not running.").with([format!(
+                "sudo quantunnel up {}",
+                shell_quote(&facts.reference)
+            )]),
         ),
     }
 }
@@ -355,7 +358,10 @@ fn traffic_findings(facts: &ServerFacts, findings: &mut Vec<Finding>) -> Option<
                     "A device whose invite was made for another server, or that has been \
                      revoked, is turned away like this. Invite it again:"
                         .to_owned(),
-                    format!("sudo quantunnel invite {} <device>", facts.reference),
+                    format!(
+                        "sudo quantunnel invite {} <device>",
+                        shell_quote(&facts.reference)
+                    ),
                 ]),
             );
         } else {
@@ -419,7 +425,7 @@ fn endpoint_findings(facts: &ServerFacts, arriving: Option<bool>, findings: &mut
     };
     let public = match address {
         IpAddr::V4(address) => is_public(address),
-        IpAddr::V6(address) => is_public6(address)
+        IpAddr::V6(address) => is_public6(address),
     };
 
     if configured.port() != port {
@@ -498,7 +504,10 @@ fn firewall_findings(facts: &ServerFacts, arriving: Option<bool>, findings: &mut
                 Level::Note,
                 "This machine's firewall was not looked at: that takes an administrator.",
             )
-            .with([format!("sudo quantunnel server doctor {}", facts.reference)]),
+            .with([format!(
+                "sudo quantunnel server doctor {}",
+                shell_quote(&facts.reference)
+            )]),
         );
 
         return;
@@ -523,7 +532,7 @@ fn firewall_findings(facts: &ServerFacts, arriving: Option<bool>, findings: &mut
         commands.push("Or have them run for you:".to_owned());
         commands.push(format!(
             "sudo quantunnel server open-firewall {}",
-            facts.reference
+            shell_quote(&facts.reference)
         ));
         // What already arrives is not being dropped, whatever the rules
         // look like.
@@ -661,14 +670,16 @@ fn passing_on_findings(facts: &ServerFacts, findings: &mut Vec<Finding>) {
             .with([restart]),
         );
     } else if ipv6.forwarding == Some(true) && ipv6.translation == Some(true) && ipv6.public {
-        findings.push(Finding::new(Level::Good, "Devices' traffic is passed on too."));
+        findings.push(Finding::new(
+            Level::Good,
+            "Devices' IPv6 traffic is passed on too.",
+        ));
     } else if ipv6.forwarding == Some(true) && ipv6.translation == Some(true) {
         findings.push(Finding::new(
             Level::Note,
             "This machine has no IPv6 to the internet, so devices reach each other over IPv6 and nothing beyond. Their IPv4 traffic is not affected.",
         ));
     }
-
 }
 
 /// Judges a server from its facts. The findings are in the order a person

@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -25,6 +25,7 @@ use crate::net::server_address::ServerAddress;
 /// own, which can run to half a minute.
 pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REMEMBERED: usize = 1024;
+static LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 /// A name, its port, and whether it was looked up as IPv4.
 type Lookup = (String, u16, bool);
@@ -35,10 +36,11 @@ static LAST_KNOWN: Mutex<Option<HashMap<Lookup, SocketAddr>>> = Mutex::new(None)
 fn remember(key: Lookup, address: SocketAddr) {
     let mut remembered = LAST_KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     let map = remembered.get_or_insert_with(HashMap::new);
-    if map.len() >= MAX_REMEMBERED && !map.contains_key(&key) {
-        if let Some(oldest) = map.keys().next().cloned() {
-            map.remove(&oldest);
-        }
+    if map.len() >= MAX_REMEMBERED
+        && !map.contains_key(&key)
+        && let Some(evicted) = map.keys().next().cloned()
+    {
+        map.remove(&evicted);
     }
     map.insert(key, address);
 }
@@ -72,14 +74,29 @@ pub async fn resolve(endpoint: &ServerAddress, ipv4: bool) -> io::Result<SocketA
         ServerAddress::Address(address) => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("{address} is not an {} endpoint", if ipv4 { "IPv4" } else { "IPv6" }),
+                format!(
+                    "{address} is not an {} endpoint",
+                    if ipv4 { "IPv4" } else { "IPv6" }
+                ),
             ));
         }
         ServerAddress::Name { host, port } => (host.as_str(), *port),
     };
     let version = if ipv4 { "IPv4" } else { "IPv6" };
     let key = (host.to_owned(), port, ipv4);
-    let looked_up = tokio::time::timeout(LOOKUP_TIMEOUT, tokio::net::lookup_host((host, port)))
+    // A timed-out system resolver call cannot be cancelled. Hold its slot
+    // in the blocking worker until the call actually returns.
+    let lookup = async {
+        let slot = LOOKUPS.acquire().await.map_err(io::Error::other)?;
+        let name = host.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            (name.as_str(), port).to_socket_addrs()
+        })
+        .await
+        .map_err(io::Error::other)?
+    };
+    let looked_up = tokio::time::timeout(LOOKUP_TIMEOUT, lookup)
         .await
         .map_err(|_| {
             io::Error::new(

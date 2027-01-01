@@ -116,7 +116,7 @@ fn read_exact_file<const LENGTH: usize>(
     };
     let mut key = Zeroizing::new([0_u8; LENGTH]);
 
-    file.read_exact(&mut key).map_err(|error| {
+    file.read_exact(&mut key[..]).map_err(|error| {
         if error.kind() == io::ErrorKind::UnexpectedEof {
             wrong_length()
         } else {
@@ -207,8 +207,12 @@ fn write_new_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     })();
 
     if let Err(error) = result {
-        drop(file);
-        let _ = fs::remove_file(path);
+        // A replacement at the same path belongs to another writer.
+        if let (Ok(created), Ok(current)) = (file.metadata(), fs::symlink_metadata(path))
+            && (created.dev(), created.ino()) == (current.dev(), current.ino())
+        {
+            let _ = fs::remove_file(path);
+        }
         return Err(error);
     }
 
