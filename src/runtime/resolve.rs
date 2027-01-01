@@ -157,6 +157,13 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_literal_of_the_wrong_family_is_rejected() {
+        let endpoint = ServerAddress::Address(address("[2001:db8::1]:51820"));
+        let error = resolve(&endpoint, true).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[tokio::test]
     async fn a_name_the_system_knows_is_looked_up() {
         // Every system answers for this name itself, with no network.
         let endpoint = ServerAddress::name("localhost", 51820).unwrap();
