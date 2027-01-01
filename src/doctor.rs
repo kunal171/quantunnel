@@ -22,7 +22,7 @@ use std::net::IpAddr;
 use crate::net::server_address::ServerAddress;
 use crate::runtime::StatusReport;
 use crate::runtime::status::uptime;
-use crate::setup::{HostFirewall, is_public};
+use crate::setup::{HostFirewall, is_public, is_public6};
 
 /// How much a finding matters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -219,6 +219,10 @@ fn seen(report: &StatusReport) -> Seen {
     }
 }
 
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
 fn plural(count: usize, one: &str, many: &str) -> String {
     if count == 1 {
         format!("1 {one}")
@@ -256,7 +260,7 @@ fn service_findings(facts: &ServerFacts, findings: &mut Vec<Finding>) {
         )),
         (Service::NotAService, None) => findings.push(
             Finding::new(Level::Problem, "The server is not running.")
-                .with([format!("sudo quantunnel up {}", facts.reference)]),
+                .with([format!("sudo quantunnel up {}", shell_quote(&facts.reference))]),
         ),
     }
 }
@@ -273,7 +277,7 @@ fn traffic_findings(facts: &ServerFacts, findings: &mut Vec<Finding>) -> Option<
         findings.push(
             Finding::new(Level::Note, "No device has been invited yet.").with([format!(
                 "sudo quantunnel invite {} laptop{}",
-                facts.reference,
+                shell_quote(&facts.reference),
                 if facts.nat {
                     " --full-tunnel --dns 9.9.9.9 --kill-switch"
                 } else {
@@ -408,12 +412,7 @@ fn endpoint_findings(facts: &ServerFacts, arriving: Option<bool>, findings: &mut
     };
     let public = match address {
         IpAddr::V4(address) => is_public(address),
-        IpAddr::V6(address) => {
-            !(address.is_loopback()
-                || address.is_unspecified()
-                || address.is_unique_local()
-                || address.is_unicast_link_local())
-        }
+        IpAddr::V6(address) => is_public6(address)
     };
 
     if configured.port() != port {
@@ -698,27 +697,25 @@ pub fn worst(findings: &[Finding]) -> Level {
 /// through `interface`: whether the port is let in, and whether traffic may
 /// be forwarded both from and to the interface.
 pub fn read_ufw_status(status: &str, port: u16, interface: &str) -> (bool, bool) {
-    let on_interface = format!(" on {interface}");
-    let ends_on_interface = |text: &str| {
-        let text = text.trim_end();
+    let is_interface = |text: &str| text.trim() == format!("Anywhere on {interface}");
+    let is_anywhere = |text: &str| text.trim() == "Anywhere";
+    let mut port_open = false;
+    let mut from_tunnel = false;
+    let mut to_tunnel = false;
 
-        text.ends_with(&on_interface) || text.contains(&format!("{on_interface} "))
-    };
-    let (mut port_open, mut from_tunnel, mut to_tunnel) = (false, false, false);
-
-    for line in status.lines() {
-        // "To  Action  From": the action sits between the two places.
+    for raw in status.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() || line.contains("(v6)") {
+            continue;
+        }
         if let Some((to, from)) = line.split_once("ALLOW FWD") {
-            // A routed rule shows the interface packets come in on under
-            // "From", and the one they leave on under "To".
-            from_tunnel |= ends_on_interface(from);
-            to_tunnel |= ends_on_interface(to);
-        } else if let Some((to, from)) = line.split_once("ALLOW") {
             let to = to.trim();
-            let wanted = to == format!("{port}/udp") || to == port.to_string();
-            let from = from.trim_start_matches(" IN").trim();
-
-            port_open |= wanted && from.starts_with("Anywhere") && !from.contains("(v6)");
+            let from = from.trim();
+            from_tunnel |= is_interface(from) && is_anywhere(to);
+            to_tunnel |= is_anywhere(from) && is_interface(to);
+        } else if let Some((to, from)) = line.split_once("ALLOW") {
+            let wanted = matches!(to.trim(), value if value == format!("{port}/udp") || value == port.to_string());
+            port_open |= wanted && is_anywhere(from.trim_start_matches(" IN").trim());
         }
     }
 
