@@ -8,5 +8,8 @@ pub mod event_loop;
 /// Questions for a running tunnel, answered inside its event loop.
 pub mod queries;
 pub use device::PacketDevice;
-pub use event_loop::{drive, drive_with_queries, drive_with_renewal, serve, serve_with_queries};
+pub use event_loop::{
+    RenewalStats, drive, drive_with_queries, drive_with_renewal, drive_with_renewal_observed,
+    drive_with_renewal_queries, serve, serve_with_queries,
+};
 pub use queries::{Queries, QueryHandle};

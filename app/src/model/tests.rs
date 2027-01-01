@@ -25,6 +25,7 @@ pub(crate) fn network(name: &str, state: NetworkState) -> NetworkInfo {
 
 pub(crate) fn report(sent: u64, received: u64, heard: Option<u64>) -> StatusReport {
     StatusReport {
+        renewal: None,
         version: "test".to_owned(),
         role: "client".to_owned(),
         interface: "qtun0".to_owned(),

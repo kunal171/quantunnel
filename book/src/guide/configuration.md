@@ -151,6 +151,52 @@ Only valid when `role = "client"`. Every key is optional.
 
 These are explained in [Full tunnel, DNS, and the kill switch](full-tunnel.md).
 
+## Selective multipath rekeying
+
+Experimental Linux client option in the development build. Omit
+`[client.renewal]` for one socket. Only enable it on two routes that you
+authorize for the same pinned IPv4 server. The server can associate the
+two source addresses. The client resolves a host name before connecting,
+as it does with a single route.
+
+Set `mtu = 1200` in the existing `[interface]` table for this IPv4-only
+example, then append the following table to the client file. Replace the
+device names and payload limits with those of your links.
+
+```toml
+[client.renewal]
+primary = { interface = "eth0", up = 1252, down = 1252 }
+auxiliary = { interface = "wwan0", up = 1452, down = 1452 }
+```
+
+Limits are UDP payload bytes after outer headers and encapsulation. Both
+primary limits must accommodate the inner MTU plus 32 bytes. This example
+fits the ordinary hello on the primary but needs the secondary for a
+cookie retry. The client sends the entire renewal hello exchange on the
+secondary so the source stays stable. Authentication stays on the primary
+when it fits. Application data and key confirmation always use the primary.
+
+The initial connection and a fresh attempt after timeout use the primary.
+They can fail if that route cannot carry the handshake. This option does
+not provide data failover. If either socket cannot bind or connect at
+startup, startup fails. A full tunnel requires the pre-tunnel route to the
+server to use the primary interface. Check routing and reverse-path
+filtering for the server on both links. The client does not change
+reverse-path filtering.
+
+The existing `kill_switch` setting still controls firewall installation.
+When enabled, the server UDP exception is restricted to each selected
+interface and its local socket port. Other configured LAN and DHCP rules
+remain in effect. A receive error disables the auxiliary for this run.
+
+Edit the local client configuration and restart the tunnel, including for
+daemon-managed networks. Invites do not select local interfaces. Use
+`quantunnel check client.toml` to validate the settings. With a status
+socket configured, `quantunnel status --json client.toml` reports the
+planned interfaces, auxiliary UDP payload bytes, send errors, disabled
+state, timed-out attempts and confirmed rekeys under `renewal`.
+A fallback counts an assisted timeout even if recovery never succeeds.
+
 ## Logging
 
 The tunnel logs to standard error. `--log-level` or the `QUANTUNNEL_LOG` environment variable

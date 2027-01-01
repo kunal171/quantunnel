@@ -687,6 +687,7 @@ fn a_configuration_built_in_code_is_validated_the_same_way() {
             block_ipv6: false,
             kill_switch: false,
             allow_lan: false,
+            renewal: None,
         }),
     };
 
@@ -933,4 +934,45 @@ fn a_device_cannot_end_its_server_s_time() {
 
     assert_eq!(key, "peer.expires");
     assert!(message.contains("for a server to set"), "{message}");
+}
+
+#[test]
+fn selective_renewal_is_explicit_and_validates_each_route() {
+    use crate::tunnel::renewal::Path;
+    use quantunnel_tunnel::wire::header::MessageType;
+    let basic = parse(CLIENT).unwrap();
+    assert!(client(&basic).renewal.is_none());
+    let text = format!(
+        r#"{}
+[client.renewal]
+primary = {{ interface = "eth0", up = 1252, down = 1252 }}
+auxiliary = {{ interface = "eth1", up = 1452, down = 1452 }}
+"#,
+        CLIENT.replace("[interface]", "[interface]\nmtu = 1200")
+    );
+    let parsed = parse(&text).unwrap();
+    let plan = client(&parsed).renewal.as_ref().unwrap().plan().unwrap();
+    assert_eq!(plan.outbound(MessageType::ClientHello), Path::Auxiliary);
+    assert_eq!(plan.outbound(MessageType::ClientAuth), Path::Primary);
+    for bad in [
+        "eth0",
+        "qtun0",
+        "lo",
+        "eth 1",
+        "",
+        "..",
+        "longer-than-linux-allows",
+    ] {
+        assert_eq!(invalid_key(&text.replace("eth1", bad)), "client.renewal");
+    }
+    for bad in [
+        text.replace("mtu = 1200", "mtu = 1252"),
+        text.replace("up = 1452", "up = 1252"),
+        text.replace("down = 1452", "down = 1000"),
+        text.replace("up = 1452", "up = 65535"),
+        text.replace("203.0.113.10:51820", "[2001:db8::1]:51820"),
+    ] {
+        assert_eq!(invalid_key(&bad), "client.renewal");
+    }
+    assert!(parse(&text.replace("down = 1452", "download = 1452")).is_err());
 }

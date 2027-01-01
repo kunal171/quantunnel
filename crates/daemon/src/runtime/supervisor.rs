@@ -128,6 +128,7 @@ struct ReportBase {
 impl ReportBase {
     fn report(&self, peers: Vec<PeerReport>, server: Option<ServerReport>) -> StatusReport {
         StatusReport {
+            renewal: None,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             role: self.role.to_owned(),
             interface: self.interface.clone(),
@@ -427,6 +428,32 @@ async fn run_client(
 
     // Connecting restricts the socket to one network address. Who is at that
     // address is decided by the handshake, not by this.
+    // Bind before connecting so the kernel selects a source address on
+    // each approved device. Never silently use an unbound socket on failure.
+    let renewal = if let Some(paths) = &client.renewal {
+        let plan = paths.plan().ok_or("no suitable renewal plan")?;
+        socket
+            .bind_device(Some(paths.primary.interface.as_bytes()))
+            .map_err(|e| {
+                format!(
+                    "cannot bind primary interface {}: {e}",
+                    paths.primary.interface
+                )
+            })?;
+        let auxiliary = UdpSocket::bind("0.0.0.0:0").await?;
+        auxiliary
+            .bind_device(Some(paths.auxiliary.interface.as_bytes()))
+            .map_err(|e| {
+                format!(
+                    "cannot bind auxiliary interface {}: {e}",
+                    paths.auxiliary.interface
+                )
+            })?;
+        auxiliary.connect(endpoint).await?;
+        Some((paths, auxiliary, plan))
+    } else {
+        None
+    };
     socket.connect(endpoint).await?;
 
     // The route to the server must be looked up before any route sends
@@ -436,7 +463,15 @@ async fn run_client(
             return Err("full_tunnel requires an IPv4 peer endpoint".into());
         };
 
-        Some(discover_physical_route(server_ip)?)
+        let route = discover_physical_route(server_ip)?;
+        if let Some(paths) = &client.renewal
+            && route.interface() != paths.primary.interface
+        {
+            return Err(
+                "primary renewal interface must match the full-tunnel server bypass route".into(),
+            );
+        }
+        Some(route)
     } else {
         None
     };
@@ -498,7 +533,13 @@ async fn run_client(
     };
 
     let mut kill_switch = if client.kill_switch {
-        let rules = KillSwitch::new(name, endpoint, client.allow_lan)?;
+        let mut rules = KillSwitch::new(name, endpoint, client.allow_lan)?;
+        if let Some((paths, auxiliary, _)) = &renewal {
+            rules = rules.with_renewal_paths(
+                (&paths.primary.interface, socket.local_addr()?.port()),
+                (&paths.auxiliary.interface, auxiliary.local_addr()?.port()),
+            )?;
+        }
         let kill_switch = InstalledKillSwitch::install(&rules)?;
 
         log::info!(
@@ -536,30 +577,50 @@ async fn run_client(
 
     reporter.status(&format!("connecting to {endpoint}"));
 
-    let tunnel = drive_with_queries(
-        &mut tunnel,
-        &socket,
-        &mut device,
-        shutdown,
-        |event| match event {
-            Event::Established { .. } => {
-                if !ready {
-                    ready = true;
-                    reporter.ready();
-                }
+    let on_event = |event| match event {
+        Event::Established { .. } => {
+            if !ready {
+                ready = true;
+                reporter.ready();
+            }
 
-                reporter.status(&format!("connected to {endpoint}"));
-            }
-            Event::PeerUnreachable | Event::SessionExpired => {
-                reporter.status(&format!("reconnecting to {endpoint}"));
-            }
-            Event::HandshakeTimedOut => {
-                reporter.status(&format!("no answer from {endpoint} yet; retrying"));
-            }
-            Event::Rekeyed | Event::Roamed { .. } => {}
-        },
-        queries,
-    );
+            reporter.status(&format!("connected to {endpoint}"));
+        }
+        Event::PeerUnreachable | Event::SessionExpired => {
+            reporter.status(&format!("reconnecting to {endpoint}"));
+        }
+        Event::HandshakeTimedOut => {
+            reporter.status(&format!("no answer from {endpoint} yet; retrying"));
+        }
+        Event::Rekeyed | Event::Roamed { .. } => {}
+    };
+    let (updates, latest) = tokio::sync::watch::channel(None);
+    let tunnel = async {
+        if let Some((_, auxiliary, plan)) = &renewal {
+            super::drive_with_renewal_queries(
+                &mut tunnel,
+                (&socket, auxiliary),
+                *plan,
+                &mut device,
+                shutdown,
+                (on_event, |stats| {
+                    updates.send_replace(Some(stats));
+                }),
+                queries,
+            )
+            .await
+        } else {
+            drive_with_queries(
+                &mut tunnel,
+                &socket,
+                &mut device,
+                shutdown,
+                on_event,
+                queries,
+            )
+            .await
+        }
+    };
     let outcome = tokio::select! {
         outcome = tunnel => outcome,
         () = reporter.keep_alive() => unreachable!("the watchdog loop never ends"),
@@ -567,7 +628,7 @@ async fn run_client(
             let base = service.base.clone();
             let server_identity = server_identity.clone();
 
-            ask.ask(move |client: &ClientTunnel| {
+            let mut report = ask.ask(move |client: &ClientTunnel| {
                 base.report(
                     vec![PeerReport {
                         name: "server".to_owned(),
@@ -579,7 +640,11 @@ async fn run_client(
                     None,
                 )
             })
-            .await
+            .await?;
+            if let (Some(paths), Some(stats)) = (&client.renewal, *latest.borrow()) {
+                report.renewal = Some(super::status::RenewalReport::new(paths, stats));
+            }
+            Some(report)
         }) => unreachable!("the status socket never closes on its own"),
         () = async {
             while reloads.recv().await.is_some() {

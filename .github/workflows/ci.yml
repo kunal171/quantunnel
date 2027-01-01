@@ -62,6 +62,17 @@ jobs:
           cargo build --workspace --locked
           sudo scripts/e2e.sh target/debug/quantunnel
 
+      - name: Selective renewal on two virtual links
+        run: |
+          sudo scripts/renewal-linux.sh target/debug/quantunnel normal &
+          normal=$!
+          sudo scripts/renewal-linux.sh target/debug/quantunnel loss &
+          loss=$!
+          result=0
+          wait "$normal" || result=1
+          wait "$loss" || result=1
+          exit "$result"
+
       # The shipped unit under the runner's own systemd.
       - name: systemd unit
         run: sudo scripts/systemd-check.sh target/debug/quantunnel

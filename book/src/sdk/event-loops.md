@@ -72,6 +72,31 @@ A timeout starts a fresh attempt on the primary. An auxiliary receive error
 disables secondary use for that run. Neither case guarantees success if the
 primary cannot carry the handshake. The driver makes no firewall changes.
 
+### Measuring secondary traffic (unreleased)
+
+To observe the same plan, pass the sockets as a pair, primary first.
+The callback runs on the tunnel task. Copy the snapshot and do expensive
+processing elsewhere.
+
+```rust,ignore
+let mut latest = None;
+quantunnel::runtime::drive_with_renewal_observed(
+    &mut client, (&primary, &secondary), plan, &mut device, shutdown, on_event,
+    |stats| latest = Some(stats),
+).await?;
+```
+
+The initial snapshot reports the plan. Later snapshots count UDP payload
+bytes accepted for sending (including retries) and bytes read on the
+secondary (including rejected input). Neither counter proves delivery.
+A failed send increments `send_errors`. A receive error sets
+`auxiliary_disabled` for the rest of the run. Each assisted timeout
+increments `fallbacks` once, even if the primary never recovers.
+Watch for `Event::Rekeyed` or a change in `rekeys` to confirm renewal.
+Use `drive_with_renewal_queries` to service live queries while observing
+the same counters. It takes the two callbacks as a pair and a final
+`Queries<ClientTunnel>` argument.
+
 ## Asking the tunnel questions
 
 All tunnel state belongs to the task that runs the loop, so another task cannot read it. To look

@@ -883,17 +883,20 @@ async fn peers_are_added_and_removed_while_the_server_runs() {
 
 #[tokio::test]
 async fn renewal_routes_only_the_selected_exchange_over_the_auxiliary_socket() {
-    exercise_renewal(false, false).await;
-    exercise_renewal(false, true).await;
+    exercise_renewal(false, 1452).await;
+    exercise_renewal(false, 1252).await;
+    exercise_renewal(false, 1100).await;
 }
 
 #[tokio::test]
 async fn renewal_retries_on_the_primary_only_after_a_fresh_attempt() {
-    exercise_renewal(true, false).await;
+    exercise_renewal(true, 1252).await;
 }
 
-async fn exercise_renewal(lose_auxiliary: bool, move_auth: bool) {
-    use quantunnel::runtime::drive_with_renewal;
+async fn exercise_renewal(lose_auxiliary: bool, primary_up: usize) {
+    use quantunnel::runtime::{drive_with_renewal, drive_with_renewal_observed};
+    let move_auth = primary_up == 1100;
+    let primary_only = primary_up == 1452;
     use quantunnel::tunnel::ServerAction;
     use quantunnel::tunnel::renewal::{Capacity, RenewalPlan};
     use quantunnel::wire::header::{MessageType, decode_datagram};
@@ -930,7 +933,7 @@ async fn exercise_renewal(lose_auxiliary: bool, move_auth: bool) {
     );
     let plan = RenewalPlan::choose(
         Capacity {
-            up: if move_auth { 1100 } else { 1252 },
+            up: primary_up,
             down: 1252,
         },
         Some(Capacity {
@@ -955,20 +958,24 @@ async fn exercise_renewal(lose_auxiliary: bool, move_auth: bool) {
         .await;
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
     }
-    let driver = drive_with_renewal(
+    let mut snapshot = None;
+    let mut sent = 0u64;
+    let mut received_bytes = 0u64;
+    let driver = drive_with_renewal_observed(
         &mut client,
-        &primary,
-        &auxiliary,
+        (&primary, &auxiliary),
         plan,
         &mut io.device,
         async {
             let _ = io.stopped.await;
         },
         |event| io.events_tx.send(event).unwrap(),
+        |stats| snapshot = Some(stats),
     );
     let exchange = async {
         let mut buf = [0; 2048];
         let mut connected = false;
+        let mut injected = false;
         let mut assisted = 0;
         let mut assisted_auth = false;
         let mut delivered = false;
@@ -985,6 +992,10 @@ async fn exercise_renewal(lose_auxiliary: bool, move_auth: bool) {
                 received = remote.recv_from(&mut buf) => {
                     let (len,source) = received.unwrap();
                     let kind = decode_datagram(&buf[..len]).unwrap().0.message_type();
+                    if connected && kind == MessageType::ClientHello && !injected {
+                        io.inject.send(packet.clone()).await.unwrap();
+                        injected = true;
+                    }
                     if source == other {
                         assert!(connected);
                         if kind == MessageType::ClientAuth {
@@ -993,21 +1004,20 @@ async fn exercise_renewal(lose_auxiliary: bool, move_auth: bool) {
                         } else {
                             assert_eq!(kind, MessageType::ClientHello);
                         }
+                        sent += len as u64;
                         assisted += 1;
-                        if assisted == 1 {
-                            io.inject.send(packet.clone()).await.unwrap();
-                        }
                         if lose_auxiliary { continue; }
                     } else {
                         assert_eq!(source, home);
                         if connected && kind == MessageType::ClientHello {
-                            assert!(lose_auxiliary && assisted > 0);
+                            assert!(primary_only || (lose_auxiliary && assisted > 0));
                         }
                     }
                     for action in server.handle_datagram(source,&buf[..len],Instant::now()) {
                         match action {
                             ServerAction::SendDatagram{destination,datagram} => {
-                                remote.send_to(&datagram,destination).await.unwrap();
+                                let n = remote.send_to(&datagram,destination).await.unwrap();
+                                if destination == other { received_bytes += n as u64; }
                             }
                             ServerAction::DeliverPacket(data) => {
                                 assert_eq!(data,packet);
@@ -1023,7 +1033,7 @@ async fn exercise_renewal(lose_auxiliary: bool, move_auth: bool) {
                 }
             }
         }
-        assert!(assisted > 0);
+        assert_eq!(assisted > 0, !primary_only);
         assert_eq!(assisted_auth, move_auth);
         assert_eq!(timed_out, lose_auxiliary);
         assert_eq!(server.peer(&ids.client_id(0)).unwrap().endpoint, Some(home));
@@ -1035,4 +1045,13 @@ async fn exercise_renewal(lose_auxiliary: bool, move_auth: bool) {
     })
     .await
     .unwrap();
+    let stats = snapshot.unwrap();
+    eprintln!("primary_up={primary_up} drop={lose_auxiliary} {stats:?}");
+    assert_eq!(stats.plan, plan);
+    assert_eq!(stats.rekeys, 1);
+    assert_eq!(stats.auxiliary_sent, sent);
+    assert_eq!(stats.auxiliary_received, received_bytes);
+    assert_eq!(stats.fallbacks, u64::from(lose_auxiliary));
+    assert_eq!(stats.send_errors, 0);
+    assert!(!stats.auxiliary_disabled);
 }
