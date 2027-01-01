@@ -649,7 +649,9 @@ impl ServerTunnel {
 
         let mut link_actions = Vec::new();
 
-        let received_length = peer.link.handle_authenticated(message_type, plaintext, now, &mut link_actions);
+        let received_length =
+            peer.link
+                .handle_authenticated(message_type, plaintext, now, &mut link_actions);
         sync_sessions(&mut self.sessions, peer);
         address_actions(peer, &self.routes, link_actions, received_length, actions);
 
