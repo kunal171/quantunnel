@@ -1,10 +1,10 @@
 # Quantunnel
 
-A post-quantum VPN for Linux, and a Rust library for building private networks.
+Quantunnel is an embeddable Rust networking framework and a self-hosted Linux VPN.
+It connects enrolled devices over UDP. Its handshake combines X25519 and ML-KEM-768
+to address the risk of future decryption of recorded traffic.
 
-One server connects any number of clients into a private network over UDP. Every handshake
-combines X25519 with ML-KEM-768, so traffic recorded today stays private against a future
-quantum computer.
+[Crate](https://crates.io/crates/quantunnel) · [Releases](https://github.com/kunal171/quantunnel/releases)
 
 **[Read the book](https://kunal171.github.io/quantunnel/)** for the user guide and the SDK
 guide, or go straight to the
@@ -75,8 +75,13 @@ with the unit in [`packaging/systemd/`](packaging/systemd/).
 
 ## Use it as a library
 
+Add the following dependency to your Rust project's `Cargo.toml`. For a standalone
+Linux CLI, use `cargo install quantunnel --locked`. Cargo installs the executable only.
+Use a [release package](https://kunal171.github.io/quantunnel/guide/install.html)
+for systemd services or the desktop application.
+
 ```toml
-quantunnel = { git = "https://github.com/kunal171/quantunnel", tag = "v0.31.0", default-features = false }
+quantunnel = { version = "0.32", default-features = false }
 ```
 
 | Level | You provide | Guide |
@@ -104,8 +109,8 @@ traffic but drop a larger handshake packet when a busy server requests a cookie.
 can use a second authorized route for the renewal messages that need it. Application traffic
 and key confirmation stay on the primary route.
 
-The driver is available in this source tree. The v0.31.0 release, CLI and desktop app do
-not include it. The [roadmap](book/src/reference/status.md) covers Linux route binding,
+The experimental driver is available in the v0.32.0 Rust SDK. The CLI and desktop
+application still use a single route. The [roadmap](book/src/reference/status.md) covers Linux route binding,
 kill-switch protection on both routes, diagnostics and testing on independent networks.
 
 The [white paper](docs/white-paper.md) summarizes two reproducible studies.

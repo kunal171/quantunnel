@@ -12,12 +12,12 @@ fails. A checksum downloaded alongside a package can be replaced along with the 
 
 For v0.31.0, verify each package or archive directly. Its installer only checked sidecar
 checksums. Versions through v0.30.0 have no build attestations. This example downloads
-the v0.31.0 Debian package. For another system use the exact [filename below](#which-file).
+the v0.32.0 Debian package. For another system use the exact [filename below](#which-file).
 For two RPMs run the checks for each file before installing either.
 
 ```bash
-tag=v0.31.0
-file="quantunnel_0.31.0_$(dpkg --print-architecture).deb"
+tag=v0.32.0
+file="quantunnel_0.32.0_$(dpkg --print-architecture).deb"
 gh release download "$tag" --repo kunal171/quantunnel --pattern "$file" &&
   gh attestation verify "$file" --repo kunal171/quantunnel \
     --signer-workflow kunal171/quantunnel/.github/workflows/release.yml \
@@ -27,12 +27,13 @@ gh release download "$tag" --repo kunal171/quantunnel --pattern "$file" &&
 
 ### Verify the automatic installer
 
-For releases containing the new installer, set `tag` to the exact published tag you
+For v0.32.0 and later, set `tag` to the exact published tag you
 intend to use. This command stops before installation if the script lacks embedded
 package digests. Never pipe a downloaded script into a privileged shell.
 
 ```bash
-gh release download "${tag:?Set tag to the exact release tag first}" \
+tag=v0.32.0
+gh release download "$tag" \
     --repo kunal171/quantunnel --pattern get.sh &&
   gh attestation verify get.sh --repo kunal171/quantunnel \
     --signer-workflow kunal171/quantunnel/.github/workflows/release.yml \
@@ -53,13 +54,13 @@ These checks depend on trusting the release workflow and the local verifier.
 | `--from DIRECTORY` | Checks local packages against the verified script for that same release. |
 | `--version X.Y.Z` | For a different version, requires online GitHub CLI attestation verification of each package as the installing user. Prefer verifying the matching script as your normal user. |
 
-The script chooses the package for your system and uses curl or wget for downloads.
+The script chooses the package for your system and uses curl or GNU wget with HTTPS support for downloads.
 To remove Quantunnel use `sudo apt remove quantunnel`, `sudo dnf remove quantunnel`,
 or the archive's `sudo ./install.sh --uninstall`.
 
 ## Grant daemon access
 
-The installers in this revision create the `quantunnel` group and leave account membership
+The v0.32.0 installers create the `quantunnel` group and leave account membership
 to the administrator. Earlier releases through v0.31.0 could enroll the installing user.
 Check existing membership with `getent group quantunnel`.
 
