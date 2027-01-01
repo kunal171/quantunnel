@@ -19,6 +19,8 @@ use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::time::Duration;
 
+const MIN_WATCHDOG_INTERVAL: Duration = Duration::from_secs(2);
+
 /// The environment variable that names the service manager's socket.
 pub const NOTIFY_SOCKET: &str = "NOTIFY_SOCKET";
 
@@ -150,13 +152,13 @@ fn parse_watchdog(usec: Option<&OsStr>, pid: Option<&OsStr>, own_pid: u32) -> Op
         return None;
     }
 
-    Some(Duration::from_micros(micros))
+    Some(Duration::from_micros(micros).max(MIN_WATCHDOG_INTERVAL))
 }
 
 /// Builds the `STATUS=` assignment for `text`, with every line break made
 /// harmless.
 fn status_message(text: &str) -> String {
-    let text = text.replace(['\r', '\n'], " ");
+    let text = text.chars().map(|character| if character.is_control() { ' ' } else { character }).collect::<String>();
 
     format!("STATUS={text}\n")
 }
