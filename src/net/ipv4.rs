@@ -150,6 +150,8 @@ impl fmt::Display for Ipv4Error {
             Self::UnexpectedProtocol { protocol } => {
                 write!(formatter, "IPv4 protocol {protocol} is not ICMP")
             }
+            Self::Fragmented => formatter.write_str("fragmented IPv4 packets are not supported"),
+            Self::InvalidChecksum { kind } => write!(formatter, "invalid {kind} checksum"),
             Self::TruncatedIcmp { actual, minimum } => {
                 write!(formatter, "ICMP Message length {actual} is below {minimum}")
             }
@@ -214,6 +216,11 @@ pub fn decode_ipv4_header(packet: &[u8]) -> Result<Ipv4Header, Ipv4Error> {
         });
     }
 
+    let flags_and_offset = u16::from_be_bytes([packet[6], packet[7]]);
+    if flags_and_offset & 0x3fff != 0 {
+        return Err(Ipv4Error::Fragmented);
+    }
+
     let ttl = packet[8];
     let protocol = packet[9];
 
@@ -238,14 +245,14 @@ pub fn decode_ipv4_header(packet: &[u8]) -> Result<Ipv4Header, Ipv4Error> {
 /// intact data yields 0.
 pub fn internet_checksum(bytes: &[u8]) -> u16 {
     // A `u32` leaves room for the carries out of the 16-bit additions.
-    let mut sum: u32 = 0;
+    let mut sum: u64 = 0;
     let (pairs, remainder) = bytes.as_chunks::<2>();
     for pair in pairs {
-        sum += u32::from(u16::from_be_bytes(*pair));
+        sum += u64::from(u16::from_be_bytes(*pair));
     }
     // An odd trailing byte is padded with a zero byte on its right.
     if let [last] = remainder {
-        sum += u32::from(*last) << 8;
+        sum += u64::from(*last) << 8;
     }
 
     // Fold the carries back into the low 16 bits (ones' complement addition).
@@ -290,31 +297,31 @@ pub fn icmp_echo_reply(packet: &[u8]) -> Result<Vec<u8>, Ipv4Error> {
         });
     }
 
-    // Copy only the declared packet, dropping any extra bytes in the buffer.
-    let mut reply = packet[..icmp_end].to_vec();
-
-    // Swap source (12..16) and destination (16..20) so the reply returns to
-    // the sender.
-    for offset in 0..4 {
-        reply.swap(12 + offset, 16 + offset)
+    if internet_checksum(&packet[..icmp_offset]) != 0 {
+        return Err(Ipv4Error::InvalidChecksum { kind: "IPv4 header" });
+    }
+    if internet_checksum(&packet[icmp_offset..icmp_end]) != 0 {
+        return Err(Ipv4Error::InvalidChecksum { kind: "ICMP" });
     }
 
-    reply[icmp_offset] = ICMP_ECHO_REPLY;
+    // Rebuild a minimal header rather than echoing untrusted options or TTL.
+    let icmp = &packet[icmp_offset..icmp_end];
+    let mut reply = vec![0_u8; MINIMUM_IPV4_HEADER_LENGTH + icmp.len()];
+    reply[0] = 0x45;
+    reply[2..4].copy_from_slice(&(reply.len() as u16).to_be_bytes());
+    reply[8] = 64;
+    reply[9] = ICMP_PROTOCOL;
+    reply[12..16].copy_from_slice(&packet[16..20]);
+    reply[16..20].copy_from_slice(&packet[12..16]);
 
-    // The bytes changed, so both checksums are stale. Each field must be zero
-    // while its checksum is computed. The IPv4 checksum covers only the header.
-    reply[10] = 0;
-    reply[11] = 0;
-    let ip_checksum = internet_checksum(&reply[..icmp_offset]);
+    reply[20] = ICMP_ECHO_REPLY;
+    reply[21] = 0;
+    reply[24..].copy_from_slice(&icmp[4..]);
+    let icmp_checksum = internet_checksum(&reply[20..]);
+    reply[22..24].copy_from_slice(&icmp_checksum.to_be_bytes());
 
+    let ip_checksum = internet_checksum(&reply[..MINIMUM_IPV4_HEADER_LENGTH]);
     reply[10..12].copy_from_slice(&ip_checksum.to_be_bytes());
-
-    // The ICMP checksum covers the whole ICMP message, including its data.
-    let checksum_offset = icmp_offset + 2;
-    reply[checksum_offset] = 0;
-    reply[checksum_offset + 1] = 0;
-    let icmp_checksum = internet_checksum(&reply[icmp_offset..icmp_end]);
-    reply[checksum_offset..checksum_offset + 2].copy_from_slice(&icmp_checksum.to_be_bytes());
 
     Ok(reply)
 }
