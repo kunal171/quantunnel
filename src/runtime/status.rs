@@ -247,11 +247,31 @@ impl StatusReport {
     /// says whether nothing was listening, which usually means the tunnel is
     /// not running, or the report could not be read.
     pub fn read(path: &Path) -> io::Result<Self> {
-        let stream = std::os::unix::net::UnixStream::connect(path)?;
-        let mut text = String::new();
+        let mut stream = std::os::unix::net::UnixStream::connect(path)?;
+        stream.set_nonblocking(true)?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut bytes = Vec::new();
+        let mut chunk = [0_u8; 8192];
 
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        stream.take(MAX_REPORT_LENGTH).read_to_string(&mut text)?;
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(length) => {
+                    if bytes.len() + length > MAX_REPORT_LENGTH as usize {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "status report is too large"));
+                    }
+                    bytes.extend_from_slice(&chunk[..length]);
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "status socket did not finish within 5 seconds"));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let text = String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
 
         Self::from_json(&text).map_err(|error| {
             io::Error::new(
@@ -397,13 +417,15 @@ impl StatusSocket {
                     stream.shutdown().await
                 };
 
-                match tokio::time::timeout(send_timeout, sending).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => {
-                        log::debug!("status socket: could not send the report: {error}");
+                tokio::spawn(async move {
+                    match tokio::time::timeout(send_timeout, sending).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            log::debug!("status socket: could not send the report: {error}");
+                        }
+                        Err(_) => log::debug!("status socket: a reader did not take its report"),
                     }
-                    Err(_) => log::debug!("status socket: a reader did not take its report"),
-                }
+                });
             }
         }
     }
