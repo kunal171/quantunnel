@@ -159,7 +159,7 @@ impl FromStr for Ipv4Interface {
         let prefix_length: u8 = prefix_text
             .parse()
             .ok()
-            .filter(|length| *length <= 32)
+            .filter(|length| !prefix_text.starts_with('+') && *length <= 32)
             .ok_or_else(|| CidrError::InvalidPrefix(prefix_text.to_owned()))?;
 
         Ok(Self {
@@ -188,7 +188,7 @@ impl FromStr for Ipv4Cidr {
         let prefix_length: u8 = prefix_text
             .parse()
             .ok()
-            .filter(|length| *length <= 32)
+            .filter(|length| !prefix_text.starts_with('+') && *length <= 32)
             .ok_or_else(|| CidrError::InvalidPrefix(prefix_text.to_owned()))?;
 
         if u32::from(network) & !mask(prefix_length) != 0 {
@@ -260,7 +260,7 @@ impl FromStr for Ipv6Cidr {
         let prefix_length: u8 = prefix_text
             .parse()
             .ok()
-            .filter(|length| *length <= 128)
+            .filter(|length| !prefix_text.starts_with('+') && *length <= 128)
             .ok_or_else(|| CidrError::InvalidPrefix6(prefix_text.to_owned()))?;
 
         if network.to_bits() & !mask6(prefix_length) != 0 {
@@ -324,7 +324,7 @@ impl FromStr for Ipv6Interface {
         let prefix_length: u8 = prefix_text
             .parse()
             .ok()
-            .filter(|length| *length <= 128)
+            .filter(|length| !prefix_text.starts_with('+') && *length <= 128)
             .ok_or_else(|| CidrError::InvalidPrefix6(prefix_text.to_owned()))?;
 
         Ok(Self {
@@ -480,6 +480,14 @@ mod tests {
     #[test]
     fn displays_in_cidr_notation() {
         assert_eq!(cidr("10.200.4.0/24").to_string(), "10.200.4.0/24");
+    }
+
+    #[test]
+    fn rejects_signed_prefix_lengths() {
+        assert!("10.0.0.0/+8".parse::<Ipv4Cidr>().is_err());
+        assert!("10.0.0.1/+8".parse::<Ipv4Interface>().is_err());
+        assert!("fd00::/+64".parse::<super::Ipv6Cidr>().is_err());
+        assert!("fd00::1/+64".parse::<super::Ipv6Interface>().is_err());
     }
 
     #[test]

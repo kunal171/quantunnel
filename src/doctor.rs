@@ -22,7 +22,7 @@ use std::net::IpAddr;
 use crate::net::server_address::ServerAddress;
 use crate::runtime::StatusReport;
 use crate::runtime::status::uptime;
-use crate::setup::{HostFirewall, is_public};
+use crate::setup::{HostFirewall, is_public, is_public6};
 
 /// How much a finding matters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -219,6 +219,18 @@ fn seen(report: &StatusReport) -> Seen {
     }
 }
 
+fn shell_quote(text: &str) -> String {
+    if !text.is_empty()
+        && text
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "/._-".contains(character))
+    {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
 fn plural(count: usize, one: &str, many: &str) -> String {
     if count == 1 {
         format!("1 {one}")
@@ -255,8 +267,10 @@ fn service_findings(facts: &ServerFacts, findings: &mut Vec<Finding>) {
              started it.",
         )),
         (Service::NotAService, None) => findings.push(
-            Finding::new(Level::Problem, "The server is not running.")
-                .with([format!("sudo quantunnel up {}", facts.reference)]),
+            Finding::new(Level::Problem, "The server is not running.").with([format!(
+                "sudo quantunnel up {}",
+                shell_quote(&facts.reference)
+            )]),
         ),
     }
 }
@@ -273,7 +287,7 @@ fn traffic_findings(facts: &ServerFacts, findings: &mut Vec<Finding>) -> Option<
         findings.push(
             Finding::new(Level::Note, "No device has been invited yet.").with([format!(
                 "sudo quantunnel invite {} laptop{}",
-                facts.reference,
+                shell_quote(&facts.reference),
                 if facts.nat {
                     " --full-tunnel --dns 9.9.9.9 --kill-switch"
                 } else {
@@ -344,7 +358,10 @@ fn traffic_findings(facts: &ServerFacts, findings: &mut Vec<Finding>) -> Option<
                     "A device whose invite was made for another server, or that has been \
                      revoked, is turned away like this. Invite it again:"
                         .to_owned(),
-                    format!("sudo quantunnel invite {} <device>", facts.reference),
+                    format!(
+                        "sudo quantunnel invite {} <device>",
+                        shell_quote(&facts.reference)
+                    ),
                 ]),
             );
         } else {
@@ -408,12 +425,7 @@ fn endpoint_findings(facts: &ServerFacts, arriving: Option<bool>, findings: &mut
     };
     let public = match address {
         IpAddr::V4(address) => is_public(address),
-        IpAddr::V6(address) => {
-            !(address.is_loopback()
-                || address.is_unspecified()
-                || address.is_unique_local()
-                || address.is_unicast_link_local())
-        }
+        IpAddr::V6(address) => is_public6(address),
     };
 
     if configured.port() != port {
@@ -492,7 +504,10 @@ fn firewall_findings(facts: &ServerFacts, arriving: Option<bool>, findings: &mut
                 Level::Note,
                 "This machine's firewall was not looked at: that takes an administrator.",
             )
-            .with([format!("sudo quantunnel server doctor {}", facts.reference)]),
+            .with([format!(
+                "sudo quantunnel server doctor {}",
+                shell_quote(&facts.reference)
+            )]),
         );
 
         return;
@@ -517,7 +532,7 @@ fn firewall_findings(facts: &ServerFacts, arriving: Option<bool>, findings: &mut
         commands.push("Or have them run for you:".to_owned());
         commands.push(format!(
             "sudo quantunnel server open-firewall {}",
-            facts.reference
+            shell_quote(&facts.reference)
         ));
         // What already arrives is not being dropped, whatever the rules
         // look like.
@@ -608,63 +623,62 @@ fn passing_on_findings(facts: &ServerFacts, findings: &mut Vec<Finding>) {
         _ => format!("sudo systemctl restart quantunnel@{}", facts.name),
     };
 
-    match (facts.forwarding, facts.translation) {
-        (Some(false), _) => findings.push(
+    if facts.forwarding == Some(false) {
+        findings.push(
             Finding::new(
                 Level::Problem,
-                "IPv4 forwarding is off, so devices' traffic stops at this machine. The \
-                 server turned it on when it started; something has turned it off since.",
+                "IPv4 forwarding is off, so devices' traffic stops at this machine. The server turned it on when it started; something has turned it off since.",
             )
             .with([restart.clone()]),
-        ),
-        (_, Some(false)) => findings.push(
+        );
+    }
+    if facts.translation == Some(false) {
+        findings.push(
             Finding::new(
                 Level::Problem,
-                "The server's address translation is gone, so devices' traffic leaves \
-                 without an address the internet can answer. Something has removed the \
-                 server's nftables table since it started.",
+                "The server's address translation is gone, so devices' traffic leaves without an address the internet can answer. Something has removed the server's nftables table since it started.",
             )
             .with([restart.clone()]),
-        ),
-        (Some(true), Some(true)) => findings.push(Finding::new(
+        );
+    }
+    if facts.forwarding == Some(true) && facts.translation == Some(true) {
+        findings.push(Finding::new(
             Level::Good,
             "Devices' traffic is passed on to the internet under this machine's address.",
-        )),
-        _ => {}
+        ));
     }
 
     let Some(ipv6) = facts.ipv6 else {
         return;
     };
 
-    match (ipv6.forwarding, ipv6.translation) {
-        (Some(false), _) => findings.push(
+    if ipv6.forwarding == Some(false) {
+        findings.push(
             Finding::new(
                 Level::Problem,
-                "IPv6 forwarding is off, so devices' IPv6 traffic stops at this machine. The \
-                 server turned it on when it started; something has turned it off since.",
+                "IPv6 forwarding is off, so devices' IPv6 traffic stops at this machine. The server turned it on when it started; something has turned it off since.",
             )
-            .with([restart]),
-        ),
-        (_, Some(false)) => findings.push(
+            .with([restart.clone()]),
+        );
+    }
+    if ipv6.translation == Some(false) {
+        findings.push(
             Finding::new(
                 Level::Problem,
-                "The server's IPv6 address translation is gone, so devices' IPv6 traffic \
-                 leaves without an address the internet can answer. Something has removed \
-                 the server's nftables table since it started.",
+                "The server's IPv6 address translation is gone, so devices' IPv6 traffic leaves without an address the internet can answer. Something has removed the server's nftables table since it started.",
             )
             .with([restart]),
-        ),
-        (Some(true), Some(true)) if ipv6.public => findings.push(Finding::new(
+        );
+    } else if ipv6.forwarding == Some(true) && ipv6.translation == Some(true) && ipv6.public {
+        findings.push(Finding::new(
             Level::Good,
             "Devices' IPv6 traffic is passed on too.",
-        )),
-        (Some(true), Some(true)) => findings.push(Finding::new(
+        ));
+    } else if ipv6.forwarding == Some(true) && ipv6.translation == Some(true) {
+        findings.push(Finding::new(
             Level::Note,
-            "This machine has no IPv6 to the internet, so devices reach each other over \
-             IPv6 and nothing beyond. Their IPv4 traffic is not affected.",
-        )),
-        _ => {}
+            "This machine has no IPv6 to the internet, so devices reach each other over IPv6 and nothing beyond. Their IPv4 traffic is not affected.",
+        ));
     }
 }
 
@@ -698,27 +712,25 @@ pub fn worst(findings: &[Finding]) -> Level {
 /// through `interface`: whether the port is let in, and whether traffic may
 /// be forwarded both from and to the interface.
 pub fn read_ufw_status(status: &str, port: u16, interface: &str) -> (bool, bool) {
-    let on_interface = format!(" on {interface}");
-    let ends_on_interface = |text: &str| {
-        let text = text.trim_end();
+    let is_interface = |text: &str| text.trim() == format!("Anywhere on {interface}");
+    let is_anywhere = |text: &str| text.trim() == "Anywhere";
+    let mut port_open = false;
+    let mut from_tunnel = false;
+    let mut to_tunnel = false;
 
-        text.ends_with(&on_interface) || text.contains(&format!("{on_interface} "))
-    };
-    let (mut port_open, mut from_tunnel, mut to_tunnel) = (false, false, false);
-
-    for line in status.lines() {
-        // "To  Action  From": the action sits between the two places.
+    for raw in status.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() || line.contains("(v6)") {
+            continue;
+        }
         if let Some((to, from)) = line.split_once("ALLOW FWD") {
-            // A routed rule shows the interface packets come in on under
-            // "From", and the one they leave on under "To".
-            from_tunnel |= ends_on_interface(from);
-            to_tunnel |= ends_on_interface(to);
-        } else if let Some((to, from)) = line.split_once("ALLOW") {
             let to = to.trim();
-            let wanted = to == format!("{port}/udp") || to == port.to_string();
-            let from = from.trim_start_matches(" IN").trim();
-
-            port_open |= wanted && from.starts_with("Anywhere") && !from.contains("(v6)");
+            let from = from.trim();
+            from_tunnel |= is_interface(from) && is_anywhere(to);
+            to_tunnel |= is_anywhere(from) && is_interface(to);
+        } else if let Some((to, from)) = line.split_once("ALLOW") {
+            let wanted = matches!(to.trim(), value if value == format!("{port}/udp") || value == port.to_string());
+            port_open |= wanted && is_anywhere(from.trim_start_matches(" IN").trim());
         }
     }
 

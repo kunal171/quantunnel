@@ -247,11 +247,38 @@ impl StatusReport {
     /// says whether nothing was listening, which usually means the tunnel is
     /// not running, or the report could not be read.
     pub fn read(path: &Path) -> io::Result<Self> {
-        let stream = std::os::unix::net::UnixStream::connect(path)?;
-        let mut text = String::new();
+        let mut stream = std::os::unix::net::UnixStream::connect(path)?;
 
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        stream.take(MAX_REPORT_LENGTH).read_to_string(&mut text)?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut bytes = Vec::new();
+        let mut chunk = [0_u8; 8192];
+
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            stream.set_read_timeout(Some(left))?;
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(length) if bytes.len() + length <= MAX_REPORT_LENGTH as usize => {
+                    bytes.extend_from_slice(&chunk[..length]);
+                }
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "status report is too large",
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
 
         Self::from_json(&text).map_err(|error| {
             io::Error::new(
@@ -373,7 +400,14 @@ impl StatusSocket {
         mut report: impl AsyncFnMut() -> Option<StatusReport>,
         send_timeout: Duration,
     ) {
+        // Bound memory and open streams even when many readers stall.
+        const MAX_WRITERS: usize = 8;
+        let mut writers = tokio::task::JoinSet::new();
         loop {
+            while writers.try_join_next().is_some() {}
+            if writers.len() >= MAX_WRITERS {
+                writers.join_next().await;
+            }
             let mut stream = match self.listener.socket.accept().await {
                 Ok((stream, _)) => stream,
                 Err(error) => {
@@ -392,18 +426,20 @@ impl StatusSocket {
 
                 // A reader that connects and never reads must not keep
                 // every later reader waiting.
-                let sending = async {
+                let sending = async move {
                     stream.write_all(document.as_bytes()).await?;
                     stream.shutdown().await
                 };
 
-                match tokio::time::timeout(send_timeout, sending).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => {
-                        log::debug!("status socket: could not send the report: {error}");
+                writers.spawn(async move {
+                    match tokio::time::timeout(send_timeout, sending).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            log::debug!("status socket: could not send the report: {error}");
+                        }
+                        Err(_) => log::debug!("status socket: a reader did not take its report"),
                     }
-                    Err(_) => log::debug!("status socket: a reader did not take its report"),
-                }
+                });
             }
         }
     }

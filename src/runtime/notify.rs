@@ -19,6 +19,8 @@ use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::time::Duration;
 
+const MIN_WATCHDOG_INTERVAL: Duration = Duration::from_secs(2);
+
 /// The environment variable that names the service manager's socket.
 pub const NOTIFY_SOCKET: &str = "NOTIFY_SOCKET";
 
@@ -137,26 +139,27 @@ pub fn watchdog_interval() -> Option<Duration> {
 /// The decision behind [`watchdog_interval`], separated from the environment
 /// so it can be tested.
 fn parse_watchdog(usec: Option<&OsStr>, pid: Option<&OsStr>, own_pid: u32) -> Option<Duration> {
-    let micros: u64 = usec?
-        .to_str()?
-        .trim()
-        .parse()
-        .ok()
-        .filter(|&micros| micros > 0)?;
-
+    let digits = |value: &OsStr| {
+        let text = value.to_str()?.trim();
+        text.bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| text.parse::<u64>().ok())
+            .flatten()
+    };
+    let micros = digits(usec?).filter(|&value| value > 0)?;
     if let Some(pid) = pid
-        && pid.to_str()?.trim().parse::<u32>().ok()? != own_pid
+        && digits(pid)? != u64::from(own_pid)
     {
         return None;
     }
 
-    Some(Duration::from_micros(micros))
+    Some(Duration::from_micros(micros).max(MIN_WATCHDOG_INTERVAL))
 }
 
 /// Builds the `STATUS=` assignment for `text`, with every line break made
 /// harmless.
 fn status_message(text: &str) -> String {
-    let text = text.replace(['\r', '\n'], " ");
+    let text = text.replace(char::is_control, " ");
 
     format!("STATUS={text}\n")
 }
@@ -262,11 +265,21 @@ mod tests {
         assert_eq!(parse_watchdog(None, None, 42), None);
         assert_eq!(parse_watchdog(Some(OsStr::new("")), None, 42), None);
         assert_eq!(parse_watchdog(Some(OsStr::new("0")), None, 42), None);
+        assert_eq!(
+            parse_watchdog(Some(OsStr::new("1")), None, 42),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(parse_watchdog(Some(OsStr::new("+42")), None, 42), None);
+        assert_eq!(
+            parse_watchdog(Some(usec), Some(OsStr::new("+42")), 42),
+            None
+        );
         assert_eq!(parse_watchdog(Some(OsStr::new("soon")), None, 42), None);
     }
 
     #[test]
     fn status_text_cannot_smuggle_further_assignments() {
+        assert_eq!(status_message("a\0b\tc\u{7f}"), "STATUS=a b c \n");
         assert_eq!(
             status_message("first line\nREADY=1\r\nmore"),
             "STATUS=first line READY=1  more\n"
