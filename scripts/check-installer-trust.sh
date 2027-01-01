@@ -12,6 +12,7 @@ scripts/stamp-get.sh 1.2.3 "$work/get.sh" "$work/release"
 printf '#!/bin/sh\necho 0\n' >"$work/bin/id"
 cat > "$work/bin/curl" <<'CURL'
 #!/bin/sh
+printf '%s\n' "$*" > "$TEST_DIR/curl-args"
 while [ "$1" != -o ]; do shift; done
 printf 'downloaded' >"$2"
 CURL
@@ -39,6 +40,10 @@ reject() {
     test ! -e "$work/unpack"
 }
 
+for invalid in 1 1.2 1.2. 1..3 1.2.3.4 .1.2; do
+    reject 'is not a version' --version "$invalid"
+done
+
 # A good package reaches the mocked extraction step even without a sidecar.
 sh "$work/get.sh" --command-only --from "$work/release" >/dev/null 2>&1 || true
 test -e "$work/unpack"
@@ -61,6 +66,7 @@ mv "$work/original.sh" "$work/get.sh"
 (cd "$work/release" && sha256sum "$file" >"$file.sha256")
 reject 'does not match its checksum' --from "$work/release"
 reject 'does not match its checksum'
+grep -Fq -- '--proto =https --proto-redir =https --tlsv1.2 --connect-timeout 20 --max-time 300' "$work/curl-args"
 test ! -e "$work/verification"
 sed -i "/  $file\$/d" "$work/get.sh"
 reject 'no release digest' --from "$work/release"
@@ -105,3 +111,24 @@ echo 'Installer trust checks passed'
     if rpm_libc_is_new_enough; then exit 1; fi
 )
 echo "Native libc checks passed"
+
+# Simulate apt's sandbox even when the administrator uses a private umask.
+(
+    # shellcheck disable=SC1090
+    source <(sed '/^main "\$@"$/d' packaging/get.sh)
+    umask 077
+    WORK=$(mktemp -d)
+    trap cleanup EXIT
+    echo verified >"$WORK/test.deb"
+    # shellcheck disable=SC2329
+    apt-get() {
+        test "$1" = install &&
+            test "$(stat -c %a "$WORK")" = 700 &&
+            test "$(stat -c %a "$WORK/log")" = 600 &&
+            test "$(stat -c %a "$(dirname "$3")")" = 755 &&
+            test "$(stat -c %a "$3")" = 644 &&
+            cmp "$WORK/test.deb" "$3"
+    }
+    install_deb test.deb
+)
+echo "Private installer staging checks passed"

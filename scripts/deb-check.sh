@@ -94,6 +94,14 @@ if id -nG nobody | tr ' ' '\n' | grep -qx quantunnel; then
 fi
 pass "an upgrade leaves the service running"
 
+systemctl disable --now quantunnel-daemon.service
+DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall "$PACKAGE" >/dev/null || fail "upgrade with disabled daemon failed"
+if systemctl is-enabled --quiet quantunnel-daemon.service || systemctl is-active --quiet quantunnel-daemon.service; then
+    fail "upgrade re-enabled or started a disabled daemon"
+fi
+pass "a disabled and stopped daemon stays that way on upgrade"
+
+
 # Removing keeps the networks; purging forgets them.
 install -d -m 0700 /etc/quantunnel
 touch /etc/quantunnel/kept.toml

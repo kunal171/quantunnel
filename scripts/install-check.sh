@@ -99,6 +99,14 @@ if id -nG nobody | tr ' ' '\n' | grep -qx quantunnel; then
 fi
 pass "installing again upgrades in place"
 
+systemctl disable --now quantunnel-daemon.service
+"$RELEASE/install.sh" >/dev/null || fail "upgrade with disabled daemon failed"
+if systemctl is-enabled --quiet quantunnel-daemon.service || systemctl is-active --quiet quantunnel-daemon.service; then
+    fail "upgrade re-enabled or started a disabled daemon"
+fi
+pass "a disabled and stopped daemon stays that way on upgrade"
+
+
 "$RELEASE/install.sh" --uninstall >/dev/null || fail "uninstalling failed"
 check_instance_removal
 [ ! -e /usr/local/bin/quantunnel ] || fail "the command was left behind"

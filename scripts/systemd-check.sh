@@ -183,7 +183,8 @@ pass "the daemon starts and reports ready under its sandbox"
 # Anyone may connect to the socket; the daemon decides whom to answer.
 [ "$(stat -c '%a' "$DAEMON_SOCKET")" = 666 ] ||
     fail "the control socket has mode $(stat -c '%a' "$DAEMON_SOCKET")"
-pass "the control socket is open to connections"
+[ "$(stat -c '%a' /run/quantunnel-daemon)" = 711 ] || fail "daemon directory is listable"
+pass "the control socket is open to connections without listing the directory"
 
 # Who a process is decides, not which groups it happens to run with: the
 # member is in the group file and runs without the group, and the stranger
