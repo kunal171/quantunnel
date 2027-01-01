@@ -1166,6 +1166,7 @@ fn server_doctor(given: &Path) -> Result<(), RunError> {
     });
     let port = config.interface.listen.port();
     let interface = &config.interface.name;
+    let nat_table = format!("{NAT_TABLE}_{interface}");
     let privileged = is_privileged();
     let unit = format!("quantunnel@{name}");
     let managed = service.is_some() && Path::new("/run/systemd/system").is_dir();
@@ -1200,14 +1201,14 @@ fn server_doctor(given: &Path) -> Result<(), RunError> {
             .ok()
             .map(|text| text.trim() == "1"),
         translation: privileged
-            .then(|| succeeds("nft", &["list", "table", "ip", NAT_TABLE]))
+            .then(|| succeeds("nft", &["list", "table", "ip", &nat_table]))
             .flatten(),
         ipv6: config.interface.address6.map(|_| Ipv6Facts {
             forwarding: std::fs::read_to_string("/proc/sys/net/ipv6/conf/all/forwarding")
                 .ok()
                 .map(|text| text.trim() == "1"),
             translation: privileged
-                .then(|| succeeds("nft", &["list", "table", "ip6", NAT_TABLE]))
+                .then(|| succeeds("nft", &["list", "table", "ip6", &nat_table]))
                 .flatten(),
             public: setup::has_public_ipv6(),
         }),
