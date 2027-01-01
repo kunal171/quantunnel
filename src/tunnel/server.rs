@@ -677,9 +677,9 @@ impl ServerTunnel {
         };
 
         let mut link_actions = Vec::new();
-        let (received, received_length) = peer
-            .link
-            .handle_traffic(header, payload, now, &mut link_actions);
+        let (received, received_length) =
+            peer.link
+                .handle_traffic(header, payload, now, &mut link_actions);
 
         // Only the newest authenticated frame moves the address. A replayed
         // or delayed one cannot, so an attacker who records a frame and
