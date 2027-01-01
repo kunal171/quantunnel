@@ -606,3 +606,37 @@ Anywhere                   ALLOW FWD   Anywhere on qtun0
         (false, false)
     );
 }
+
+
+#[test]
+fn doctor_rejects_non_public_ipv6_and_keeps_findings_independent() {
+    let private = examine(&ServerFacts {
+        endpoint: Some(endpoint("[2001:db8::1]:51820", false)),
+        forwarding: Some(false),
+        translation: Some(false),
+        ..healthy()
+    });
+    assert!(says(&private, "a private address"));
+    assert!(says(&private, "IPv4 forwarding is off"));
+    assert!(says(&private, "address translation is gone"));
+}
+
+#[test]
+fn ufw_parser_ignores_comments_and_restricted_forward_rules() {
+    let status = "51820/udp ALLOW Anywhere # documented\n                  Anywhere on qtun0 ALLOW FWD 192.168.1.0/24\n                  Anywhere ALLOW FWD Anywhere on qtun0\n";
+    assert_eq!(read_ufw_status(status, 51820, "qtun0"), (true, false));
+}
+
+#[test]
+fn doctor_quotes_path_references() {
+    let findings = examine(&ServerFacts {
+        reference: "/srv/my vpn.toml".to_owned(),
+        service: Service::NotAService,
+        report: None,
+        ..healthy()
+    });
+    assert!(finding(&findings, "The server is not running")
+        .advice
+        .iter()
+        .any(|line| line == "sudo quantunnel up '/srv/my vpn.toml'"));
+}
