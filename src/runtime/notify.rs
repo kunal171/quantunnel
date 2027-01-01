@@ -264,6 +264,7 @@ mod tests {
         assert_eq!(parse_watchdog(None, None, 42), None);
         assert_eq!(parse_watchdog(Some(OsStr::new("")), None, 42), None);
         assert_eq!(parse_watchdog(Some(OsStr::new("0")), None, 42), None);
+        assert_eq!(parse_watchdog(Some(OsStr::new("1")), None, 42), Some(Duration::from_secs(2)));
         assert_eq!(parse_watchdog(Some(OsStr::new("soon")), None, 42), None);
     }
 
