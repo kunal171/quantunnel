@@ -1013,7 +1013,7 @@ start_client
 wait_for_tunnel "a device connects to the server with IPv6"
 
 [ "$(forwarding6)" = 1 ] || fail "the server did not turn IPv6 forwarding on"
-server nft list table ip6 quantunnel_nat >/dev/null 2>&1 ||
+server nft list table ip6 quantunnel_nat_qtun0 >/dev/null 2>&1 ||
     fail "the server did not install its IPv6 translation"
 server nft list table ip quantunnel_nat_qtun0 >/dev/null 2>&1 ||
     fail "the server with IPv6 did not install its IPv4 translation"
@@ -1057,7 +1057,7 @@ kill -TERM "$SERVER_PID"
 wait_for_exit "$SERVER_PID"
 wait "$SERVER_PID" || fail "the server with IPv6 did not stop cleanly"
 SERVER_PID=
-! server nft list table ip6 quantunnel_nat >/dev/null 2>&1 ||
+! server nft list table ip6 quantunnel_nat_qtun0 >/dev/null 2>&1 ||
     fail "a stopped server left its IPv6 translation behind"
 ! server nft list table ip quantunnel_nat_qtun0 >/dev/null 2>&1 ||
     fail "a stopped server with IPv6 left its IPv4 translation behind"
