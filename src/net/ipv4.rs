@@ -590,4 +590,54 @@ mod tests {
             })
         );
     }
+    #[test]
+    fn checksums_do_not_overflow_on_large_inputs() {
+        assert_eq!(internet_checksum(&vec![0xff; 200_000]), 0);
+    }
+
+    #[test]
+    fn rejects_fragmented_echo_requests() {
+        let mut packet = echo_request();
+        packet[6] = 0x20;
+        assert_eq!(icmp_echo_reply(&packet), Err(Ipv4Error::Fragmented));
+    }
+
+    #[test]
+    fn rejects_bad_incoming_checksums() {
+        let mut packet = echo_request();
+        packet[12] ^= 1;
+        assert_eq!(
+            icmp_echo_reply(&packet),
+            Err(Ipv4Error::InvalidChecksum { kind: "IPv4 header" })
+        );
+
+        let mut packet = echo_request();
+        packet[24] ^= 1;
+        assert_eq!(
+            icmp_echo_reply(&packet),
+            Err(Ipv4Error::InvalidChecksum { kind: "ICMP" })
+        );
+    }
+
+    #[test]
+    fn strips_options_and_resets_ttl_in_echo_replies() {
+        let mut packet = echo_request();
+        let icmp = packet.split_off(20);
+        packet[0] = 0x46;
+        packet.extend_from_slice(&[1, 2, 3, 4]);
+        packet.extend_from_slice(&icmp);
+        packet[2..4].copy_from_slice(&(packet.len() as u16).to_be_bytes());
+        packet[10..12].fill(0);
+        let checksum = internet_checksum(&packet[..24]);
+        packet[10..12].copy_from_slice(&checksum.to_be_bytes());
+
+        let reply = icmp_echo_reply(&packet).unwrap();
+        assert_eq!(reply.len(), 28);
+        assert_eq!(reply[0], 0x45);
+        assert_eq!(reply[8], 64);
+        assert_eq!(&reply[12..20], &[10, 210, 0, 2, 10, 210, 0, 1]);
+        assert_eq!(internet_checksum(&reply[..20]), 0);
+        assert_eq!(internet_checksum(&reply[20..]), 0);
+    }
+
 }
