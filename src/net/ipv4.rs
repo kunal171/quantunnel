@@ -91,6 +91,13 @@ pub enum Ipv4Error {
         /// IPv4 protocol number found in the header.
         protocol: u8,
     },
+    /// The packet contains IPv4 fragmentation flags or an offset.
+    Fragmented,
+    /// The IPv4 header or ICMP payload checksum is invalid.
+    InvalidChecksum {
+        /// Which checksum failed validation.
+        kind: &'static str,
+    },
     /// The payload is too short to hold the fixed ICMP fields.
     TruncatedIcmp {
         /// ICMP bytes available after the IPv4 header.
@@ -298,7 +305,7 @@ pub fn icmp_echo_reply(packet: &[u8]) -> Result<Vec<u8>, Ipv4Error> {
     }
 
     if internet_checksum(&packet[..icmp_offset]) != 0 {
-        return Err(Ipv4Error::InvalidChecksum { kind: "IPv4 header" });
+        return Err(Ipv4Error::InvalidChecksum {\n            kind: "IPv4 header",\n        });
     }
     if internet_checksum(&packet[icmp_offset..icmp_end]) != 0 {
         return Err(Ipv4Error::InvalidChecksum { kind: "ICMP" });
@@ -608,7 +615,7 @@ mod tests {
         packet[12] ^= 1;
         assert_eq!(
             icmp_echo_reply(&packet),
-            Err(Ipv4Error::InvalidChecksum { kind: "IPv4 header" })
+            Err(Ipv4Error::InvalidChecksum {\n                kind: "IPv4 header"\n            })
         );
 
         let mut packet = echo_request();
