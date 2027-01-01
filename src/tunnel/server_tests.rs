@@ -493,11 +493,16 @@ fn nested_networks_belong_to_the_most_specific_peer_in_both_directions() {
     );
     net.assert_traffic_flows(host);
 
-    let wide_traffic = net.server.peer(&net.clients[wide].identity.public().id()).unwrap().traffic;
+    let wide_traffic = net
+        .server
+        .peer(&net.clients[wide].identity.public().id())
+        .unwrap()
+        .traffic;
     assert_eq!(wide_traffic.packets_received, 1);
-    assert_eq!(wide_traffic.bytes_received, ipv4_packet(
-        Ipv4Addr::new(10, 210, 0, 200), SERVER_INNER, b"own"
-    ).len() as u64);
+    assert_eq!(
+        wide_traffic.bytes_received,
+        ipv4_packet(Ipv4Addr::new(10, 210, 0, 200), SERVER_INNER, b"own").len() as u64
+    );
 }
 
 #[test]
