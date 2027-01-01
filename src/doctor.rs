@@ -220,7 +220,14 @@ fn seen(report: &StatusReport) -> Seen {
 }
 
 fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
+    if text
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || "/._-".contains(character))
+    {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
 }
 
 fn plural(count: usize, one: &str, many: &str) -> String {
