@@ -1,7 +1,7 @@
 # The protocol: hybrid post-quantum handshake and multi-peer framing
 
 This is the specification of the protocol Quantunnel speaks, wire version 2. It is implemented
-as written here, in `src/wire`, `src/crypto`, `src/handshake` and `src/tunnel`. The first
+as written here, in `crates/wire`, `crates/crypto`, `crates/handshake` and `crates/tunnel`. The first
 protocol, version 1, was removed when this one replaced it; the two do not interoperate. A
 shorter account is in the book under
 [How the protocol works](https://kunal171.github.io/quantunnel/reference/protocol.html), and how

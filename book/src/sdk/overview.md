@@ -12,6 +12,30 @@ quantunnel = { version = "0.32", default-features = false }
 
 `default-features = false` leaves out the command-line parser, which only the binary needs.
 
+### Modular SDK on the development branch
+
+The published 0.32 dependency above still includes Linux integration.
+When upgrading to the 0.33 workspace, keep your existing `quantunnel::`
+imports and select the features your application uses.
+
+| With defaults disabled | Available API |
+|---|---|
+| No features | Wire, crypto, handshake, network types and tunnel state machines |
+| `runtime` | Also Tokio UDP drivers, packet devices and queries |
+| `linux` | Also configuration, key files, enrollment, Linux supervision and daemon control |
+
+Use `linux` to retain the full 0.32 SDK. Default builds include `cli`, which
+enables `linux` and the executable. For example, from a sibling project
+checked out next to this repository, use the following for custom UDP I/O.
+
+```toml
+quantunnel = { path = "../quantunnel", default-features = false, features = ["runtime"] }
+```
+
+You can also depend directly on individual packages such as `quantunnel-wire`
+for codecs or `quantunnel-tunnel` for in-memory endpoints. Their directories
+are listed in the [workspace architecture](https://github.com/kunal171/quantunnel/blob/master/docs/architecture.md).
+
 ## Three levels
 
 Use the highest level that fits; drop down when you need more control.

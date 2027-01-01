@@ -1,0 +1,16 @@
+[package]
+name = "quantunnel-platform-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Quantunnel Linux TUN, DNS, routes and firewall integration"
+readme = "README.md"
+include = ["/src/**", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[dependencies]
+quantunnel-tunnel.workspace = true
+quantunnel-runtime.workspace = true
+tokio.workspace = true
+tun.workspace = true
+serde_json.workspace = true

@@ -8,7 +8,7 @@ A second, possibly metered, route to the same server can carry just the exchange
 
 ### Why an ordinary health check misses the problem
 
-The following limits come from the [v2 codecs](../src/wire/messages.rs) and include Quantunnel's header. They exclude UDP and IP headers.
+The following limits come from the [v2 codecs](../crates/wire/src/messages.rs) and include Quantunnel's header. They exclude UDP and IP headers.
 
 | Exchange | Client → server | Server → client |
 |---|---:|---:|
@@ -26,13 +26,13 @@ Suppose an uplink allows 1,252 UDP payload bytes and the return path allows at l
 3. Independently assign authentication to the primary if both messages fit. Otherwise require the auxiliary.
 4. Send all traffic frames, including the first protected confirmation, over the primary. Quantunnel replies to a handshake message at its source and installs the endpoint from the confirming frame. No server, crypto, wire-format or timer changes are required.
 
-There are only four assignments of two indivisible exchanges to two paths. Under static capacities, no loss, and a requirement to handle either server load state, each exchange that cannot fit the primary must incur its entire auxiliary cost. Sending any additional exchange on the auxiliary only adds positive cost. The rule attains that lower bound. The [independent enumeration test](../src/tunnel/server_tests/renewal.rs) checks 400 pairs of capacity classes with both cost schedules. This argument does not cover adaptive replanning, network billing, energy costs, packet loss or latency.
+There are only four assignments of two indivisible exchanges to two paths. Under static capacities, no loss, and a requirement to handle either server load state, each exchange that cannot fit the primary must incur its entire auxiliary cost. Sending any additional exchange on the auxiliary only adds positive cost. The rule attains that lower bound. The [independent enumeration test](../crates/tunnel/src/tunnel/server_tests/renewal.rs) checks 400 pairs of capacity classes with both cost schedules. This argument does not cover adaptive replanning, network billing, energy costs, packet loss or latency.
 
 An important limitation follows from the sizes. A path carrying the largest hello exchange also fits authentication. Splitting saves secondary traffic and shortens dependence on that route. It cannot combine two paths that both lack sufficient capacity for the hello.
 
 ## Measurements
 
-The [experiment](../src/tunnel/server_tests/renewal.rs) drives real Rust endpoints with generated identities. Each trial establishes a session before imposing limits, advances the virtual clock to the first rekey, and sends a small inner packet each way during renewal. Three other clients awaiting responses occupy three of four pending slots for the loaded condition. The test checks both endpoints' rekey results, both inner deliveries, no auxiliary traffic frames, and an unchanged server-side data endpoint after each processed datagram.
+The [experiment](../crates/tunnel/src/tunnel/server_tests/renewal.rs) drives real Rust endpoints with generated identities. Each trial establishes a session before imposing limits, advances the virtual clock to the first rekey, and sends a small inner packet each way during renewal. Three other clients awaiting responses occupy three of four pending slots for the loaded condition. The test checks both endpoints' rekey results, both inner deliveries, no auxiliary traffic frames, and an unchanged server-side data endpoint after each processed datagram.
 
 The [504-row CSV](renewal-results.csv) covers nine uplink limits × seven downlink limits × two server conditions × four policies. A 1,500-byte auxiliary UDP payload ceiling deliberately fits every exchange. Rows record completion before a timed retry. A missed exchange is an incomplete first attempt, not a permanent disconnect. The boundary-heavy grid measures behavior at thresholds, not probabilities for Internet users.
 
@@ -74,7 +74,7 @@ The narrower candidate contribution is the joint rule for cookie-bound hello pla
 
 The experimental [Tokio driver](../book/src/sdk/event-loops.md#experimental-two-socket-renewal) implements planned routing for renewals after it observes session establishment or rekey. It keeps retries on the assigned socket until attempt timeout. The next attempt uses the primary. A receive error on the auxiliary disables it for the run. This behavior is separate from the first-attempt measurements above. Run `cargo test --locked --test tunnel_loopback renewal_` to exercise the driver.
 
-The [SDK planner](../src/tunnel/renewal.rs) is opt-in. Supply conservative directional UDP capacities after encapsulation overhead. Use two authorized sockets connected to the same pinned server and feed both into the same client. Freeze one plan for an attempt. Use the decoded message type of locally produced send actions only. A missing plan means no guaranteed fit under these assumptions. It should never trigger disabling cookies, reducing cryptographic protection or sending plaintext. Existing CLI and daemon behavior is unchanged.
+The [SDK planner](../crates/tunnel/src/tunnel/renewal.rs) is opt-in. Supply conservative directional UDP capacities after encapsulation overhead. Use two authorized sockets connected to the same pinned server and feed both into the same client. Freeze one plan for an attempt. Use the decoded message type of locally produced send actions only. A missing plan means no guaranteed fit under these assumptions. It should never trigger disabling cookies, reducing cryptographic protection or sending plaintext. Existing CLI and daemon behavior is unchanged.
 
 The auxiliary leaks timing and can link the two source addresses. Routes must respect the deployment's firewall and kill-switch policy. A fit estimate does not prove reachability. The planner provides no path discovery, path validation, automatic fallback or independent security assurance. Before enabling it by default, test distinct physical networks, asymmetric latency, stale estimates, NAT rebinding, relay policies and real metered costs. Compare conservative placement against retrying on an alternate path at a fresh attempt boundary. Record whether the renewal finishes before hard expiry.
 
@@ -83,7 +83,7 @@ The auxiliary leaks timing and can link the two source addresses. Routes must re
 Run the following from the repository root. The UDP experiment needs Linux, iproute2, nftables and permission to create a network namespace.
 
 ```sh
-cargo test --locked --lib tunnel::server_tests::renewal
-cargo test --release --locked --lib renewal_grid -- --ignored --nocapture
+cargo test --locked -p quantunnel-tunnel --lib tunnel::server_tests::renewal
+cargo test --release --locked -p quantunnel-tunnel --lib renewal_grid -- --ignored --nocapture
 scripts/renewal-lab.sh
 ```

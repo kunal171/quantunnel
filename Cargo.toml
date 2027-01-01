@@ -1,6 +1,6 @@
 [package]
 name = "quantunnel"
-version = "0.32.0"
+version.workspace = true
 edition = "2024"
 description = "Embeddable Rust networking framework and Linux VPN with hybrid X25519 and ML-KEM-768 key establishment"
 repository = "https://github.com/kunal171/quantunnel"
@@ -15,29 +15,28 @@ license = "MIT OR Apache-2.0"
 keywords = ["vpn", "post-quantum", "ml-kem", "tunnel", "networking"]
 categories = ["network-programming", "cryptography"]
 
-# The desktop application is a crate of its own, so that the library and the
-# command-line program never build a window toolkit.
 [workspace]
-members = ["app"]
+members = ["app", "crates/*"]
+resolver = "3"
 
-[features]
-default = ["cli"]
-# The `quantunnel` command-line program. A program that only embeds the library can
-# turn this off to avoid the argument parser.
-cli = ["dep:clap"]
+[workspace.package]
+version = "0.33.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/kunal171/quantunnel"
 
-[[bin]]
-name = "quantunnel"
-path = "src/bin/quantunnel.rs"
-required-features = ["cli"]
-
-[[test]]
-name = "cli"
-required-features = ["cli"]
-
-[dependencies]
+[workspace.dependencies]
+quantunnel-core = { path = "crates/core", version = "=0.33.0" }
+quantunnel-wire = { path = "crates/wire", version = "=0.33.0" }
+quantunnel-crypto = { path = "crates/crypto", version = "=0.33.0" }
+quantunnel-handshake = { path = "crates/handshake", version = "=0.33.0" }
+quantunnel-tunnel = { path = "crates/tunnel", version = "=0.33.0" }
+quantunnel-runtime = { path = "crates/runtime", version = "=0.33.0" }
+quantunnel-platform-linux = { path = "crates/platform-linux", version = "=0.33.0" }
+quantunnel-daemon = { path = "crates/daemon", version = "=0.33.0" }
+quantunnel-cli = { path = "crates/cli", version = "=0.33.0" }
 chacha20poly1305 = "0.11.0"
-clap = { version = "4.6.10", features = ["derive", "env"], optional = true }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 getrandom = "0.4.3"
 hkdf = "0.13.0"
 hmac = "0.13.0"
@@ -48,14 +47,71 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.0"
 tempfile = "3.27.0"
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 toml = "1.2.3"
 tun = { version = "0.8.14", features = ["async"] }
 x25519-dalek = { version = "3.0.0", features = ["getrandom", "static_secrets"] }
 zeroize = { version = "1.9.1", features = ["zeroize_derive"] }
 
+[features]
+default = ["cli"]
+runtime = ["dep:quantunnel-runtime"]
+linux = ["runtime", "dep:quantunnel-daemon"]
+cli = ["linux", "dep:quantunnel-cli"]
+
+[dependencies]
+quantunnel-core.workspace = true
+quantunnel-tunnel.workspace = true
+quantunnel-runtime = { workspace = true, optional = true }
+quantunnel-daemon = { workspace = true, optional = true }
+quantunnel-cli = { workspace = true, optional = true }
+
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
+serde_json.workspace = true
+tempfile.workspace = true
+tun.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
+[[bin]]
+name = "quantunnel"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "cli"
+required-features = ["cli"]
+
+[[test]]
+name = "config_examples"
+required-features = ["linux"]
+
+[[test]]
+name = "tunnel_loopback"
+required-features = ["runtime"]
+
+[[example]]
+name = "config_in_code"
+required-features = ["linux"]
+
+[[example]]
+name = "custom_device"
+required-features = ["runtime"]
+
+[[example]]
+name = "daemon_control"
+required-features = ["linux"]
+
+[[example]]
+name = "live_peers"
+required-features = ["runtime"]
+
+[[example]]
+name = "sdk_tour"
+required-features = ["linux"]
+
+[[example]]
+name = "tun_reader"
+required-features = ["linux"]
 
 [[bench]]
 name = "tunnel"

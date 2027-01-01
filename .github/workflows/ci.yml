@@ -48,6 +48,9 @@ jobs:
       - name: Clippy without the command-line feature
         run: cargo clippy --no-default-features --all-targets --locked -- -D warnings
 
+      - name: Check SDK features in isolation
+        run: scripts/check-modules.sh
+
       - name: Test
         run: cargo test --workspace --locked
 

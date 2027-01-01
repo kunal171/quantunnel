@@ -84,6 +84,15 @@ for systemd services or the desktop application.
 quantunnel = { version = "0.32", default-features = false }
 ```
 
+**Upgrading to the modular workspace (unreleased 0.33)**
+
+With defaults disabled the SDK now builds only the in-memory engine.
+Enable `runtime` for Tokio drivers or `linux` for the full 0.32 SDK surface.
+The default build still includes the CLI. You can also use individual
+packages such as `quantunnel-wire`, `quantunnel-handshake` and
+`quantunnel-tunnel`. See the [crate map](docs/architecture.md#workspace-and-dependency-direction)
+and [migration examples](book/src/sdk/overview.md#modular-sdk-on-the-development-branch).
+
 | Level | You provide | Guide |
 |---|---|---|
 | 1 | A `Config` value | [The whole Linux tunnel](https://kunal171.github.io/quantunnel/sdk/run.html) |

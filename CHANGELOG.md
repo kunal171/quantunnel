@@ -4,6 +4,15 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## Unreleased
+
+- Split the SDK, Tokio drivers, Linux integration, daemon and CLI into
+  independently buildable packages. The desktop remains private.
+- **Breaking change for SDK users with defaults disabled.** Enable
+  `features = ["linux"]` to retain the previous API, or `["runtime"]` for
+  Tokio drivers. The base SDK is now independent of Tokio and TUN.
+  Default CLI builds and protocol v2 remain unchanged.
+
 ## 0.32.0
 
 ### Upgrade notes
