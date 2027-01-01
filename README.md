@@ -81,8 +81,17 @@ Use a [release package](https://kunal171.github.io/quantunnel/guide/install.html
 for systemd services or the desktop application.
 
 ```toml
-quantunnel = { version = "0.32", default-features = false }
+quantunnel = { version = "0.33", default-features = false }
 ```
+
+**Upgrading to the modular workspace (0.33)**
+
+With defaults disabled the SDK now builds only the in-memory engine.
+Enable `runtime` for Tokio drivers or `linux` for the full 0.32 SDK surface.
+The default build still includes the CLI. You can also use individual
+packages such as `quantunnel-wire`, `quantunnel-handshake` and
+`quantunnel-tunnel`. See the [crate map](docs/architecture.md#workspace-and-dependency-direction)
+and [migration examples](book/src/sdk/overview.md#modular-sdk-in-033).
 
 | Level | You provide | Guide |
 |---|---|---|
@@ -109,7 +118,7 @@ traffic but drop a larger handshake packet when a busy server requests a cookie.
 can use a second authorized route for the renewal messages that need it. Application traffic
 and key confirmation stay on the primary route.
 
-The experimental driver is available in the v0.32.0 Rust SDK. The CLI and desktop
+The experimental driver is available since SDK v0.32.0. The CLI and desktop
 application still use a single route. The [roadmap](book/src/reference/status.md) covers Linux route binding,
 kill-switch protection on both routes, diagnostics and testing on independent networks.
 

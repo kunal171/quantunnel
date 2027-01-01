@@ -1,0 +1,27 @@
+[package]
+name = "quantunnel-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Quantunnel Linux configuration, enrollment and tunnel supervision"
+readme = "README.md"
+include = ["/src/**", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[dependencies]
+quantunnel-tunnel.workspace = true
+quantunnel-runtime.workspace = true
+quantunnel-platform-linux.workspace = true
+getrandom.workspace = true
+log.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "signal"] }
+toml.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }

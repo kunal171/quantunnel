@@ -1,6 +1,6 @@
 [package]
 name = "quantunnel-app"
-version = "0.32.0"
+version.workspace = true
 edition = "2024"
 description = "The Quantunnel desktop application"
 license = "MIT OR Apache-2.0"
@@ -22,7 +22,7 @@ eframe = { version = "0.38.0", default-features = false, features = ["accesskit"
 # runtime it does not start.
 ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
 nix = { version = "0.31.3", features = ["user"] }
-quantunnel = { path = "..", default-features = false }
+quantunnel = { path = "..", default-features = false, features = ["linux"] }
 # The system's own "open file" window, through the desktop portal.
 rfd = "0.18.0"
 rustix = { version = "1.1.6", features = ["fs"] }

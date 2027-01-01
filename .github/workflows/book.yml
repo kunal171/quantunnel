@@ -32,7 +32,7 @@ jobs:
         run: scripts/build-book.sh
 
       - name: Build the API documentation
-        run: cargo doc --no-deps --locked
+        run: cargo doc --workspace --exclude quantunnel-app --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
 

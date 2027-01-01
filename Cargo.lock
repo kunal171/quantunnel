@@ -2994,30 +2994,22 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "quantunnel"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
- "chacha20poly1305",
- "clap",
- "getrandom",
- "hkdf",
- "hmac",
- "log",
- "ml-kem",
- "rustix 1.1.6",
- "serde",
+ "quantunnel-cli",
+ "quantunnel-core",
+ "quantunnel-daemon",
+ "quantunnel-runtime",
+ "quantunnel-tunnel",
  "serde_json",
- "sha2",
  "tempfile",
  "tokio",
- "toml",
  "tun",
- "x25519-dalek",
- "zeroize",
 ]
 
 [[package]]
 name = "quantunnel-app"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "eframe",
  "egui_kittest",
@@ -3028,6 +3020,108 @@ dependencies = [
  "rustix 1.1.6",
  "tokio",
  "zeroize",
+]
+
+[[package]]
+name = "quantunnel-cli"
+version = "0.33.0"
+dependencies = [
+ "clap",
+ "log",
+ "quantunnel-daemon",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "quantunnel-core"
+version = "0.33.0"
+
+[[package]]
+name = "quantunnel-crypto"
+version = "0.33.0"
+dependencies = [
+ "chacha20poly1305",
+ "getrandom",
+ "hkdf",
+ "ml-kem",
+ "quantunnel-core",
+ "quantunnel-wire",
+ "sha2",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "quantunnel-daemon"
+version = "0.33.0"
+dependencies = [
+ "getrandom",
+ "log",
+ "quantunnel-platform-linux",
+ "quantunnel-runtime",
+ "quantunnel-tunnel",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "toml",
+ "zeroize",
+]
+
+[[package]]
+name = "quantunnel-handshake"
+version = "0.33.0"
+dependencies = [
+ "getrandom",
+ "hmac",
+ "log",
+ "quantunnel-crypto",
+ "quantunnel-wire",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
+name = "quantunnel-platform-linux"
+version = "0.33.0"
+dependencies = [
+ "quantunnel-runtime",
+ "quantunnel-tunnel",
+ "serde_json",
+ "tokio",
+ "tun",
+]
+
+[[package]]
+name = "quantunnel-runtime"
+version = "0.33.0"
+dependencies = [
+ "log",
+ "quantunnel-tunnel",
+ "tokio",
+]
+
+[[package]]
+name = "quantunnel-tunnel"
+version = "0.33.0"
+dependencies = [
+ "getrandom",
+ "log",
+ "quantunnel-crypto",
+ "quantunnel-handshake",
+ "quantunnel-wire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "quantunnel-wire"
+version = "0.33.0"
+dependencies = [
+ "quantunnel-core",
 ]
 
 [[package]]

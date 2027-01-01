@@ -2,6 +2,7 @@
 
 | Area | State |
 |---|---|
+| Modular Rust SDK with optional Tokio and Linux layers | SDK 0.33 |
 | Protocol v2: hybrid post-quantum handshake, rekeying, keepalives | Done |
 | Linux client: TUN, full-tunnel routes, DNS policy | Done |
 | Configuration file and the `quantunnel` command | Done |

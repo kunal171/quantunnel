@@ -52,8 +52,8 @@ An adversary controlling delivery can prevent progress indefinitely. We make no 
 
 | Intended property | Evidence available | Limit of that evidence |
 |---|---|---|
-| Only enrolled peers should exchange protected inner packets | The client pins S, the server checks enrollment, and both perform confirmation. [Handshake code](../src/handshake/) | No published proof of mutual authentication or identity privacy for this handshake. |
-| A packet delivered under B's identity should have a source in B's allowed networks | [Server tests](../src/tunnel/server_tests.rs) exercise address ownership and delayed or replayed frames | Selected executions cannot cover every interleaving, policy error or implementation defect. |
+| Only enrolled peers should exchange protected inner packets | The client pins S, the server checks enrollment, and both perform confirmation. [Handshake code](../crates/handshake/src/) | No published proof of mutual authentication or identity privacy for this handshake. |
+| A packet delivered under B's identity should have a source in B's allowed networks | [Server tests](../crates/tunnel/src/tunnel/server_tests.rs) exercise address ownership and delayed or replayed frames | Selected executions cannot cover every interleaving, policy error or implementation defect. |
 | Session traffic should remain confidential against later analysis of recordings | Hybrid key establishment is a design goal. [Protocol description](protocol.md) | Passing tests cannot establish post-quantum confidentiality, forward secrecy or the security of the composition. |
 | User data and confirmation should stay on the primary during planned renewal | [UDP loopback tests](../tests/tunnel_loopback.rs) check socket sources and the server endpoint | Separate ports do not establish physical interface separation or operating-system leak protection. |
 | Selected traffic should stay inside the tunnel during failure | Section 6 reports one direct DNS experiment | The result applies to the tested rule set, traffic type and observation windows. |
@@ -97,7 +97,7 @@ For the baseline, the [workspace CI](https://github.com/kunal171/quantunnel/acti
 
 Suppose one administrator removes a laptop while another enrolls a phone. Both could read the same list of devices. Replacing the entire file in one step prevents a reader from seeing half a file, yet the second writer could still publish a list that includes the laptop. The configuration could then refer to a public key the first administrator already deleted.
 
-For enrollment and revocation, the CLI, daemon and SDK use the same [peer management code](../src/invite.rs). It takes an exclusive advisory lock on the configuration directory before reading the peer list. The directory remains in place when a new configuration replaces the old file. It also covers servers that share the same directory of peer keys. A competing edit receives a busy response and can retry against current state. The CLI holds the lock while saving the invite and rolling back a failed save. This coordination depends on all writers taking the lock. A text editor or older binary can bypass it. [Rust file locking](https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock) · [Linux flock](https://man7.org/linux/man-pages/man2/flock.2.html)
+For enrollment and revocation, the CLI, daemon and SDK use the same [peer management code](../crates/daemon/src/invite.rs). It takes an exclusive advisory lock on the configuration directory before reading the peer list. The directory remains in place when a new configuration replaces the old file. It also covers servers that share the same directory of peer keys. A competing edit receives a busy response and can retry against current state. The CLI holds the lock while saving the invite and rolling back a failed save. This coordination depends on all writers taking the lock. A text editor or older binary can bypass it. [Rust file locking](https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock) · [Linux flock](https://man7.org/linux/man-pages/man2/flock.2.html)
 
 In one local trial, twelve CLI processes started together against a disposable configuration. Eleven enrolled distinct devices and one revoked an existing peer. Eleven requests returned busy and were retried sequentially. The final configuration passed `quantunnel check`, contained eleven distinct client addresses and excluded the retired peer. This trial exercised contention on a single Linux host.
 
@@ -105,7 +105,7 @@ In one local trial, twelve CLI processes started together against a disposable c
 
 Pillai and colleagues found that applications depend on filesystem-specific persistence ordering. Mohan and colleagues showed how short operation sequences can expose crash behavior. Both results motivate checking the boundaries between a peer key, its configuration entry and the directory that names each file. [Pillai et al., OSDI 2014](https://www.usenix.org/conference/osdi14/technical-sessions/presentation/pillai) · [Mohan et al., OSDI 2018](https://www.usenix.org/conference/osdi18/presentation/mohan)
 
-The [file replacement code](../src/persistence.rs) uses the Rust `tempfile` crate to create a fresh staging file in the destination directory for peer configuration and daemon state. It syncs file contents before atomic replacement and requests a directory sync afterward. The ordering depends on the operation. [NamedTempFile persistence](https://docs.rs/tempfile/latest/tempfile/struct.NamedTempFile.html#method.persist) · [Linux fsync](https://man7.org/linux/man-pages/man2/fsync.2.html)
+The [file replacement code](../crates/daemon/src/persistence.rs) uses the Rust `tempfile` crate to create a fresh staging file in the destination directory for peer configuration and daemon state. It syncs file contents before atomic replacement and requests a directory sync afterward. The ordering depends on the operation. [NamedTempFile persistence](https://docs.rs/tempfile/latest/tempfile/struct.NamedTempFile.html#method.persist) · [Linux fsync](https://man7.org/linux/man-pages/man2/fsync.2.html)
 
 | Operation | Order of changes |
 |---|---|
@@ -148,7 +148,7 @@ Use directional UDP payload capacities in bytes, excluding IP and UDP headers. F
 3. Apply the same preference independently to authentication with limits (1152, 1120). If either exchange has no suitable path, return no guaranteed plan.
 4. Retain the assignments during retransmissions. Send confirmation and data on the primary. A timed-out attempt ends before the experimental driver starts a fresh primary attempt.
 
-The [planner](../src/tunnel/renewal.rs) takes constant time and space for two paths and two exchanges. It minimizes secondary UDP payload for fixed assignments under accurate static limits, a working secondary, no loss and a requirement to fit either load state. It does not minimize elapsed time, billing or energy.
+The [planner](../crates/tunnel/src/tunnel/renewal.rs) takes constant time and space for two paths and two exchanges. It minimizes secondary UDP payload for fixed assignments under accurate static limits, a working secondary, no loss and a requirement to fit either load state. It does not minimize elapsed time, billing or energy.
 
 ## 8. Experimental methodology and statistical analysis
 
@@ -182,7 +182,7 @@ At 3.5 seconds of outage, all extra recovery probes missed. The client spent 96 
 
 ## 9. Formal verification status
 
-The published [finite scheduling model and exhaustive test](../src/tunnel/server_tests/renewal.rs#L310) enumerate all four assignments of hello and authentication to two paths. The representatives for uplink capacity are {0, 32, 1152, 1236, 1268} and for downlink {0, 32, 1120, 1140}. Fit predicates stay constant between thresholds. This gives 20 path classes and 400 ordered pairs. Each pair is checked under both hello cost schedules.
+The published [finite scheduling model and exhaustive test](../crates/tunnel/src/tunnel/server_tests/renewal.rs#L310) enumerate all four assignments of hello and authentication to two paths. The representatives for uplink capacity are {0, 32, 1152, 1236, 1268} and for downlink {0, 32, 1120, 1140}. Fit predicates stay constant between thresholds. This gives 20 path classes and 400 ordered pairs. Each pair is checked under both hello cost schedules.
 
 For each feasible assignment, secondary cost is the sum of the exchanges assigned there. Hello costs 2,376 or 3,692 bytes and authentication costs 2,272. Every exchange that cannot fit the primary must contribute its cost. The planner moves exactly those exchanges, attaining this lower bound. The test compares the returned cost or absence of a plan with enumeration. Packet routing is tested separately.
 
@@ -192,14 +192,14 @@ This bounded argument covers the stated cost model only. It excludes timers, los
 
 The [replication snapshot](https://github.com/kunal171/quantunnel/tree/4a3580a88e854db9579dc50610636992297b34a8) adds per-phase reporting to the [SDK implementation](https://github.com/kunal171/quantunnel/commit/f183d784eddbcf48f22214e12a5ae525c67ace09). For the historical experiment, use the snapshot in a separate checkout. Use the current branch for deployment and dependency updates.
 
-- [Mobility observations](mobility-trials.csv), [summary](mobility-results.csv) and [test harness](../src/tunnel/server_tests/mobility.rs)
-- [Renewal observations](renewal-results.csv), [test harness](../src/tunnel/server_tests/renewal.rs) and [Linux UDP lab](../scripts/renewal-lab.sh)
+- [Mobility observations](mobility-trials.csv), [summary](mobility-results.csv) and [test harness](../crates/tunnel/src/tunnel/server_tests/mobility.rs)
+- [Renewal observations](renewal-results.csv), [test harness](../crates/tunnel/src/tunnel/server_tests/renewal.rs) and [Linux UDP lab](../scripts/renewal-lab.sh)
 
 Run from the repository root with Bash and Rust. The last command also needs Linux network namespaces, iproute2 and nftables.
 
 ```bash
 scripts/reproduce-studies.sh
-cargo test --locked --lib planner_matches_exhaustive_assignment_at_every_size_threshold
+cargo test --locked -p quantunnel-tunnel --lib planner_matches_exhaustive_assignment_at_every_size_threshold
 cargo test --locked --test tunnel_loopback renewal_
 scripts/renewal-lab.sh
 ```

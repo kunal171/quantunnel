@@ -25,7 +25,7 @@ The schedule allows one hint at 0, 1 and 3 seconds. These are engineering choice
 
 ## Experiment
 
-The [harness](../src/tunnel/server_tests/mobility.rs) runs actual client and server state machines with fresh identities, a virtual clock, zero propagation delay and default timers. Each trial moves the client to a new address at one of 100 phases from 0 to 9,900 ms after establishment in 100 ms steps. A two-way outage drops traffic before the specified recovery instant. The delayed case also delivers one previously queued old-socket frame at 200 ms. Due timers run before hints, followed by a fresh server packet every 100 ms starting at the move. Only delivery of the new payload counts. No client application traffic is sent.
+The [harness](../crates/tunnel/src/tunnel/server_tests/mobility.rs) runs actual client and server state machines with fresh identities, a virtual clock, zero propagation delay and default timers. Each trial moves the client to a new address at one of 100 phases from 0 to 9,900 ms after establishment in 100 ms steps. A two-way outage drops traffic before the specified recovery instant. The delayed case also delivers one previously queued old-socket frame at 200 ms. Due timers run before hints, followed by a fresh server packet every 100 ms starting at the move. Only delivery of the new payload counts. No client application traffic is sent.
 
 Six policies × five conditions × 100 phases give 3,000 trials. **Default** uses existing timers. **Once** sends one hint. **IfQuiet** retries at 1 s only if the authenticated receive timestamp is unchanged. **Twice** always retries. **UntilDelivery** skips that retry on new-path delivery. **Recovery** uses the SDK schedule with the additional 3 s opportunity.
 
@@ -44,8 +44,8 @@ Six policies × five conditions × 100 phases give 3,000 trials. **Default** use
 ## Reproduce
 
 ```sh
-cargo test --release --locked --lib mobility_sweep -- --ignored --nocapture
-cargo test --locked --lib tunnel::server_tests
+cargo test --release --locked -p quantunnel-tunnel --lib mobility_sweep -- --ignored --nocapture
+cargo test --locked -p quantunnel-tunnel --lib tunnel::server_tests
 cargo test --locked --test tunnel_loopback a_silent_client_can_receive_on_a_new_udp_socket
 ```
 

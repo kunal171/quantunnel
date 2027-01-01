@@ -170,3 +170,27 @@ jobs:
             --notes-file notes.md "${files[@]}"
         env:
           GH_TOKEN: ${{ github.token }}
+
+  crates:
+    name: Publish SDK packages to crates.io
+    needs: publish
+    if: vars.PUBLISH_CRATES == 'true'
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install release Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+      - name: Verify the full package set before uploading anything
+        run: cargo publish --locked --workspace --exclude quantunnel-app --registry crates-io --dry-run
+
+      - name: Publish packages in dependency order
+        run: cargo publish --locked --workspace --exclude quantunnel-app --registry crates-io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

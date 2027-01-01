@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-cargo test --release --locked --lib mobility_sweep -- --ignored --nocapture >"$out/mobility.log"
-cargo test --release --locked --lib renewal_grid -- --ignored --nocapture >"$out/renewal.log"
+cargo test --release --locked -p quantunnel-tunnel --lib mobility_sweep -- --ignored --nocapture >"$out/mobility.log"
+cargo test --release --locked -p quantunnel-tunnel --lib renewal_grid -- --ignored --nocapture >"$out/renewal.log"
 {
     echo 'outage_ms,delayed,policy,phase_ms,delivery_ms,client_bytes'
     sed -n 's/^phase,//p' "$out/mobility.log"

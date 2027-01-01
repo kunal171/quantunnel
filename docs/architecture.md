@@ -28,37 +28,41 @@ How Quantunnel is put together, and why. The wire protocol has its own document,
                          platform/linux           TUN, routes, DNS, nftables
 ```
 
-- **The library** (`src/`) is the product. The command, the daemon and the application are
-  consumers of it, and everything they do is a call into it.
-- **`quantunnel`** (`src/bin/`) is the command: it parses arguments and prints results.
-- **`quantunnel-app`** (`app/`) is the desktop application, a separate crate so that the
-  library does not carry a graphics stack.
+## Workspace and dependency direction
 
-## Layout
+The root `quantunnel` package preserves the SDK module paths and owns the
+executable entry point. The implementation lives in these workspace members.
 
-```text
-src/
-  wire/            the datagram header and the handshake messages
-  crypto/          identities, KEMs, key schedule, packet protection, replay window
-  handshake/       initiator, responder, cookies
-  net/             IPv4 and IPv6 parsing, CIDR networks, allowed-address routing, route plans
-  tunnel/          a whole client or server endpoint as a state machine
-  config/          what one tunnel process is told to do, as a value or from TOML
-  runtime/         the event loop, the complete Linux tunnel, key files, status socket,
-                   service-manager notification
-  platform/linux/  the TUN interface, routes, resolver policy, nftables
-  invite.rs        enrolling a device with one file
-  setup.rs         creating a server's keys and configuration
-  daemon.rs        the service that runs tunnels on request, and its protocol
-  learning/        teaching-only mathematics; never protects traffic
-  bin/             the quantunnel command
-app/               the desktop application
-examples/          programs that use the library at each level
-packaging/         systemd units, the group, the desktop entry, installer, Debian scripts,
-                   and get.sh, which downloads and installs the file for the system it is on
-scripts/           packaging and the checks that need real interfaces or a real systemd
-book/              the user guide and SDK guide, published as a website
-```
+| Package | Directory | Responsibility |
+|---|---|---|
+| `quantunnel-core` | `crates/core` | Dependency-free `no_std` identity ID and protocol sizes |
+| `quantunnel-wire` | `crates/wire` | Header and message codecs, depending only on core |
+| `quantunnel-crypto` | `crates/crypto` | Identities, key schedule, replay window and packet protection |
+| `quantunnel-handshake` | `crates/handshake` | Initiator, responder and cookies |
+| `quantunnel-tunnel` | `crates/tunnel` | Endpoints, timers, IP parsing and routing |
+| `quantunnel-runtime` | `crates/runtime` | Tokio event loops, queries and packet device interface |
+| `quantunnel-platform-linux` | `crates/platform-linux` | TUN, routes, firewall and resolver |
+| `quantunnel-daemon` | `crates/daemon` | Configuration, enrollment, key files, supervision and local control |
+| `quantunnel-cli` | `crates/cli` | Argument parsing and command execution |
+| `quantunnel-app` | `app` | Desktop UI, distributed through GitHub releases |
+
+The wire decoder shares only field sizes and the public identity identifier
+with the crypto implementation. Packet protection consumes the wire header.
+The handshake uses both packages. The tunnel engine consumes the handshake
+and re-exports its protocol dependencies so a client can construct identities
+and endpoints with one dependency. Only core currently supports `no_std`.
+The split adds no process isolation and changes no wire bytes.
+
+The Tokio driver accepts a `PacketDevice`. Linux implements that trait and the
+daemon combines them. The CLI library calls the daemon APIs, while
+`src/main.rs` calls the CLI library. This keeps `cargo install quantunnel`
+working. The desktop uses the Linux SDK without the CLI. Teaching-only math
+stays in `src/learning`.
+
+See the [feature migration guide](../book/src/sdk/overview.md) and
+[workspace release procedure](releasing-crates.md). Run
+`scripts/check-modules.sh` to build the layers separately and check their
+normal dependency trees. A workspace build alone can unify Cargo features.
 
 Three rules shape it:
 
@@ -70,7 +74,7 @@ Three rules shape it:
   TOML loader is one way to get one, and both go through the same validation, whose errors
   name the offending key. Unknown keys are errors: a misspelt option must never be silently
   ignored.
-- **`platform/linux` is the only place that changes the operating system** or runs another
+- **`crates/platform-linux` is the only place that changes the operating system** or runs another
   program. Building a ruleset or a route plan is pure, and the executor is separate, so the
   ordering, rollback and stale-state handling are tested without privileges.
 

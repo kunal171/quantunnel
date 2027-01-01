@@ -1,0 +1,12 @@
+[package]
+name = "quantunnel-wire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Quantunnel v2 datagram and handshake codecs"
+readme = "README.md"
+include = ["/src/**", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[dependencies]
+quantunnel-core.workspace = true
