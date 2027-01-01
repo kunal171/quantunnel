@@ -24,6 +24,7 @@ use crate::net::server_address::ServerAddress;
 /// How long a lookup may take. The system's resolver has timeouts of its
 /// own, which can run to half a minute.
 pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_REMEMBERED: usize = 1024;
 
 /// A name, its port, and whether it was looked up as IPv4.
 type Lookup = (String, u16, bool);
@@ -32,11 +33,14 @@ type Lookup = (String, u16, bool);
 static LAST_KNOWN: Mutex<Option<HashMap<Lookup, SocketAddr>>> = Mutex::new(None);
 
 fn remember(key: Lookup, address: SocketAddr) {
-    LAST_KNOWN
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get_or_insert_with(HashMap::new)
-        .insert(key, address);
+    let mut remembered = LAST_KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let map = remembered.get_or_insert_with(HashMap::new);
+    if map.len() >= MAX_REMEMBERED && !map.contains_key(&key) {
+        if let Some(oldest) = map.keys().next().cloned() {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(key, address);
 }
 
 fn recall(key: &Lookup) -> Option<SocketAddr> {
@@ -64,7 +68,13 @@ pub fn choose(addresses: impl IntoIterator<Item = SocketAddr>, ipv4: bool) -> Op
 /// the address from then is used and a warning is logged.
 pub async fn resolve(endpoint: &ServerAddress, ipv4: bool) -> io::Result<SocketAddr> {
     let (host, port) = match endpoint {
-        ServerAddress::Address(address) => return Ok(*address),
+        ServerAddress::Address(address) if address.is_ipv4() == ipv4 => return Ok(*address),
+        ServerAddress::Address(address) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{address} is not an {} endpoint", if ipv4 { "IPv4" } else { "IPv6" }),
+            ));
+        }
         ServerAddress::Name { host, port } => (host.as_str(), *port),
     };
     let version = if ipv4 { "IPv4" } else { "IPv6" };
