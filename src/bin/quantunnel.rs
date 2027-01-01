@@ -1503,16 +1503,25 @@ fn net_invite(
         .and_then(|invite| invite.save(&output).map_err(RunError::from));
 
     if let Err(error) = saved {
-        // Without its invite the device could never connect.
-        let _ = ask(
+        // Without its invite the device could never connect. Tell the
+        // administrator if rollback itself failed, because the server may
+        // otherwise retain an unusable device.
+        let rollback = ask(
             socket,
             &Request::Revoke {
                 server: server.to_owned(),
                 device: device.to_owned(),
             },
         );
+        let message = match rollback {
+            Ok(Response::Done { .. }) => error.to_string(),
+            Ok(response) => format!("{error}; rollback answered {response:?}"),
+            Err(rollback) => format!(
+                "{error}; rollback failed: {rollback}; revoke {device:?} from {server:?} manually"
+            ),
+        };
 
-        return Err(error);
+        return Err(message.into());
     }
 
     println!("added      {device} to {server}");

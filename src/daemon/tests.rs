@@ -1736,6 +1736,7 @@ async fn a_device_can_be_added_for_a_limited_time() {
 
     let listed = servers(&mut manager).await;
 
+    assert_eq!(listed[0].devices[0], device);
     assert_eq!(listed[0].devices[0].expires, Some(expiry));
     assert!(!listed[0].devices[0].expired);
 
@@ -2635,4 +2636,12 @@ async fn dropping_control_preserves_a_replacement_socket() {
     assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
     drop(second);
     assert!(!path.exists());
+}
+
+#[test]
+fn free_interface_skips_unavailable_names() {
+    let unavailable = ["qtun0".to_owned(), "qtun1".to_owned()]
+        .into_iter()
+        .collect();
+    assert_eq!(super::free_interface(&unavailable), "qtun2");
 }
