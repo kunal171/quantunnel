@@ -1037,7 +1037,7 @@ doctor_says "ok       Devices' IPv6 traffic is passed on too." \
     "the doctor sees that IPv6 is passed on"
 doctor >/dev/null || fail "the doctor found a problem with a server that passes IPv6 on:
 $(doctor)"
-server nft delete table ip6 quantunnel_nat
+server nft delete table ip6 quantunnel_nat_qtun0
 if printed="$(doctor)"; then
     fail "the doctor did not notice the missing IPv6 translation:
 $printed"
