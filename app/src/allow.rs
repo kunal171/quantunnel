@@ -60,12 +60,12 @@ pub fn allow(user: &str) -> Result<(), String> {
 
     match status {
         Ok(status) if status.success() => Ok(()),
-        // pkexec's own codes: 126 is a dismissed window, 127 a refusal.
+        // pkexec's own codes: 126 is a dismissed window, 127 a refusal or an execution failure.
         Ok(status) if status.code() == Some(126) => {
             Err("The password window was closed, so nothing was changed.".to_owned())
         }
         Ok(status) if status.code() == Some(127) => Err(
-            "This computer did not accept that you may administer it, so nothing was changed."
+            "Authorization failed or the system could not run usermod. Check your group membership."
                 .to_owned(),
         ),
         Ok(status) => Err(format!(

@@ -44,6 +44,7 @@ impl App {
         let mut model = Model::new();
 
         model.user = allow::user_name();
+        model.socket = Some(socket.to_owned());
 
         Self {
             model,
@@ -59,7 +60,10 @@ impl App {
         let context = context.clone();
 
         std::thread::spawn(move || {
-            let _ = allowed.send(allow::allow(&user));
+            let result = std::panic::catch_unwind(|| allow::allow(&user)).unwrap_or_else(|_| {
+                Err("The authorization dialog closed unexpectedly. Try again.".to_owned())
+            });
+            let _ = allowed.send(result);
 
             context.request_repaint();
         });
@@ -91,11 +95,14 @@ impl App {
         let context = context.clone();
 
         std::thread::spawn(move || {
-            let file = rfd::FileDialog::new()
-                .set_title("Save the invite file")
-                .set_file_name(&dialog.file_name)
-                .add_filter("Quantunnel invite", &["invite"])
-                .save_file();
+            let file = std::panic::catch_unwind(|| {
+                rfd::FileDialog::new()
+                    .set_title("Save the invite file")
+                    .set_file_name(&dialog.file_name)
+                    .add_filter("Quantunnel invite", &["invite"])
+                    .save_file()
+            })
+            .unwrap_or(None);
 
             // Also when nothing was chosen: the window is waiting to hear.
             let _ = saved.send((dialog, file));
@@ -129,7 +136,9 @@ impl eframe::App for App {
         let dropped = ui.ctx().input(|input| input.raw.dropped_files.clone());
 
         for file in dropped {
-            actions.extend(self.model.join_file(file.path()));
+            if !file.path().as_os_str().is_empty() {
+                actions.extend(self.model.join_file(file.path()));
+            }
         }
 
         let outcome = egui::CentralPanel::default()

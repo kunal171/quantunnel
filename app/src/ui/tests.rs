@@ -466,6 +466,10 @@ fn a_device_is_added_by_naming_it() {
         &mut harness,
         "Send all of the device's traffic through this network",
     );
+    assert!(shows(
+        &harness,
+        "This invite keeps the existing DNS settings and leaves the kill switch off. To set DNS or block traffic if the tunnel drops, use quantunnel invite with --dns and --kill-switch."
+    ));
     click(&mut harness, "Add");
 
     assert_eq!(
@@ -680,4 +684,16 @@ fn screenshots() {
             .save(directory.join(format!("{name}.png")))
             .unwrap();
     }
+}
+
+#[test]
+fn daemon_help_names_the_selected_socket() {
+    let mut model = Model::new();
+    model.socket = Some("/tmp/custom.sock".into());
+    model.apply(Update::Polled(Err(Daemon::Unreachable("timed out".into()))));
+    let harness = screen_of(model, 1.0);
+    assert!(shows(
+        &harness,
+        "The Quantunnel service at /tmp/custom.sock could not be asked: timed out"
+    ));
 }

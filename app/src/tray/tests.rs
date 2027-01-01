@@ -372,3 +372,23 @@ fn the_view_of_two_networks_does_not_change_while_only_their_traffic_does() {
 
     assert_eq!(view(&model), before);
 }
+
+#[test]
+fn a_refusal_survives_the_following_poll_in_the_menu_and_tooltip() {
+    let mut model = showing(Vec::new());
+    model.apply(Update::Finished(
+        Action::Connect("office".into()),
+        Ok(Response::Error {
+            message: "Route conflict".into(),
+        }),
+    ));
+    model.apply(polled(Vec::new(), None));
+    let shown = view(&model);
+    assert_eq!(shown.mood, Mood::Trouble);
+    assert_eq!(shown.detail.as_deref(), Some("Route conflict"));
+    assert!(
+        shown
+            .entries
+            .contains(&Entry::Label("Route conflict".into()))
+    );
+}

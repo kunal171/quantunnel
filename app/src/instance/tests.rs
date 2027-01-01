@@ -74,7 +74,7 @@ fn a_caller_that_says_nothing_does_not_show_the_window() {
 
     listen(first(&path), move || shown.send(()).unwrap());
 
-    drop(std::os::unix::net::UnixStream::connect(&path).unwrap());
+    let _silent = std::os::unix::net::UnixStream::connect(&path).unwrap();
     assert!(shows.recv_timeout(Duration::from_millis(200)).is_err());
 
     // The window still answers the next one.

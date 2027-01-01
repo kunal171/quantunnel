@@ -105,7 +105,14 @@ pub fn view(model: &Model) -> View {
         }
     }
 
-    let detail = detail(model);
+    let mut detail = detail(model);
+    if let Some(notice) = model.message().filter(|notice| notice.tone == Tone::Bad) {
+        mood = Mood::Trouble;
+        detail = Some(match detail {
+            Some(info) => format!("{} — {info}", notice.text),
+            None => notice.text.clone(),
+        });
+    }
     let mut entries = vec![Entry::Label(title.clone())];
 
     entries.extend(detail.clone().map(Entry::Label));

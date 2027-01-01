@@ -617,6 +617,10 @@ fn losing_the_daemon_during_a_request_ends_the_wait() {
 
     assert_eq!(model.busy(), None);
     assert_eq!(model.daemon(), &Daemon::NotRunning);
+    model.apply(polled(Vec::new(), None));
+    let notice = model.message().unwrap();
+    assert_eq!(notice.tone, Tone::Bad);
+    assert!(notice.text.contains("office"));
 }
 
 #[test]
@@ -1200,4 +1204,16 @@ fn invite_reader_accepts_the_limit_and_stops_after_one_extra_byte() {
     );
     assert_eq!(growing.limit(), 99);
     assert!(read_invite_text(&[0xff][..]).is_err());
+}
+
+#[test]
+fn suggested_invite_names_stay_in_the_selected_directory() {
+    for device in ["", "..", "/tmp/device", "../phone", "name\n"] {
+        let pending = super::Unsaved {
+            server: "office".into(),
+            device: device.into(),
+            text: InviteText::default(),
+        };
+        assert_eq!(pending.file_name(), "device.invite");
+    }
 }

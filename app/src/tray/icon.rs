@@ -110,8 +110,9 @@ fn sample(x: f32, y: f32, arches: [f32; 3]) -> [f32; 4] {
     pixel
 }
 
-/// Draws the icon for `mood`, `size` pixels a side.
+/// Draws the icon for `mood`, clamping each side to 1–512 pixels.
 pub fn draw(mood: Mood, size: u32) -> Pixmap {
+    let size = size.clamp(1, 512);
     let arches = colour(mood);
     // Sizes are a few dozen pixels, far inside what `f32` holds exactly.
     #[expect(clippy::cast_precision_loss, reason = "small whole numbers")]

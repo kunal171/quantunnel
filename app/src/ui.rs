@@ -98,8 +98,13 @@ fn daemon_help(ui: &mut egui::Ui, model: &mut Model, outcome: &mut Outcome) -> b
             ui.weak("This window carries on by itself once you are allowed.");
         }
         Daemon::Unreachable(reason) => {
+            let socket = model
+                .socket
+                .as_deref()
+                .unwrap_or_else(|| std::path::Path::new(DEFAULT_SOCKET));
             ui.label(format!(
-                "The Quantunnel service at {DEFAULT_SOCKET} could not be asked: {reason}"
+                "The Quantunnel service at {} could not be asked: {reason}",
+                socket.display()
             ));
             command(ui, "systemctl status quantunnel-daemon");
         }
@@ -179,7 +184,11 @@ fn network(ui: &mut egui::Ui, model: &mut Model, network: &NetworkInfo, outcome:
             let removable = model.busy().is_none() && !is_running(network.state);
             let remove = ui
                 .add_enabled(removable, egui::Button::new("Remove…").small().frame(false))
-                .on_disabled_hover_text("Disconnect it first");
+                .on_disabled_hover_text(if is_running(network.state) {
+                    "Disconnect it first"
+                } else {
+                    "Wait for the current request to finish"
+                });
 
             if remove.clicked() {
                 model.confirming_leave = Some(network.name.clone());
@@ -368,6 +377,9 @@ fn new_device(ui: &mut egui::Ui, model: &mut Model, server: &ServerInfo, outcome
                 &mut form.full_tunnel,
                 "Send all of the device's traffic through this network",
             );
+            if form.full_tunnel {
+                ui.label("This invite keeps the existing DNS settings and leaves the kill switch off. To set DNS or block traffic if the tunnel drops, use quantunnel invite with --dns and --kill-switch.");
+            }
         }
 
         ui.horizontal_wrapped(|ui| {
