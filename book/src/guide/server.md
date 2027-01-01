@@ -182,7 +182,7 @@ to the internet takes two more things from the server's kernel, and `nat = true`
 
 - **IPv4 forwarding** is turned on, and turned off again when the server stops if it was off
   before.
-- **A translation**, in an `nftables` table of its own called `quantunnel_nat`, gives packets
+- **A translation**, in an `nftables` table of its own such as `quantunnel_nat_qtun0`, gives packets
   from the tunnel's network the server's own address as they leave by any other interface, so
   that replies come back to it. The same table tells TCP connections the packet size that fits
   the tunnel.

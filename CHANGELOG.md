@@ -4,6 +4,36 @@ Notable changes to Quantunnel. Versions follow [semantic versioning](https://sem
 the version is 0.x, a minor release may break the API, the configuration, or the wire protocol,
 and says so here.
 
+## 0.32.0
+
+### Upgrade notes
+
+- Installers leave daemon access to the administrator. Grant the `quantunnel` group
+  only to trusted users. Upgrades preserve disabled services and restart active
+  tunnel instances, which may briefly interrupt traffic.
+- Rust callers constructing `Request::Join` now supply `InviteText`. The daemon JSON
+  remains a string. Exhaustive matches on `Ipv4Error` must handle `Fragmented` and
+  `InvalidChecksum`. The tunnel wire protocol remains at version 2.
+- [Verify the installer](https://github.com/kunal171/quantunnel/blob/v0.32.0/book/src/guide/install.md#verify-the-automatic-installer)
+  before running it. The attested installer embeds release filenames and digests.
+
+### SDK and experiments
+
+- Use `quantunnel = { version = "0.32", default-features = false }` for the SDK.
+  The default features also build the Linux CLI.
+- Added experimental mobility recovery and selective key renewal over two sockets.
+  The CLI and desktop still use one path. See the [renewal study](https://github.com/kunal171/quantunnel/blob/v0.32.0/docs/renewal.md)
+  for results and limitations.
+
+### Security and reliability
+
+- Hardened invite handling, private key files, local authorization, Unix sockets,
+  service sandboxing, and release asset verification.
+- Isolated NAT tables per interface, corrected traffic accounting and ICMP handling,
+  and improved daemon recovery, DNS lookup limits and configuration reloads.
+- Improved server diagnostics and desktop error reporting. The protocol and
+  implementation still await independent security review.
+
 ## 0.31.0
 
 ### Security

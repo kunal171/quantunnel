@@ -1,10 +1,16 @@
 [package]
 name = "quantunnel"
-version = "0.31.0"
+version = "0.32.0"
 edition = "2024"
-description = "A post-quantum VPN for Linux and a library for building private networks"
+description = "Embeddable Rust networking framework and Linux VPN with hybrid X25519 and ML-KEM-768 key establishment"
 repository = "https://github.com/kunal171/quantunnel"
+homepage = "https://kunal171.github.io/quantunnel/"
+documentation = "https://docs.rs/quantunnel"
 readme = "README.md"
+include = [
+    "/src/**", "/examples/**", "/tests/**", "/benches/**",
+    "/README.md", "/CHANGELOG.md", "/LICENSE-MIT", "/LICENSE-APACHE",
+]
 license = "MIT OR Apache-2.0"
 keywords = ["vpn", "post-quantum", "ml-kem", "tunnel", "networking"]
 categories = ["network-programming", "cryptography"]
