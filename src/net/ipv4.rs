@@ -305,7 +305,9 @@ pub fn icmp_echo_reply(packet: &[u8]) -> Result<Vec<u8>, Ipv4Error> {
     }
 
     if internet_checksum(&packet[..icmp_offset]) != 0 {
-        return Err(Ipv4Error::InvalidChecksum {\n            kind: "IPv4 header",\n        });
+        return Err(Ipv4Error::InvalidChecksum {
+            kind: "IPv4 header",
+        });
     }
     if internet_checksum(&packet[icmp_offset..icmp_end]) != 0 {
         return Err(Ipv4Error::InvalidChecksum { kind: "ICMP" });
@@ -615,7 +617,9 @@ mod tests {
         packet[12] ^= 1;
         assert_eq!(
             icmp_echo_reply(&packet),
-            Err(Ipv4Error::InvalidChecksum {\n                kind: "IPv4 header"\n            })
+            Err(Ipv4Error::InvalidChecksum {
+                kind: "IPv4 header"
+            })
         );
 
         let mut packet = echo_request();
