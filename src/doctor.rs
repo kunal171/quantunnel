@@ -607,64 +607,61 @@ fn passing_on_findings(facts: &ServerFacts, findings: &mut Vec<Finding>) {
         _ => format!("sudo systemctl restart quantunnel@{}", facts.name),
     };
 
-    match (facts.forwarding, facts.translation) {
-        (Some(false), _) => findings.push(
+    if facts.forwarding == Some(false) {
+        findings.push(
             Finding::new(
                 Level::Problem,
-                "IPv4 forwarding is off, so devices' traffic stops at this machine. The \
-                 server turned it on when it started; something has turned it off since.",
+                "IPv4 forwarding is off, so devices' traffic stops at this machine. The server turned it on when it started; something has turned it off since.",
             )
             .with([restart.clone()]),
-        ),
-        (_, Some(false)) => findings.push(
+        );
+    }
+    if facts.translation == Some(false) {
+        findings.push(
             Finding::new(
                 Level::Problem,
-                "The server's address translation is gone, so devices' traffic leaves \
-                 without an address the internet can answer. Something has removed the \
-                 server's nftables table since it started.",
+                "The server's address translation is gone, so devices' traffic leaves without an address the internet can answer. Something has removed the server's nftables table since it started.",
             )
             .with([restart.clone()]),
-        ),
-        (Some(true), Some(true)) => findings.push(Finding::new(
+        );
+    }
+    if facts.forwarding == Some(true) && facts.translation == Some(true) {
+        findings.push(Finding::new(
             Level::Good,
             "Devices' traffic is passed on to the internet under this machine's address.",
-        )),
-        _ => {}
+        ));
     }
 
     let Some(ipv6) = facts.ipv6 else {
         return;
     };
 
-    match (ipv6.forwarding, ipv6.translation) {
-        (Some(false), _) => findings.push(
+    if ipv6.forwarding == Some(false) {
+        findings.push(
             Finding::new(
                 Level::Problem,
-                "IPv6 forwarding is off, so devices' IPv6 traffic stops at this machine. The \
-                 server turned it on when it started; something has turned it off since.",
+                "IPv6 forwarding is off, so devices' IPv6 traffic stops at this machine. The server turned it on when it started; something has turned it off since.",
             )
-            .with([restart]),
-        ),
-        (_, Some(false)) => findings.push(
-            Finding::new(
-                Level::Problem,
-                "The server's IPv6 address translation is gone, so devices' IPv6 traffic \
-                 leaves without an address the internet can answer. Something has removed \
-                 the server's nftables table since it started.",
-            )
-            .with([restart]),
-        ),
-        (Some(true), Some(true)) if ipv6.public => findings.push(Finding::new(
-            Level::Good,
-            "Devices' IPv6 traffic is passed on too.",
-        )),
-        (Some(true), Some(true)) => findings.push(Finding::new(
-            Level::Note,
-            "This machine has no IPv6 to the internet, so devices reach each other over \
-             IPv6 and nothing beyond. Their IPv4 traffic is not affected.",
-        )),
-        _ => {}
+            .with([restart.clone()]),
+        );
     }
+    if ipv6.translation == Some(false) {
+        findings.push(
+            Finding::new(
+                Level::Problem,
+                "The server's IPv6 address translation is gone, so devices' IPv6 traffic leaves without an address the internet can answer. Something has removed the server's nftables table since it started.",
+            )
+            .with([restart]),
+        );
+    } else if ipv6.forwarding == Some(true) && ipv6.translation == Some(true) && ipv6.public {
+        findings.push(Finding::new(Level::Good, "Devices' traffic is passed on too."));
+    } else if ipv6.forwarding == Some(true) && ipv6.translation == Some(true) {
+        findings.push(Finding::new(
+            Level::Note,
+            "This machine has no IPv6 to the internet, so devices reach each other over IPv6 and nothing beyond. Their IPv4 traffic is not affected.",
+        ));
+    }
+
 }
 
 /// Judges a server from its facts. The findings are in the order a person
