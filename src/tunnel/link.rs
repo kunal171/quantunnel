@@ -121,7 +121,8 @@ impl Link {
                 (Received::Rejected, None)
             }
             Opened::Plaintext { plaintext, newest } => {
-                let received = self.handle_authenticated(header.message_type(), plaintext, now, actions);
+                let received =
+                    self.handle_authenticated(header.message_type(), plaintext, now, actions);
                 (Received::Authenticated { newest }, received)
             }
         }
